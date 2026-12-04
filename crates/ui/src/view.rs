@@ -85,8 +85,49 @@ pub struct ItemDetail {
     pub replicas: Vec<ReplicaView>,
     pub related: Vec<ItemView>,
     pub origin_checks: Vec<OriginCheckView>,
+    pub preview: PreviewView,
     pub blake3: Option<String>,
     pub sha256: Option<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct PreviewView {
+    pub state: String,
+    pub thumb1024: Option<String>,
+    pub thumb256: Option<String>,
+    pub poster: Option<String>,
+    pub waveform: Option<String>,
+    pub pdf_page: Option<String>,
+    pub text: Option<String>,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    pub truncated: bool,
+    pub entries: Vec<PreviewEntryView>,
+    pub chapters: Vec<PreviewChapterView>,
+}
+
+impl PreviewView {
+    pub fn none() -> Self {
+        Self {
+            state: "none".to_string(),
+            ..Self::default()
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct PreviewEntryView {
+    pub path: String,
+    pub size: String,
+    pub is_dir: bool,
+    pub depth: usize,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct PreviewChapterView {
+    pub title: String,
+    pub href: String,
+    pub truncated: bool,
 }
 
 #[derive(Debug, Clone, Default)]

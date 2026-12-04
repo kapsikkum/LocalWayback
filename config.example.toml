@@ -85,3 +85,29 @@ max_chunk_bytes = 8_388_608      # hard per-PATCH limit (must fit request_body_l
 max_upload_bytes = 10_737_418_240
 max_direct_bytes = 8_388_608     # POST /api/v1/items multipart limit
 expires_hours = 24
+
+[preview]
+# Derivative cache. Relative `derived_dir` paths resolve under storage.data_dir;
+# omit it to use `<data_dir>/derived`.
+enabled = true
+cache_bytes = 2_147_483_648      # 2 GiB LRU budget
+max_input_bytes = 2_147_483_648  # refuse to spool larger blobs
+max_image_pixels = 64_000_000
+concurrency = 2
+text_limit_bytes = 1_048_576
+
+[preview.tools]
+# Absolute paths. Omit to discover on PATH at startup; a missing tool only
+# disables that previewer (video/audio need ffmpeg, PDF needs poppler) and the
+# item degrades to the fallback peek.
+# ffmpeg = "/usr/bin/ffmpeg"
+# pdftoppm = "/usr/bin/pdftoppm"
+# pdftotext = "/usr/bin/pdftotext"
+# tesseract = "/usr/bin/tesseract"   # reserved for a future OCR previewer
+
+[preview.timeouts]
+render_secs = 10
+video_poster_secs = 120
+pdf_secs = 30
+queue_secs = 60
+kill_grace_secs = 2

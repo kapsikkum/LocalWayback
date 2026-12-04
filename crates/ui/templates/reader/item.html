@@ -103,10 +103,86 @@
     </div>
   </section>
 
-  <section class="panel" aria-label="Preview placeholder">
-    <div class="panel-h"><h2><svg class="i"><use href="#i-play"/></svg>Preview</h2><span class="t-xs t-3">preview: hook point</span></div>
-    <div class="panel-b t-sm t-2">Previews are produced by a separate worker (<span class="mono">crates/preview</span>) and are not wired in this phase. The item page will read <span class="mono">item_derivatives</span> when they exist.</div>
+  {% if detail.preview.state == "image" %}
+  <section class="panel" aria-label="Preview">
+    <div class="panel-h"><h2><svg class="i"><use href="#i-image"/></svg>Preview</h2><span class="t-xs t-3">cached derivative, regenerable</span></div>
+    <div class="panel-b">
+      {% match detail.preview.thumb1024 %}
+      {% when Some with (large) %}
+      <img src="{{ large }}"{% match detail.preview.thumb256 %}{% when Some with (small) %} srcset="{{ small }} 256w, {{ large }} 1024w" sizes="(max-width: 720px) 100vw, 720px"{% when None %}{% endmatch %} alt="Preview of {{ detail.item.title }}" loading="lazy"{% match detail.preview.width %}{% when Some with (width) %} width="{{ width }}"{% when None %}{% endmatch %}{% match detail.preview.height %}{% when Some with (height) %} height="{{ height }}"{% when None %}{% endmatch %}>
+      {% when None %}
+      {% endmatch %}
+    </div>
   </section>
+  {% else if detail.preview.state == "video" %}
+  <section class="panel" aria-label="Preview">
+    <div class="panel-h"><h2><svg class="i"><use href="#i-play"/></svg>Preview</h2><span class="t-xs t-3">poster from ffmpeg</span></div>
+    <div class="panel-b stack">
+      <video controls preload="metadata"{% match detail.preview.poster %}{% when Some with (poster) %} poster="{{ poster }}"{% when None %}{% endmatch %} src="/api/v1/items/{{ detail.item.id }}/raw">Your browser cannot play this video. <a href="/api/v1/items/{{ detail.item.id }}/raw">Download the file</a>.</video>
+      <a class="btn" href="/api/v1/items/{{ detail.item.id }}/raw">Open raw video</a>
+    </div>
+  </section>
+  {% else if detail.preview.state == "audio" %}
+  <section class="panel" aria-label="Preview">
+    <div class="panel-h"><h2><svg class="i"><use href="#i-music"/></svg>Preview</h2><span class="t-xs t-3">waveform from ffmpeg</span></div>
+    <div class="panel-b stack">
+      {% match detail.preview.waveform %}{% when Some with (waveform) %}<img src="{{ waveform }}" alt="Waveform of {{ detail.item.title }}" loading="lazy">{% when None %}{% endmatch %}
+      <audio controls preload="metadata" src="/api/v1/items/{{ detail.item.id }}/raw">Your browser cannot play this audio. <a href="/api/v1/items/{{ detail.item.id }}/raw">Download the file</a>.</audio>
+      <a class="btn" href="/api/v1/items/{{ detail.item.id }}/raw">Open raw audio</a>
+    </div>
+  </section>
+  {% else if detail.preview.state == "pdf" %}
+  <section class="panel" aria-label="Preview">
+    <div class="panel-h"><h2><svg class="i"><use href="#i-file-text"/></svg>Preview</h2><span class="t-xs t-3">page 1 from poppler</span></div>
+    <div class="panel-b stack">
+      {% match detail.preview.pdf_page %}{% when Some with (page) %}<img src="{{ page }}" alt="First page of {{ detail.item.title }}" loading="lazy">{% when None %}{% endmatch %}
+      <a class="btn" href="/api/v1/items/{{ detail.item.id }}/raw">Open the PDF</a>
+    </div>
+  </section>
+  {% else if detail.preview.state == "text" %}
+  <section class="panel" aria-label="Preview">
+    <div class="panel-h"><h2><svg class="i"><use href="#i-file-text"/></svg>Text preview</h2><span class="t-xs t-3">sanitised{% if detail.preview.truncated %}, truncated{% endif %}</span></div>
+    <div class="panel-b stack">
+      {% match detail.preview.text %}{% when Some with (text) %}<iframe class="rw-preview-frame" src="{{ text }}" title="Sanitised text preview of {{ detail.item.title }}" sandbox width="100%" height="420" loading="lazy"></iframe>{% when None %}{% endmatch %}
+      {% if detail.preview.truncated %}<p class="t-xs t-3">Preview truncated. <a href="/api/v1/items/{{ detail.item.id }}/raw">Open the raw file</a> for the full content.</p>{% else %}<a class="btn" href="/api/v1/items/{{ detail.item.id }}/raw">Open the raw file</a>{% endif %}
+    </div>
+  </section>
+  {% else if detail.preview.state == "archive" %}
+  <section class="panel" aria-label="Preview">
+    <div class="panel-h"><h2><svg class="i"><use href="#i-archive"/></svg>Archive contents</h2><span class="t-xs t-3">{{ detail.preview.entries.len() }} entries{% if detail.preview.truncated %}, truncated{% endif %}</span></div>
+    <div class="panel-b">
+      <div class="tbl-wrap"><table class="tbl">
+        <thead><tr><th>Path</th><th class="num">Size</th></tr></thead>
+        <tbody>
+          {% for entry in detail.preview.entries %}
+          <tr><td class="mono">{{ entry.path }}{% if entry.is_dir %}/{% endif %}</td><td class="num">{% if entry.is_dir %}—{% else %}{{ entry.size }}{% endif %}</td></tr>
+          {% endfor %}
+        </tbody>
+      </table></div>
+      <a class="btn mt-2" href="/api/v1/items/{{ detail.item.id }}/raw">Download the archive</a>
+    </div>
+  </section>
+  {% else if detail.preview.state == "epub" %}
+  <section class="panel" aria-label="Preview">
+    <div class="panel-h"><h2><svg class="i"><use href="#i-book"/></svg>Chapters</h2><span class="t-xs t-3">{{ detail.preview.chapters.len() }} chapters</span></div>
+    <div class="panel-b">
+      <ol class="stack-sm">
+        {% for chapter in detail.preview.chapters %}
+        <li><span class="t-h">{{ chapter.title }}</span> <span class="mono t-xs t-3">{{ chapter.href }}</span>{% if chapter.truncated %} <span class="status s-none">truncated</span>{% endif %}</li>
+        {% endfor %}
+      </ol>
+      <a class="btn" href="/api/v1/items/{{ detail.item.id }}/raw">Download the EPUB</a>
+    </div>
+  </section>
+  {% else %}
+  <section class="panel" aria-label="Preview">
+    <div class="panel-h"><h2><svg class="i"><use href="#i-play"/></svg>Preview</h2><span class="t-xs t-3">generating</span></div>
+    <div class="panel-b stack">
+      <p class="t-sm t-2">No cached preview yet. A background job renders one when the worker is running.</p>
+      <a class="btn" href="/items/{{ detail.item.id }}">Refresh</a>
+    </div>
+  </section>
+  {% endif %}
 
 </div>
 

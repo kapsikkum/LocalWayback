@@ -16,5 +16,5 @@ pub mod sidecar;
 pub use config::{ArchiveLimits, PreviewConfig, Timeouts, ToolPaths};
 pub use error::{PreviewError, Result};
 pub use input::{BlobReader, StagedInput};
-pub use kind::Kind;
+pub use kind::{Kind, api_kind, primary_for_media, text_candidates};
 pub use service::{DerivativeRecord, PreviewRequest, PreviewService, Previewer};

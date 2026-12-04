@@ -34,4 +34,8 @@ tracing.workspace = true
 ulid.workspace = true
 
 [dev-dependencies]
+localwayback-app = { path = "../app" }
+localwayback-preview = { path = "../preview" }
+image = { version = "0.25", default-features = false, features = ["png"] }
 rand.workspace = true
+zip = { version = "2", default-features = false, features = ["deflate"] }

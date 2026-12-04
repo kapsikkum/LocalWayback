@@ -278,3 +278,37 @@ resumable API.
 - `/web*` replay and the `timemap` view need the capture tables from Phase 5.
 - Previews: `crates/preview` writes `item_derivatives`; the item template has a
   documented `preview:` hook and does not assume any preview exists.
+
+## D034 — Preview state lives in `AppState`
+
+`localwayback-preview` is built once at startup and stored as
+`Option<Arc<PreviewService>>` on the shared `AppState`. `None` means
+`preview.enabled = false`; the API then returns 404 instead of pretending a
+render is pending. The service is passed to the job registry, the item pages and
+the preview endpoint from the same Arc.
+
+## D035 — Ingest enqueues, the reader never renders
+
+`IngestService` enqueues `preview_render` after the SQL transaction commits,
+using the storage router's existing `JobEnqueuer`. The payload is advisory
+(`item_id`, `blob_hash`, `kind`); the handler re-reads the item and blob so a
+stale hash cannot select the wrong object. The reader only calls `cached()`: on
+a miss it returns `202 {"status":"pending"}` and enqueues, so item pages never
+block on image decoding, `ffmpeg` or poppler.
+
+## D036 — Derivatives are purged by a storage hook
+
+Storage still does not depend on the preview crate. `BlobGcHandler` accepts an
+optional `DerivativePurger`; the CLI installs an adapter over `PreviewService`.
+A blob row is only purged after `delete_if_unreferenced` succeeds, so live
+replicas or item references keep the derivatives. A single derivative larger
+than `cache_bytes` remains until the next GC, as the preview engine specifies.
+
+## Phase 5 needs
+
+- Capture/replay tables for `/web*`; the templates and fixture routes are ready.
+- Git and torrent mirrors for `/git*` and `/torrents*`.
+- Admin job controls and real audit/replica/trash panels; the preview job is
+  already visible in the job list.
+- OCR (`tesseract` is configured and reserved) and AVIF decoding are future
+  previewer work.

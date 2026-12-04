@@ -99,6 +99,66 @@ impl Kind {
     }
 }
 
+/// Map the server API's short name to a cache kind.
+///
+/// `text` resolves to the text highlighter; the server also tries the Markdown
+/// and PDF-text kinds when that record is absent.
+pub fn api_kind(name: &str) -> Option<Kind> {
+    match name {
+        "thumb256" => Some(Kind::ImageThumb256),
+        "thumb1024" => Some(Kind::ImageThumb1024),
+        "poster" => Some(Kind::VideoPoster),
+        "waveform" => Some(Kind::AudioWaveform),
+        "pdf_page1" => Some(Kind::PdfPage1),
+        "text" => Some(Kind::TextHighlight),
+        "archive" => Some(Kind::ArchiveTree),
+        "epub" => Some(Kind::EpubContent),
+        "warc" => Some(Kind::WarcRecords),
+        "fallback" => Some(Kind::FallbackPeek),
+        _ => None,
+    }
+}
+
+/// Kinds that can satisfy the API's `text` preview, in preference order.
+pub fn text_candidates() -> [Kind; 3] {
+    [Kind::TextHighlight, Kind::MarkdownHtml, Kind::PdfText]
+}
+
+/// Primary API kind name and cache kind for an ingest hint.
+///
+/// The hint is advisory: the render job re-reads the item and the previewer
+/// registry makes the real decision.
+pub fn primary_for_media(
+    media_kind: &str,
+    mime: &str,
+    filename: Option<&str>,
+) -> (&'static str, Kind) {
+    let ext = filename
+        .and_then(|name| {
+            name.rsplit_once('.')
+                .map(|(_, ext)| ext.to_ascii_lowercase())
+        })
+        .unwrap_or_default();
+    match media_kind {
+        "image" => ("thumb1024", Kind::ImageThumb1024),
+        "video" => ("poster", Kind::VideoPoster),
+        "audio" => ("waveform", Kind::AudioWaveform),
+        "archive" => ("archive", Kind::ArchiveTree),
+        "warc" => ("warc", Kind::WarcRecords),
+        "document" => {
+            if mime == "application/pdf" || ext == "pdf" {
+                ("pdf_page1", Kind::PdfPage1)
+            } else if mime == "application/epub+zip" || ext == "epub" {
+                ("epub", Kind::EpubContent)
+            } else {
+                ("text", Kind::TextHighlight)
+            }
+        }
+        "text" | "code" | "markdown" => ("text", Kind::TextHighlight),
+        _ => ("fallback", Kind::FallbackPeek),
+    }
+}
+
 /// Map a MIME type to a file extension used for cache entries.
 pub fn extension_for_mime(mime: &str) -> &'static str {
     match mime.split(';').next().unwrap_or(mime).trim() {
@@ -125,6 +185,23 @@ mod tests {
         assert!(h.chars().all(|c| c.is_ascii_hexdigit()));
         assert_eq!(h, Kind::ImageThumb256.params_hash());
         assert_ne!(h, Kind::ImageThumb1024.params_hash());
+    }
+
+    #[test]
+    fn api_kinds_map_to_known_names() {
+        assert_eq!(api_kind("thumb1024"), Some(Kind::ImageThumb1024));
+        assert_eq!(api_kind("text"), Some(Kind::TextHighlight));
+        assert_eq!(api_kind("nope"), None);
+        assert_eq!(primary_for_media("image", "image/png", None).0, "thumb1024");
+        assert_eq!(
+            primary_for_media("document", "application/pdf", None).1,
+            Kind::PdfPage1
+        );
+        assert_eq!(
+            primary_for_media("document", "application/epub+zip", None).1,
+            Kind::EpubContent
+        );
+        assert_eq!(primary_for_media("other", "x/y", None).0, "fallback");
     }
 
     #[test]

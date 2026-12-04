@@ -80,6 +80,8 @@ pub struct Config {
     pub auth: AuthConfig,
     #[serde(default)]
     pub uploads: UploadConfig,
+    #[serde(default)]
+    pub preview: PreviewSettings,
 }
 
 impl Config {
@@ -154,6 +156,7 @@ impl Config {
         self.storage.validate()?;
         self.auth.validate()?;
         self.uploads.validate()?;
+        self.preview.validate()?;
         if self.uploads.max_chunk_bytes.saturating_add(1_048_576)
             > self.server.request_body_limit_bytes
         {
@@ -699,6 +702,125 @@ impl AuthConfig {
                  auth.enabled = false is accepted in this build"
                     .to_string(),
             ));
+        }
+        Ok(())
+    }
+}
+
+/// Derivative preview engine settings.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PreviewSettings {
+    pub enabled: bool,
+    /// Cache root; relative paths are resolved under `storage.data_dir`.
+    /// `None` means `<data_dir>/derived`.
+    pub derived_dir: Option<PathBuf>,
+    pub cache_bytes: u64,
+    pub max_input_bytes: u64,
+    pub max_image_pixels: u64,
+    pub concurrency: usize,
+    pub text_limit_bytes: usize,
+    pub tools: PreviewTools,
+    pub timeouts: PreviewTimeouts,
+}
+
+impl Default for PreviewSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            derived_dir: None,
+            cache_bytes: 2 * 1024 * 1024 * 1024,
+            max_input_bytes: 2 * 1024 * 1024 * 1024,
+            max_image_pixels: 64_000_000,
+            concurrency: 2,
+            text_limit_bytes: 1024 * 1024,
+            tools: PreviewTools::default(),
+            timeouts: PreviewTimeouts::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PreviewTools {
+    pub ffmpeg: Option<PathBuf>,
+    pub pdftoppm: Option<PathBuf>,
+    pub pdftotext: Option<PathBuf>,
+    pub tesseract: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PreviewTimeouts {
+    pub render_secs: u64,
+    pub video_poster_secs: u64,
+    pub pdf_secs: u64,
+    pub queue_secs: u64,
+    pub kill_grace_secs: u64,
+}
+
+impl Default for PreviewTimeouts {
+    fn default() -> Self {
+        Self {
+            render_secs: 10,
+            video_poster_secs: 120,
+            pdf_secs: 30,
+            queue_secs: 60,
+            kill_grace_secs: 2,
+        }
+    }
+}
+
+impl PreviewSettings {
+    fn validate(&self) -> Result<()> {
+        if self.cache_bytes == 0 {
+            return Err(CoreError::Config(
+                "preview.cache_bytes must be greater than zero".to_string(),
+            ));
+        }
+        if self.max_input_bytes == 0 {
+            return Err(CoreError::Config(
+                "preview.max_input_bytes must be greater than zero".to_string(),
+            ));
+        }
+        if self.max_image_pixels == 0 {
+            return Err(CoreError::Config(
+                "preview.max_image_pixels must be greater than zero".to_string(),
+            ));
+        }
+        if !(1..=64).contains(&self.concurrency) {
+            return Err(CoreError::Config(
+                "preview.concurrency must be 1..=64".to_string(),
+            ));
+        }
+        if self.text_limit_bytes == 0 {
+            return Err(CoreError::Config(
+                "preview.text_limit_bytes must be greater than zero".to_string(),
+            ));
+        }
+        if self.timeouts.render_secs == 0
+            || self.timeouts.video_poster_secs == 0
+            || self.timeouts.pdf_secs == 0
+            || self.timeouts.queue_secs == 0
+            || self.timeouts.kill_grace_secs == 0
+        {
+            return Err(CoreError::Config(
+                "preview.timeouts values must be greater than zero".to_string(),
+            ));
+        }
+        for (name, path) in [
+            ("ffmpeg", &self.tools.ffmpeg),
+            ("pdftoppm", &self.tools.pdftoppm),
+            ("pdftotext", &self.tools.pdftotext),
+            ("tesseract", &self.tools.tesseract),
+        ] {
+            if let Some(path) = path
+                && !path.is_absolute()
+            {
+                return Err(CoreError::Config(format!(
+                    "preview.tools.{name} must be an absolute path: {path:?}"
+                )));
+            }
         }
         Ok(())
     }

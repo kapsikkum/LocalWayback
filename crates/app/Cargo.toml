@@ -9,8 +9,13 @@ publish = false
 description = "Shared application state for the LocalWayback server and UI"
 
 [dependencies]
+async-trait.workspace = true
 localwayback-core = { path = "../core" }
 localwayback-ingest = { path = "../ingest" }
+localwayback-preview = { path = "../preview" }
 localwayback-storage = { path = "../storage" }
+serde.workspace = true
+serde_json.workspace = true
 sqlx.workspace = true
 tokio.workspace = true
+tracing.workspace = true

@@ -3,6 +3,37 @@
 All notable changes to LocalWayback are recorded here. Phases follow `PLAN.md`
 §16; the tree stays buildable at every entry.
 
+## 0.4.0 — 2026-12-04 (Phase 4)
+
+### Added — previews wired end-to-end
+- `localwayback-preview` is built at startup from `[preview]` config and stored
+  in `AppState`; relative `derived_dir` paths resolve under `storage.data_dir`.
+  Tool discovery is logged once (ffmpeg, pdftoppm, pdftotext).
+- Ingest enqueues `preview_render` (`{item_id, blob_hash, kind}`) after the
+  blob/item transaction commits. The handler is idempotent, checks `cached()`
+  first, reads the blob through `StorageRouter::get`, and only retries typed
+  transient errors.
+- `GET /api/v1/items/{id}/preview/{kind}` serves cached derivatives with the
+  recorded MIME, a BLAKE3-of-file-bytes `ETag`, `Cache-Control: public,
+  max-age=86400`, `nosniff` and `304` on `If-None-Match`. A miss returns
+  `202 {"status":"pending"}` and enqueues a render without blocking.
+- Kinds: `thumb256`, `thumb1024`, `poster`, `waveform`, `pdf_page1`, `text`
+  (plus `archive`, `epub`, `warc`, `fallback`). `text` tries the sanitised text,
+  Markdown and PDF-text records. Text responses carry a no-script CSP.
+- Item pages render real previews: image `srcset`, video poster + `<video>`,
+  audio waveform + `<audio>`, PDF page 1, sandboxed sanitised text iframe,
+  archive entry table and EPUB chapter list. Missing previews show a JS-free
+  refresh link.
+- `blob_gc` calls `PreviewService::purge_blob` for every blob row it removes,
+  through a storage `DerivativePurger` hook.
+
+### Added — tests
+- 4000×3000 PNG upload → polled item page/endpoint, `image/png`, ETag 304.
+- Text containing `<script>` → sanitised HTML, no raw script, no-script CSP.
+- Zip upload → item page lists entries from preview metadata.
+- Preview miss → `202`, queued job, manual execution, then `200`.
+- `blob_gc` removes derivative files; deleted item returns 404.
+
 ## 0.3.0 — 2026-12-04 (Phase 3)
 
 ### Added — UI on the real server

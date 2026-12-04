@@ -1672,21 +1672,27 @@ checksum = "47d9d19d1d6efa0109d2f65ff4c85cddd50bd572e5a00127ab10987290bcefae"
 
 [[package]]
 name = "localwayback-app"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
+ "async-trait",
  "localwayback-core",
  "localwayback-ingest",
+ "localwayback-preview",
  "localwayback-storage",
+ "serde",
+ "serde_json",
  "sqlx",
  "tokio",
+ "tracing",
 ]
 
 [[package]]
 name = "localwayback-cli"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "clap",
+ "localwayback-app",
  "localwayback-core",
  "localwayback-ingest",
  "localwayback-server",
@@ -1701,7 +1707,7 @@ dependencies = [
 
 [[package]]
 name = "localwayback-core"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "async-trait",
  "parking_lot",
@@ -1721,7 +1727,7 @@ dependencies = [
 
 [[package]]
 name = "localwayback-ingest"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "async-trait",
  "bytes",
@@ -1729,6 +1735,7 @@ dependencies = [
  "ignore",
  "infer",
  "localwayback-core",
+ "localwayback-preview",
  "localwayback-storage",
  "mime_guess",
  "parking_lot",
@@ -1743,7 +1750,7 @@ dependencies = [
 
 [[package]]
 name = "localwayback-preview"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "ammonia",
  "async-trait",
@@ -1770,9 +1777,10 @@ dependencies = [
 
 [[package]]
 name = "localwayback-server"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "axum",
+ "blake3",
  "bytes",
  "futures",
  "hyper",
@@ -1780,6 +1788,7 @@ dependencies = [
  "localwayback-app",
  "localwayback-core",
  "localwayback-ingest",
+ "localwayback-preview",
  "localwayback-storage",
  "localwayback-ui",
  "serde",
@@ -1797,7 +1806,7 @@ dependencies = [
 
 [[package]]
 name = "localwayback-storage"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "async-trait",
  "blake3",
@@ -1824,7 +1833,7 @@ dependencies = [
 
 [[package]]
 name = "localwayback-testing"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -1832,8 +1841,11 @@ dependencies = [
  "bytes",
  "futures",
  "hex",
+ "image",
+ "localwayback-app",
  "localwayback-core",
  "localwayback-ingest",
+ "localwayback-preview",
  "localwayback-server",
  "localwayback-storage",
  "parking_lot",
@@ -1849,11 +1861,12 @@ dependencies = [
  "tower",
  "tracing",
  "ulid",
+ "zip",
 ]
 
 [[package]]
 name = "localwayback-ui"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "askama",
  "axum",
@@ -1862,6 +1875,7 @@ dependencies = [
  "localwayback-app",
  "localwayback-core",
  "localwayback-ingest",
+ "localwayback-preview",
  "localwayback-storage",
  "mime_guess",
  "rust-embed",

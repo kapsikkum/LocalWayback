@@ -77,6 +77,7 @@ async fn harness_with(
         env.config.storage.data_dir.clone(),
         false,
         None,
+        None,
     );
     let app = build_app(state, &ServeSettings::from_config(&env.config.server));
     Harness { env, ingest, app }

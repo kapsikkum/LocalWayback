@@ -564,6 +564,13 @@ impl JobHandler for TierMigrateHandler {
     }
 }
 
+/// Optional hook invoked after a blob row is garbage-collected. Preview
+/// derivatives live outside the archive tiers and must be removed here.
+#[async_trait]
+pub trait DerivativePurger: Send + Sync {
+    async fn purge_blob(&self, blob_hash: &str);
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct BlobGcPayload {
     pub trash_limit: Option<i64>,
@@ -572,11 +579,22 @@ pub struct BlobGcPayload {
 /// Purge expired trash and drop unreferenced blob rows.
 pub struct BlobGcHandler {
     router: Arc<StorageRouter>,
+    purger: Option<Arc<dyn DerivativePurger>>,
 }
 
 impl BlobGcHandler {
     pub fn new(router: Arc<StorageRouter>) -> Arc<Self> {
-        Arc::new(Self { router })
+        Arc::new(Self {
+            router,
+            purger: None,
+        })
+    }
+
+    pub fn with_purger(router: Arc<StorageRouter>, purger: Arc<dyn DerivativePurger>) -> Arc<Self> {
+        Arc::new(Self {
+            router,
+            purger: Some(purger),
+        })
     }
 }
 
@@ -608,8 +626,8 @@ impl JobHandler for BlobGcHandler {
                 };
             }
         };
-        let removed_blobs = match blobs::delete_unreferenced(self.router.pool()).await {
-            Ok(removed) => removed,
+        let candidates = match blobs::unreferenced_hashes(self.router.pool()).await {
+            Ok(candidates) => candidates,
             Err(err) => {
                 return JobOutcome::Retry {
                     error: format!("blob gc failed: {err}"),
@@ -617,6 +635,21 @@ impl JobHandler for BlobGcHandler {
                 };
             }
         };
+        let mut removed_blobs = 0u64;
+        for hash in &candidates {
+            match blobs::delete_if_unreferenced(self.router.pool(), hash).await {
+                Ok(true) => {
+                    removed_blobs += 1;
+                    if let Some(purger) = &self.purger {
+                        purger.purge_blob(hash).await;
+                    }
+                }
+                Ok(false) => {}
+                Err(err) => {
+                    warn!(blob = %hash, error = %err, "could not delete unreferenced blob");
+                }
+            }
+        }
         ctx.report_progress(&serde_json::json!({
             "trash_examined": purge.examined,
             "trash_purged": purge.purged,

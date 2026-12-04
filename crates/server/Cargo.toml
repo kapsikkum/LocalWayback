@@ -11,6 +11,7 @@ path = "src/lib.rs"
 
 [dependencies]
 axum.workspace = true
+blake3.workspace = true
 bytes.workspace = true
 futures.workspace = true
 hyper.workspace = true
@@ -18,6 +19,7 @@ hyper-util.workspace = true
 localwayback-core = { path = "../core" }
 localwayback-app = { path = "../app" }
 localwayback-ingest = { path = "../ingest" }
+localwayback-preview = { path = "../preview" }
 localwayback-storage = { path = "../storage" }
 localwayback-ui = { path = "../ui" }
 serde.workspace = true

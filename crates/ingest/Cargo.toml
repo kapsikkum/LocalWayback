@@ -16,6 +16,7 @@ futures.workspace = true
 ignore.workspace = true
 infer.workspace = true
 localwayback-core = { path = "../core" }
+localwayback-preview = { path = "../preview" }
 localwayback-storage = { path = "../storage" }
 mime_guess.workspace = true
 parking_lot.workspace = true

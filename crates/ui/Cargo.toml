@@ -15,6 +15,7 @@ bytes.workspace = true
 localwayback-app = { path = "../app" }
 localwayback-core = { path = "../core" }
 localwayback-ingest = { path = "../ingest" }
+localwayback-preview = { path = "../preview" }
 localwayback-storage = { path = "../storage" }
 mime_guess.workspace = true
 rust-embed.workspace = true

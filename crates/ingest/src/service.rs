@@ -794,6 +794,22 @@ impl IngestService {
 
         self.router.enqueue_placement(&outcome).await;
 
+        if let Some(enqueuer) = self.router.enqueuer() {
+            let (kind, _) = localwayback_preview::primary_for_media(
+                detected.media_kind.as_str(),
+                &detected.mime,
+                Some(&sanitized.display),
+            );
+            let payload = json!({
+                "item_id": item_id,
+                "blob_hash": outcome.blob_hash,
+                "kind": kind,
+            });
+            if let Err(err) = enqueuer.enqueue_job("preview_render", &payload, 20).await {
+                warn!(item = %item_id, error = %err, "could not enqueue preview_render");
+            }
+        }
+
         if upload_id.is_none() {
             audit::append(
                 &self.pool,

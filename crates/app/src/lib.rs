@@ -7,10 +7,14 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+pub mod jobs;
+pub mod preview;
+
 use localwayback_core::config::Config;
 use localwayback_core::ids::now_ms;
 use localwayback_core::jobs::JobQueue;
 use localwayback_ingest::IngestService;
+use localwayback_preview::PreviewService;
 use localwayback_storage::StorageRouter;
 use sqlx::SqlitePool;
 
@@ -27,9 +31,12 @@ pub struct AppState {
     pub metrics: Metrics,
     /// The process-local job queue when the caller started one.
     pub jobs: Option<Arc<JobQueue>>,
+    /// Cached derivative previews, when `preview.enabled` is true.
+    pub previews: Option<Arc<PreviewService>>,
 }
 
 impl AppState {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         pool: SqlitePool,
         router: Arc<StorageRouter>,
@@ -38,6 +45,7 @@ impl AppState {
         data_dir: PathBuf,
         auth_enabled: bool,
         jobs: Option<Arc<JobQueue>>,
+        previews: Option<Arc<PreviewService>>,
     ) -> Arc<Self> {
         Arc::new(Self {
             pool,
@@ -49,6 +57,7 @@ impl AppState {
             started_at_ms: now_ms(),
             metrics: Metrics::default(),
             jobs,
+            previews,
         })
     }
 

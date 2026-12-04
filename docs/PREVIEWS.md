@@ -222,7 +222,7 @@ with `PreviewError::ArchiveBomb`.
 
 ## Test coverage
 
-`cargo test -p localwayback-preview` runs 41 tests (30 unit, 11 integration):
+`cargo test -p localwayback-preview` runs 42 tests (31 unit, 11 integration):
 
 - image: 4000×3000 generated checkerboard, two thumbnail sizes, EXIF
   orientation mapping, deterministic bytes across purge/re-render, cache hit

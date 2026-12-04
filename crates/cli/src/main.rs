@@ -6,6 +6,8 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
 use clap::{Parser, Subcommand};
+use localwayback_app::jobs::{PreviewPurger, register_preview_jobs};
+use localwayback_app::preview::build_preview_service;
 use localwayback_core::config::Config;
 use localwayback_core::db;
 use localwayback_core::jobs::{JobQueue, JobRegistry, JobRunner, RunnerConfig};
@@ -14,7 +16,7 @@ use localwayback_core::search;
 use localwayback_ingest::jobs::register_ingest_jobs;
 use localwayback_ingest::{ImportOptions, IngestService, import_dir};
 use localwayback_storage::StorageRouter;
-use localwayback_storage::jobs::register_storage_jobs;
+use localwayback_storage::jobs::{BlobGcHandler, register_storage_jobs};
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 use tracing_subscriber::EnvFilter;
@@ -303,7 +305,9 @@ async fn serve(config_path: Option<&Path>, bind_override: Option<String>) -> Res
     }
 
     if !config.auth.enabled {
-        warn!("auth.enabled = false: mutating /api/v1 routes are unauthenticated (Phase 2 only)");
+        warn!(
+            "auth.enabled = false: mutating /api/v1 routes are unauthenticated (middleware slot is ready)"
+        );
     }
     let ingest = IngestService::new(
         pool.clone(),
@@ -312,10 +316,24 @@ async fn serve(config_path: Option<&Path>, bind_override: Option<String>) -> Res
         config.uploads.clone(),
     )
     .map_err(|err| anyhow!("{err}"))?;
+    let previews = build_preview_service(&config.preview, &config.storage.data_dir)
+        .map_err(|err| anyhow!("preview configuration: {err}"))?;
 
     let mut registry = JobRegistry::new();
     register_storage_jobs(&mut registry, router.clone());
     register_ingest_jobs(&mut registry, ingest.clone());
+    if let Some(previews) = &previews {
+        registry.insert(BlobGcHandler::with_purger(
+            router.clone(),
+            PreviewPurger::new(previews.clone()),
+        ));
+        register_preview_jobs(
+            &mut registry,
+            previews.clone(),
+            pool.clone(),
+            router.clone(),
+        );
+    }
     let registry = Arc::new(registry);
 
     let mut per_kind = std::collections::HashMap::new();
@@ -324,6 +342,7 @@ async fn serve(config_path: Option<&Path>, bind_override: Option<String>) -> Res
     per_kind.insert("scrub_blobs".to_string(), 1usize);
     per_kind.insert("blob_gc".to_string(), 1usize);
     per_kind.insert("upload_sweep".to_string(), 1usize);
+    per_kind.insert("preview_render".to_string(), 1usize);
     per_kind.insert("tier_migrate".to_string(), 1usize);
     let jobs = queue.clone();
     let runner = Arc::new(JobRunner::new(
@@ -356,6 +375,7 @@ async fn serve(config_path: Option<&Path>, bind_override: Option<String>) -> Res
         data_dir,
         auth_enabled,
         Some(jobs),
+        previews,
     );
 
     let result = localwayback_server::serve(state, addr, settings, shutdown.clone()).await;

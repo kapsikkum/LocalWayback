@@ -269,7 +269,7 @@ mod tests {
         let config = Arc::new(config);
         (
             dir,
-            AppState::new(pool, router, ingest, config, data_dir, false, None),
+            AppState::new(pool, router, ingest, config, data_dir, false, None, None),
         )
     }
 

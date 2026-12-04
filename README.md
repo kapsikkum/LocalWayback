@@ -1,11 +1,12 @@
 # LocalWayback
 
 Self-hosted archive and Wayback Machine in Rust. This tree implements **Phase 0
-through Phase 3** of [`PLAN.md`](PLAN.md): workspace, schema, storage engine,
+through Phase 4** of [`PLAN.md`](PLAN.md): workspace, schema, storage engine,
 job queue, health server, resumable ingest/uploads, item/collection/tag APIs,
-SQLite FTS5 search, tier lifecycle and integrity tooling, plus the real
-server-rendered reader UI and streamed Range downloads. Replay and previews are
-later phases.
+SQLite FTS5 search, tier lifecycle and integrity tooling, the real
+server-rendered reader UI, streamed Range downloads, and cached derivative
+previews (thumbnails, posters, waveforms, PDF pages, text, archive and EPUB
+listings). Replay is a later phase.
 
 ## Toolchain
 
@@ -103,6 +104,12 @@ as `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY`.
   `Content-Disposition`. A mid-stream failure aborts the connection.
 - **Upload page (Phase 3)**: `/upload` uses `/static/upload.js` for resumable
   chunked progress and a streaming multipart fallback for small files.
+- **Previews (Phase 4)**: `crates/preview` is built at startup and stored in
+  `AppState`. Ingest enqueues `preview_render`; `GET /api/v1/items/{id}/preview/{kind}`
+  serves cached derivatives with ETag/304, returning `202 {"status":"pending"}`
+  and enqueuing a render on a miss. Item pages show images, video posters,
+  audio waveforms, PDF page 1, sanitised text, archive entry lists and EPUB
+  chapter lists, all from the cache. `blob_gc` purges derivatives with the blob.
 
 ### Storage layout
 
@@ -128,8 +135,9 @@ nix develop -c cargo test --workspace
 Coverage includes the backend conformance suite (LocalFs, in-memory fake, S3
 when `S3_TEST_ENDPOINT` is set), a concurrent 64 MiB write to two tiers with
 bounded-chunk assertions, mid-read failover, interrupted uploads, path traversal
-and symlink escapes, job crash/lease recovery, replication ordering and
-watermark eviction.
+and symlink escapes, job crash/lease recovery, replication ordering, watermark
+eviction, the preview engine's 42 tests, and full-app Phase 4 preview flows
+(4000×3000 PNG, sanitised text, zip entries, 202→job, GC purge).
 
 S3 conformance (optional):
 
@@ -145,9 +153,10 @@ nix develop -c cargo test -p localwayback-testing s3_conformance_when_configured
 ```
 crates/core       errors, config, domain, DB, repositories, jobs, policy
 crates/storage    StorageBackend, LocalFs, S3, factory, router, integrity, jobs
-crates/app        shared AppState: pool, storage router, ingest, config, jobs
+crates/app        shared AppState: pool, storage router, ingest, previews, jobs
 crates/server     axum JSON API, health/readiness/metrics, graceful serving
 crates/ui         Askama reader/admin/content templates and handlers
+crates/preview    image/video/audio/PDF/text/archive/EPUB/WARC derivatives
 crates/ingest     detection, uploads, folder import, ingest transactions
 crates/cli        localwayback binary
 crates/testing    conformance suite, in-memory fake, fault injection, harness
@@ -180,6 +189,7 @@ All JSON responses use `/api/v1`. Errors are `application/problem+json`.
 | `GET/POST /api/v1/collections`, `GET/PATCH/DELETE /{id}` | nested collections |
 | `GET /api/v1/tags` | tag usage counts and namespaces |
 | `GET /api/v1/search?q=...` | ranked results + facets |
+| `GET /api/v1/items/{id}/preview/{kind}` | cached derivative; `202 pending` on a miss |
 
 Chunked upload example:
 

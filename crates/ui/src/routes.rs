@@ -12,6 +12,7 @@ use axum::routing::get;
 use localwayback_app::AppState;
 use localwayback_core::repos::{blobs, collections, items, replicas, tags};
 use localwayback_core::search::{self, SearchFilter};
+use localwayback_preview::{Kind, PreviewError};
 use serde::Deserialize;
 
 use crate::view::{self, ItemView};
@@ -416,6 +417,7 @@ async fn item(
         collections: item_collections.iter().map(view::collection_link).collect(),
         replicas: replica_rows.iter().map(view::replica_view).collect(),
         related: related.iter().map(ItemView::from_record).collect(),
+        preview: load_preview(&state, record.primary_blob_hash.as_deref(), &record).await,
         origin_checks: checks
             .iter()
             .map(|check| view::OriginCheckView {
@@ -441,6 +443,226 @@ async fn item(
         nav: "browse",
         detail,
     })
+}
+
+#[derive(serde::Deserialize)]
+struct ArchiveDoc {
+    #[serde(default)]
+    entries: Vec<ArchiveEntryDoc>,
+    #[serde(default)]
+    truncated: bool,
+}
+
+#[derive(serde::Deserialize)]
+struct ArchiveEntryDoc {
+    path: String,
+    #[serde(default)]
+    size: u64,
+    #[serde(default)]
+    is_dir: bool,
+    #[serde(default)]
+    depth: usize,
+}
+
+#[derive(serde::Deserialize)]
+struct EpubDoc {
+    #[serde(default)]
+    chapters: Vec<EpubChapterDoc>,
+}
+
+#[derive(serde::Deserialize)]
+struct EpubChapterDoc {
+    title: String,
+    href: String,
+    #[serde(default)]
+    truncated: bool,
+}
+
+async fn record_text(record: &localwayback_preview::DerivativeRecord) -> Option<String> {
+    if let Some(text) = &record.text {
+        return Some(text.clone());
+    }
+    const CAP: u64 = 4 * 1024 * 1024;
+    let meta = tokio::fs::metadata(&record.path).await.ok()?;
+    if meta.len() > CAP {
+        return None;
+    }
+    tokio::fs::read_to_string(&record.path).await.ok()
+}
+
+async fn cached_kind(
+    previews: &localwayback_preview::PreviewService,
+    blob_hash: &str,
+    kind: Kind,
+) -> Option<localwayback_preview::DerivativeRecord> {
+    match previews.cached(blob_hash, kind).await {
+        Ok(record) => record,
+        Err(PreviewError::InvalidHash(_)) => None,
+        Err(err) => {
+            tracing::warn!(blob = %blob_hash, kind = %kind.as_str(), error = %err, "preview cache lookup failed");
+            None
+        }
+    }
+}
+
+async fn load_preview(
+    state: &AppState,
+    blob_hash: Option<&str>,
+    record: &localwayback_core::repos::items::ItemRecord,
+) -> view::PreviewView {
+    let (Some(previews), Some(blob_hash)) = (&state.previews, blob_hash) else {
+        return view::PreviewView::none();
+    };
+    let media = record.media_kind.as_deref().unwrap_or("other");
+    let mime = record.mime.as_deref().unwrap_or("");
+    let filename = record.original_filename.as_deref();
+    let ext = filename
+        .and_then(|name| {
+            name.rsplit_once('.')
+                .map(|(_, ext)| ext.to_ascii_lowercase())
+        })
+        .unwrap_or_default();
+
+    match media {
+        "image" => {
+            let large = cached_kind(previews, blob_hash, Kind::ImageThumb1024).await;
+            let small = cached_kind(previews, blob_hash, Kind::ImageThumb256).await;
+            match large {
+                Some(img) => {
+                    let id = &record.id;
+                    view::PreviewView {
+                        state: "image".to_string(),
+                        thumb1024: Some(format!("/api/v1/items/{id}/preview/thumb1024")),
+                        thumb256: small.map(|_| format!("/api/v1/items/{id}/preview/thumb256")),
+                        width: img.width,
+                        height: img.height,
+                        ..view::PreviewView::default()
+                    }
+                }
+                None => view::PreviewView::none(),
+            }
+        }
+        _ => load_more_preview(previews, blob_hash, record, media, mime, &ext).await,
+    }
+}
+
+async fn load_more_preview(
+    previews: &localwayback_preview::PreviewService,
+    blob_hash: &str,
+    record: &localwayback_core::repos::items::ItemRecord,
+    media: &str,
+    mime: &str,
+    ext: &str,
+) -> view::PreviewView {
+    let id = record.id.clone();
+    let url = |kind: &str| format!("/api/v1/items/{id}/preview/{kind}");
+    match media {
+        "video" => match cached_kind(previews, blob_hash, Kind::VideoPoster).await {
+            Some(poster) => view::PreviewView {
+                state: "video".to_string(),
+                poster: Some(url("poster")),
+                width: poster.width,
+                height: poster.height,
+                ..view::PreviewView::default()
+            },
+            None => view::PreviewView::none(),
+        },
+        "audio" => match cached_kind(previews, blob_hash, Kind::AudioWaveform).await {
+            Some(wave) => view::PreviewView {
+                state: "audio".to_string(),
+                waveform: Some(url("waveform")),
+                width: wave.width,
+                height: wave.height,
+                ..view::PreviewView::default()
+            },
+            None => view::PreviewView::none(),
+        },
+        "archive" => match cached_kind(previews, blob_hash, Kind::ArchiveTree).await {
+            Some(tree) => {
+                let doc = record_text(&tree)
+                    .await
+                    .and_then(|text| serde_json::from_str::<ArchiveDoc>(&text).ok());
+                match doc {
+                    Some(doc) => view::PreviewView {
+                        state: "archive".to_string(),
+                        truncated: doc.truncated,
+                        entries: doc
+                            .entries
+                            .into_iter()
+                            .map(|entry| view::PreviewEntryView {
+                                path: entry.path,
+                                size: view::format_bytes(
+                                    i64::try_from(entry.size).unwrap_or(i64::MAX),
+                                ),
+                                is_dir: entry.is_dir,
+                                depth: entry.depth,
+                            })
+                            .collect(),
+                        ..view::PreviewView::default()
+                    },
+                    None => view::PreviewView::none(),
+                }
+            }
+            None => view::PreviewView::none(),
+        },
+        "document" | "text" | "code" | "markdown" | "webpage" => {
+            if media == "document"
+                && (mime == "application/pdf" || ext == "pdf")
+                && let Some(page) = cached_kind(previews, blob_hash, Kind::PdfPage1).await
+            {
+                return view::PreviewView {
+                    state: "pdf".to_string(),
+                    pdf_page: Some(url("pdf_page1")),
+                    width: page.width,
+                    height: page.height,
+                    ..view::PreviewView::default()
+                };
+            }
+            if let Some(epub) = cached_kind(previews, blob_hash, Kind::EpubContent).await {
+                let doc = record_text(&epub)
+                    .await
+                    .and_then(|text| serde_json::from_str::<EpubDoc>(&text).ok());
+                if let Some(doc) = doc {
+                    return view::PreviewView {
+                        state: "epub".to_string(),
+                        chapters: doc
+                            .chapters
+                            .into_iter()
+                            .map(|chapter| view::PreviewChapterView {
+                                title: chapter.title,
+                                href: chapter.href,
+                                truncated: chapter.truncated,
+                            })
+                            .collect(),
+                        ..view::PreviewView::default()
+                    };
+                }
+            }
+            let text = if let Some(hit) =
+                cached_kind(previews, blob_hash, Kind::TextHighlight).await
+            {
+                Some(hit)
+            } else if let Some(md) = cached_kind(previews, blob_hash, Kind::MarkdownHtml).await {
+                Some(md)
+            } else {
+                cached_kind(previews, blob_hash, Kind::PdfText).await
+            };
+            match text {
+                Some(text) => view::PreviewView {
+                    state: "text".to_string(),
+                    text: Some(url("text")),
+                    truncated: text
+                        .meta
+                        .get("truncated")
+                        .and_then(serde_json::Value::as_bool)
+                        .unwrap_or(false),
+                    ..view::PreviewView::default()
+                },
+                None => view::PreviewView::none(),
+            }
+        }
+        _ => view::PreviewView::none(),
+    }
 }
 
 async fn collections_page(

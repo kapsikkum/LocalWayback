@@ -95,6 +95,50 @@ pub async fn count(pool: &SqlitePool) -> Result<i64> {
     Ok(count)
 }
 
+/// Hashes that [`delete_unreferenced`] would remove right now.
+pub async fn unreferenced_hashes(pool: &SqlitePool) -> Result<Vec<String>> {
+    let rows: Vec<String> = sqlx::query_scalar(
+        "SELECT blake3_hex FROM blobs
+         WHERE blake3_hex NOT IN (
+                 SELECT primary_blob_hash FROM items WHERE primary_blob_hash IS NOT NULL
+             )
+           AND NOT EXISTS (
+                 SELECT 1 FROM blob_replicas r
+                 WHERE r.blob_hash = blobs.blake3_hex AND r.state = 'present'
+             )
+           AND NOT EXISTS (
+                 SELECT 1 FROM trash t
+                 WHERE t.blob_hash = blobs.blake3_hex AND t.purged_at IS NULL
+             )",
+    )
+    .fetch_all(pool)
+    .await?;
+    Ok(rows)
+}
+
+/// Delete one unreferenced blob row, returning true when it was removed.
+pub async fn delete_if_unreferenced(pool: &SqlitePool, blake3_hex: &str) -> Result<bool> {
+    let result = sqlx::query(
+        "DELETE FROM blobs
+         WHERE blake3_hex = ?
+           AND blake3_hex NOT IN (
+                 SELECT primary_blob_hash FROM items WHERE primary_blob_hash IS NOT NULL
+             )
+           AND NOT EXISTS (
+                 SELECT 1 FROM blob_replicas r
+                 WHERE r.blob_hash = blobs.blake3_hex AND r.state = 'present'
+             )
+           AND NOT EXISTS (
+                 SELECT 1 FROM trash t
+                 WHERE t.blob_hash = blobs.blake3_hex AND t.purged_at IS NULL
+             )",
+    )
+    .bind(blake3_hex)
+    .execute(pool)
+    .await?;
+    Ok(result.rows_affected() == 1)
+}
+
 /// Delete blob rows that no item references and that have no remaining
 /// replicas or un-purged trash. Returns the number of blobs removed.
 pub async fn delete_unreferenced(pool: &SqlitePool) -> Result<u64> {

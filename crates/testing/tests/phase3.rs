@@ -113,6 +113,7 @@ async fn boot() -> (
         env.config.storage.data_dir.clone(),
         false,
         Some(env.queue.clone()),
+        None,
     );
     let app = build_app(state, &ServeSettings::from_config(&env.config.server));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
