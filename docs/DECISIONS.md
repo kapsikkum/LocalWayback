@@ -527,3 +527,29 @@ The header is sent when the served blob is the stored payload of
 `web_captures` rows that all share one `captured_at`, formatted as RFC 3339 UTC.
 Plain uploads, IA items, WARC containers and blobs with conflicting capture times
 get no header; the time is never invented.
+
+## D049 — OAI-PMH is a public, read-only metadata surface
+
+`/oai` implements the six OAI-PMH verbs over the same item rows as the reader:
+`oai_dc` plus a compact `localwayback` prefix. It applies `Access::PUBLIC`, so
+private, unembargoed, unlisted and taken-down items never appear, and a
+`GetRecord` for one returns `idDoesNotExist` rather than leaking existence.
+Resumption tokens are HMAC-free opaque offsets over `(created_at, id)` and are
+rejected if a request repeats any query argument besides `verb` and the token.
+
+## D050 — Notifications are stored first, webhook delivery is detached
+
+Every notification is a row in `notifications`; the admin page and API read
+that row, so delivery failure never loses the event. When
+`[notifications] enabled = true`, a detached task posts a small JSON envelope
+to the configured webhook with bounded retries, a per-attempt timeout, no
+redirects, and a public-address check that pins the resolved IP. The webhook URL
+is redacted in `Debug` and the config view, and the test endpoint reports only
+status/attempts, never the URL or body.
+
+## D051 — At-risk detection is a static register over extension and MIME
+
+The format-risk report is deliberately conservative: it matches a static list
+of obsolete formats by filename extension or stored MIME. It does not claim
+magic-byte detection or a Siegfried sidecar yet; an item with neither field is
+not classified rather than guessed.
