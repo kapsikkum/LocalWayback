@@ -365,12 +365,15 @@ pub async fn execute_job(
                     error = %error,
                     "job will retry"
                 ),
-                Ok(false) => warn!(
-                    job = %job.id,
-                    attempts = job.attempts,
-                    error = %error,
-                    "job exhausted attempts and was dead-lettered"
-                ),
+                Ok(false) => {
+                    warn!(
+                        job = %job.id,
+                        attempts = job.attempts,
+                        error = %error,
+                        "job exhausted attempts and was dead-lettered"
+                    );
+                    notify_job_failure(&queue, &job, &error).await;
+                }
                 Err(err) => error!(job = %job.id, error = %err, "could not reschedule job"),
             }
         }
@@ -378,6 +381,8 @@ pub async fn execute_job(
             warn!(job = %job.id, error = %error, "job failed permanently");
             if let Err(err) = queue.fail(&job.id, &error).await {
                 error!(job = %job.id, error = %err, "could not mark job failed");
+            } else {
+                notify_job_failure(&queue, &job, &error).await;
             }
         }
         JobOutcome::Cancelled => {
@@ -385,6 +390,27 @@ pub async fn execute_job(
                 error!(job = %job.id, error = %err, "could not mark job cancelled");
             }
         }
+    }
+}
+
+async fn notify_job_failure(queue: &JobQueue, job: &JobRecord, error: &str) {
+    let detail = serde_json::json!({
+        "job_id": job.id,
+        "kind": job.kind,
+        "attempts": job.attempts,
+        "max_attempts": job.max_attempts,
+        "error": error,
+    });
+    if let Err(err) = crate::repos::notifications::insert(
+        queue.pool(),
+        "error",
+        "job_failed",
+        &format!("job {} ({}) failed: {error}", job.id, job.kind),
+        Some(&detail),
+    )
+    .await
+    {
+        warn!(job = %job.id, error = %err, "could not write job failure notification");
     }
 }
 

@@ -108,9 +108,9 @@ fn redact_value(value: &mut Value) {
                     continue;
                 }
                 redact_value(item);
-                if key.eq_ignore_ascii_case("url")
-                    && let Some(text) = item.as_str()
-                {
+                let is_url = key.eq_ignore_ascii_case("url")
+                    || key.to_ascii_lowercase().ends_with("_url");
+                if is_url && let Some(text) = item.as_str() {
                     *item = Value::String(redact_url(text));
                 }
             }

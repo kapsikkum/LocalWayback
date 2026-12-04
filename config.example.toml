@@ -231,3 +231,13 @@ private_allowlist = []
 tracking_params = []
 # Store each response payload as its own blob (replay normally reads the WARC).
 store_payload_blobs = false
+
+[notifications]
+# Rows are always written; this only controls webhook delivery. Redirects are
+# never followed and the target must resolve to a public address.
+enabled = false
+webhook_url = ""
+# debug | info | warn | error
+min_level = "warn"
+timeout_ms = 5000
+max_attempts = 3

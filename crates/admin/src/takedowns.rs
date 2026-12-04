@@ -359,6 +359,23 @@ pub async fn apply(state: &AdminState, id: &str, notice: Option<&str>) -> Result
     .await?;
     tx.commit().await?;
 
+    let detail = serde_json::json!({
+        "takedown_id": id,
+        "item_id": item.id.clone(),
+        "notice": notice.clone(),
+    });
+    if let Err(err) = localwayback_core::repos::notifications::insert(
+        &state.pool,
+        "warn",
+        "takedown_applied",
+        &format!("takedown {id} applied to item {}", item.id),
+        Some(&detail),
+    )
+    .await
+    {
+        tracing::warn!(takedown = %id, error = %err, "could not write takedown notification");
+    }
+
     Ok(TakedownAction {
         id: id.to_string(),
         status: "applied".to_string(),

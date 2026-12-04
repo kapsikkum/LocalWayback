@@ -253,7 +253,7 @@ fn is_mutation(method: &Method) -> bool {
 fn need_for(path: &str, method: &Method) -> Need {
     if matches!(
         path,
-        "/healthz" | "/readyz" | "/metrics" | "/login" | "/logout" | "/api/v1/auth/login"
+        "/healthz" | "/readyz" | "/metrics" | "/login" | "/logout" | "/api/v1/auth/login" | "/oai"
     ) || path.starts_with("/static/")
     {
         return Need::Public;

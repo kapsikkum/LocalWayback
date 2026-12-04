@@ -53,6 +53,7 @@ pub fn build_app(state: Arc<AppState>, settings: &ServeSettings) -> Router {
         .route("/healthz", get(healthz))
         .route("/readyz", get(readyz))
         .route("/metrics", get(metrics))
+        .route("/oai", get(crate::api::oai::handle))
         .merge(crate::api::router())
         .with_state(state.clone());
 

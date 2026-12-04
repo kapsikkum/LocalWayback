@@ -95,6 +95,8 @@ pub struct Config {
     pub wayback: WaybackConfig,
     #[serde(default)]
     pub crawl: CrawlConfig,
+    #[serde(default)]
+    pub notifications: NotificationsConfig,
 }
 
 impl Config {
@@ -174,6 +176,7 @@ impl Config {
         self.torrents.validate()?;
         self.wayback.validate()?;
         self.crawl.validate()?;
+        self.notifications.validate()?;
         if !self.auth.enabled && !self.bind_addr()?.ip().is_loopback() {
             return Err(CoreError::Config(format!(
                 "auth.enabled = false is only allowed on a loopback bind; \
@@ -1509,6 +1512,105 @@ impl UploadConfig {
     }
 }
 
+/// Operator notification settings.
+///
+/// A notification row is always written; the webhook is an optional,
+/// best-effort delivery channel. `enabled = true` without a URL is rejected so
+/// an operator cannot believe alerts are leaving the box when they are not.
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct NotificationsConfig {
+    pub enabled: bool,
+    /// `http` or `https` only. Userinfo is allowed but always redacted from
+    /// Debug output and the admin config view.
+    pub webhook_url: String,
+    /// `debug`, `info`, `warn` or `error`. Lower levels are not delivered.
+    pub min_level: String,
+    pub timeout_ms: u64,
+    pub max_attempts: u32,
+}
+
+impl Default for NotificationsConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            webhook_url: String::new(),
+            min_level: "warn".to_string(),
+            timeout_ms: 5_000,
+            max_attempts: 3,
+        }
+    }
+}
+
+impl NotificationsConfig {
+    pub fn validate(&self) -> Result<()> {
+        if level_rank(&self.min_level).is_none() {
+            return Err(CoreError::Config(format!(
+                "notifications.min_level must be debug, info, warn or error: {:?}",
+                self.min_level
+            )));
+        }
+        if self.timeout_ms == 0 || self.timeout_ms > 120_000 {
+            return Err(CoreError::Config(
+                "notifications.timeout_ms must be between 1 and 120000".to_string(),
+            ));
+        }
+        if self.max_attempts == 0 || self.max_attempts > 10 {
+            return Err(CoreError::Config(
+                "notifications.max_attempts must be between 1 and 10".to_string(),
+            ));
+        }
+        let url = self.webhook_url.trim();
+        if url.is_empty() {
+            if self.enabled {
+                return Err(CoreError::Config(
+                    "notifications.enabled requires notifications.webhook_url".to_string(),
+                ));
+            }
+            return Ok(());
+        }
+        if !(url.starts_with("http://") || url.starts_with("https://")) {
+            return Err(CoreError::Config(
+                "notifications.webhook_url must be an http(s) URL".to_string(),
+            ));
+        }
+        if url.chars().any(|c| c.is_whitespace() || c.is_control()) {
+            return Err(CoreError::Config(
+                "notifications.webhook_url must not contain whitespace or control characters"
+                    .to_string(),
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn redacted_url(&self) -> String {
+        redact_url(self.webhook_url.trim())
+    }
+}
+
+impl fmt::Debug for NotificationsConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("NotificationsConfig")
+            .field("enabled", &self.enabled)
+            .field("webhook_url", &self.redacted_url())
+            .field("min_level", &self.min_level)
+            .field("timeout_ms", &self.timeout_ms)
+            .field("max_attempts", &self.max_attempts)
+            .finish()
+    }
+}
+
+/// Severity ordering used by the webhook filter.
+pub fn level_rank(level: &str) -> Option<u8> {
+    match level.trim().to_ascii_lowercase().as_str() {
+        "debug" => Some(0),
+        "info" => Some(1),
+        "warn" | "warning" => Some(2),
+        "error" | "critical" | "fatal" => Some(3),
+        _ => None,
+    }
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct LoggingConfig {
@@ -1537,7 +1639,7 @@ fn default_true() -> bool {
 }
 
 /// Remove embedded userinfo from a URL before it appears in an error message.
-fn redact_url(url: &str) -> String {
+pub fn redact_url(url: &str) -> String {
     match url.split_once("://") {
         Some((scheme, rest)) => {
             let (authority, tail) = match rest.find('/') {
@@ -1713,5 +1815,43 @@ default = { write = ["hot"], replicate = [], mode = "hot_then_replicate" }
         assert!(!json.contains("AKIA"));
         assert!(!json.contains("SECRET"));
         assert!(json.contains("\"has_credentials\":true"));
+    }
+
+    #[test]
+    fn notification_config_defaults_and_validation() {
+        let defaults = NotificationsConfig::default();
+        assert!(!defaults.enabled);
+        assert!(defaults.webhook_url.is_empty());
+        assert_eq!(defaults.min_level, "warn");
+        assert_eq!(defaults.timeout_ms, 5_000);
+        assert_eq!(defaults.max_attempts, 3);
+        assert!(defaults.validate().is_ok());
+
+        let mut enabled_without_url = defaults.clone();
+        enabled_without_url.enabled = true;
+        assert!(enabled_without_url.validate().is_err());
+
+        let mut bad_scheme = defaults.clone();
+        bad_scheme.enabled = true;
+        bad_scheme.webhook_url = "file:///etc/passwd".to_string();
+        assert!(bad_scheme.validate().is_err());
+
+        let mut valid = defaults;
+        valid.enabled = true;
+        valid.webhook_url = "https://hooks.example.test/notify".to_string();
+        assert!(valid.validate().is_ok());
+    }
+
+    #[test]
+    fn notification_debug_redacts_url_userinfo() {
+        let config = NotificationsConfig {
+            enabled: true,
+            webhook_url: "https://alice:hunter2@hooks.example.test/x".to_string(),
+            ..NotificationsConfig::default()
+        };
+        let debug = format!("{config:?}");
+        assert!(!debug.contains("alice"), "{debug}");
+        assert!(!debug.contains("hunter2"), "{debug}");
+        assert!(debug.contains("<redacted>@hooks.example.test"));
     }
 }

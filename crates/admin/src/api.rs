@@ -15,6 +15,11 @@ use axum::routing::{delete, get, patch, post};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use localwayback_core::Access;
+use localwayback_core::formats;
+use localwayback_core::notify;
+use localwayback_core::repos::notifications as notification_repo;
+
 use crate::backups;
 use crate::commands;
 use crate::config;
@@ -53,6 +58,28 @@ pub struct ScrubRequest {
     pub tier: Option<String>,
     pub sample_pct: Option<u8>,
     pub limit: Option<i64>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct AtRiskQuery {
+    pub limit: Option<i64>,
+    pub offset: Option<i64>,
+    pub format: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct NotificationQuery {
+    pub unread: Option<bool>,
+    pub limit: Option<i64>,
+    pub offset: Option<i64>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct MarkNotificationsRequest {
+    #[serde(default)]
+    pub ids: Vec<String>,
+    #[serde(default)]
+    pub all: bool,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -100,6 +127,15 @@ pub fn router(state: Arc<AdminState>) -> Router {
         .route("/api/v1/admin/jobs/{id}/cancel", post(cancel_job))
         .route("/api/v1/admin/jobs/kinds/{kind}/pause", post(pause_kind))
         .route("/api/v1/admin/jobs/kinds/{kind}/resume", post(resume_kind))
+        .route("/api/v1/admin/at-risk", get(at_risk))
+        .route(
+            "/api/v1/admin/notifications",
+            get(list_notifications).post(mark_notifications),
+        )
+        .route(
+            "/api/v1/admin/notifications/test",
+            post(test_notification),
+        )
         .route("/api/v1/admin/integrity/summary", get(integrity_summary))
         .route("/api/v1/admin/integrity/quarantine", get(quarantine))
         .route("/api/v1/admin/integrity/trash", get(trash))
@@ -264,6 +300,64 @@ async fn resume_kind(
 ) -> Result<Json<commands::JobKindAction>, AdminError> {
     let state = state.with_actor(&actor);
     Ok(Json(commands::resume_kind(&state, &kind).await?))
+}
+
+async fn at_risk(
+    State(state): State<Arc<AdminState>>,
+    Query(query): Query<AtRiskQuery>,
+) -> Result<Json<formats::AtRiskReport>, AdminError> {
+    Ok(Json(
+        formats::at_risk_report(
+            &state.pool,
+            Access::PRIVILEGED,
+            query.format.as_deref(),
+            query.limit.unwrap_or(50),
+            query.offset.unwrap_or(0),
+        )
+        .await?,
+    ))
+}
+
+async fn list_notifications(
+    State(state): State<Arc<AdminState>>,
+    Query(query): Query<NotificationQuery>,
+) -> Result<Json<Value>, AdminError> {
+    let unread = notification_repo::unread_count(&state.pool).await?;
+    let notifications = notification_repo::list(
+        &state.pool,
+        query.unread.unwrap_or(false),
+        query.limit.unwrap_or(100),
+        query.offset.unwrap_or(0),
+    )
+    .await?;
+    Ok(Json(json!({
+        "notifications": notifications,
+        "unread": unread,
+    })))
+}
+
+async fn mark_notifications(
+    State(state): State<Arc<AdminState>>,
+    Json(request): Json<MarkNotificationsRequest>,
+) -> Result<Json<Value>, AdminError> {
+    let marked = if request.all {
+        notification_repo::mark_all(&state.pool).await?
+    } else if request.ids.is_empty() {
+        return Err(AdminError::Invalid(
+            "provide ids or all=true".to_string(),
+        ));
+    } else {
+        notification_repo::mark_ids(&state.pool, &request.ids).await?
+    };
+    let unread = notification_repo::unread_count(&state.pool).await?;
+    Ok(Json(json!({"marked": marked, "unread": unread})))
+}
+
+async fn test_notification(
+    State(state): State<Arc<AdminState>>,
+) -> Result<Json<notify::DeliveryOutcome>, AdminError> {
+    let config = state.config()?;
+    Ok(Json(notify::send_test(&config.notifications).await))
 }
 
 async fn integrity_summary(

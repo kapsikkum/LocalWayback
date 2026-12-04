@@ -330,6 +330,23 @@ impl IngestService {
         let used = uploads::quota_bytes_for_user(&self.pool, user_id, now_ms(), exclude).await?;
         let used = u64::try_from(used).unwrap_or(0);
         if used.saturating_add(pending_bytes) > self.uploads.user_quota_bytes {
+            let detail = serde_json::json!({
+                "user_id": user_id,
+                "used_bytes": used,
+                "pending_bytes": pending_bytes,
+                "limit_bytes": self.uploads.user_quota_bytes,
+            });
+            if let Err(err) = localwayback_core::repos::notifications::insert(
+                &self.pool,
+                "warn",
+                "quota_exceeded",
+                &format!("upload quota exceeded for user {user_id}"),
+                Some(&detail),
+            )
+            .await
+            {
+                tracing::warn!(user = %user_id, error = %err, "could not write quota notification");
+            }
             return Err(IngestError::QuotaExceeded(format!(
                 "{used} bytes used of {} allowed",
                 self.uploads.user_quota_bytes
@@ -736,6 +753,23 @@ impl IngestService {
         {
             let received_i64 = i64::try_from(received).unwrap_or(i64::MAX);
             if user.used_bytes.saturating_add(received_i64) > quota {
+                let detail = serde_json::json!({
+                    "user_id": user.id.clone(),
+                    "used_bytes": user.used_bytes,
+                    "received_bytes": received_i64,
+                    "limit_bytes": quota,
+                });
+                if let Err(err) = localwayback_core::repos::notifications::insert(
+                    &self.pool,
+                    "warn",
+                    "quota_exceeded",
+                    &format!("upload quota exceeded for user {}", user.id),
+                    Some(&detail),
+                )
+                .await
+                {
+                    tracing::warn!(user = %user.id, error = %err, "could not write quota notification");
+                }
                 return Err(IngestError::InvalidUpload(format!(
                     "upload would exceed the user's quota of {quota} bytes ({} used)",
                     user.used_bytes

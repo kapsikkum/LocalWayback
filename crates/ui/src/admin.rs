@@ -26,7 +26,10 @@ use localwayback_admin::takedowns as takedown_ops;
 use localwayback_admin::users::{self as user_ops, Actor};
 use localwayback_admin::{AdminError, AdminState, commands};
 use localwayback_app::AppState;
+use localwayback_core::Access;
+use localwayback_core::formats;
 use localwayback_core::repos::items::OriginCheckRecord;
+use localwayback_core::repos::notifications as notification_repo;
 use localwayback_core::repos::replicas::ReplicaRecord;
 use localwayback_torrent::gate::{self, TorrentsStatus};
 use localwayback_torrent::{dht, repo as torrent_repo};
@@ -111,6 +114,16 @@ pub fn router(state: Arc<AppState>) -> Router {
             post(crawl_unblock_host),
         )
         .route("/admin/integrity", get(integrity))
+        .route("/admin/at-risk", get(at_risk))
+        .route("/admin/notifications", get(notifications))
+        .route(
+            "/admin/notifications/{id}/read",
+            post(mark_notification),
+        )
+        .route(
+            "/admin/notifications/read-all",
+            post(mark_all_notifications),
+        )
         .route("/admin/torrents", get(torrents))
         .route("/admin/takedowns", get(takedowns).post(create_takedown))
         .route("/admin/takedowns/{id}/apply", post(apply_takedown))
@@ -496,6 +509,67 @@ struct IntegritySummaryView {
     last_scrub_status: String,
     quarantine_open: String,
     trash_pending: String,
+    at_risk_items: String,
+    at_risk_bytes: String,
+    at_risk_formats: Vec<AtRiskCountView>,
+    at_risk_empty: bool,
+}
+
+struct AtRiskCountView {
+    id: String,
+    label: String,
+    count: String,
+    bytes: String,
+    migration: String,
+    link: String,
+}
+
+#[derive(Template)]
+#[template(path = "admin/at_risk.html")]
+struct AtRiskPage {
+    theme: String,
+    nav: &'static str,
+    active: &'static str,
+    format_filter: String,
+    formats: Vec<AtRiskCountView>,
+    items: Vec<AtRiskItemView>,
+    total_items: String,
+    total_bytes: String,
+    matching: String,
+    next_offset: Option<i64>,
+    empty: bool,
+}
+
+struct AtRiskItemView {
+    id: String,
+    title: String,
+    filename: String,
+    format_label: String,
+    reason: String,
+    migration: String,
+    size: String,
+    created: String,
+}
+
+#[derive(Template)]
+#[template(path = "admin/notifications.html")]
+struct NotificationsPage {
+    theme: String,
+    nav: &'static str,
+    active: &'static str,
+    unread: String,
+    notifications: Vec<NotificationView>,
+    empty: bool,
+}
+
+struct NotificationView {
+    id: String,
+    level: String,
+    level_class: &'static str,
+    code: String,
+    message: String,
+    created: String,
+    detail: Option<String>,
 }
 
 struct QuarantineView {
@@ -1152,7 +1226,10 @@ fn doctor_view(run: &DoctorRun) -> DoctorView {
     }
 }
 
-fn summary_view(summary: &IntegritySummary) -> IntegritySummaryView {
+fn summary_view(
+    summary: &IntegritySummary,
+    at_risk: &formats::AtRiskReport,
+) -> IntegritySummaryView {
     let last_scrub = summary
         .last_scrub
         .as_ref()
@@ -1168,6 +1245,22 @@ fn summary_view(summary: &IntegritySummary) -> IntegritySummaryView {
         last_scrub_status,
         quarantine_open: format_count(summary.quarantine_open),
         trash_pending: format_count(summary.trash_pending),
+        at_risk_items: format_count(at_risk.total_items),
+        at_risk_bytes: format_bytes(at_risk.total_bytes),
+        at_risk_formats: at_risk
+            .formats
+            .iter()
+            .take(6)
+            .map(|entry| AtRiskCountView {
+                id: entry.format_id.clone(),
+                label: entry.label.clone(),
+                count: format_count(entry.count),
+                bytes: format_bytes(entry.bytes),
+                migration: entry.migration.clone(),
+                link: format!("/admin/at-risk?format={}", entry.format_id),
+            })
+            .collect(),
+        at_risk_empty: at_risk.total_items == 0,
     }
 }
 
@@ -2716,10 +2809,12 @@ async fn integrity(
         let problems = queries::problem_replicas(&admin.pool, 50).await?;
         let quarantine = queries::quarantined(&admin.pool, 100).await?;
         let trash = queries::trash_entries(&admin.pool, 100).await?;
-        Ok((summary, problems, quarantine, trash))
+        let at_risk =
+            formats::at_risk_report(&admin.pool, Access::PRIVILEGED, None, 6, 0).await?;
+        Ok((summary, problems, quarantine, trash, at_risk))
     }
     .await;
-    let (summary, problems, quarantine, trash) = match result {
+    let (summary, problems, quarantine, trash, at_risk) = match result {
         Ok(values) => values,
         Err(err) => return error_response(err),
     };
@@ -2751,7 +2846,7 @@ async fn integrity(
         nav: "admin",
         active: "integrity",
         stats,
-        summary: summary_view(&summary),
+        summary: summary_view(&summary, &at_risk),
         problems: problems.iter().map(problem_view).collect(),
         quarantine: quarantine
             .iter()
@@ -2784,6 +2879,137 @@ async fn integrity(
         verify_sample: app.config.storage.verify_sample_pct_per_day.to_string(),
         retention_days: app.config.storage.trash_retention_days.to_string(),
     })
+}
+
+#[derive(Deserialize)]
+struct AtRiskQuery {
+    format: Option<String>,
+    offset: Option<i64>,
+}
+
+async fn at_risk(
+    State(admin): State<Arc<AdminState>>,
+    Theme(theme): Theme,
+    Query(query): Query<AtRiskQuery>,
+) -> Response {
+    let format = query
+        .format
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let report = match formats::at_risk_report(
+        &admin.pool,
+        Access::PRIVILEGED,
+        format,
+        50,
+        query.offset.unwrap_or(0),
+    )
+    .await
+    {
+        Ok(report) => report,
+        Err(err) => return error_response(err.into()),
+    };
+    render(&AtRiskPage {
+        theme: theme.to_string(),
+        nav: "admin",
+        active: "at-risk",
+        format_filter: format.unwrap_or_default().to_string(),
+        formats: report
+            .formats
+            .iter()
+            .map(|entry| AtRiskCountView {
+                id: entry.format_id.clone(),
+                label: entry.label.clone(),
+                count: format_count(entry.count),
+                bytes: format_bytes(entry.bytes),
+                migration: entry.migration.clone(),
+                link: format!("/admin/at-risk?format={}", entry.format_id),
+            })
+            .collect(),
+        items: report
+            .items
+            .iter()
+            .map(|item| AtRiskItemView {
+                id: item.item_id.clone(),
+                title: item.title.clone(),
+                filename: item
+                    .filename
+                    .clone()
+                    .unwrap_or_else(|| "(no filename)".to_string()),
+                format_label: item.label.clone(),
+                reason: item.reason.clone(),
+                migration: item.migration.clone(),
+                size: format_bytes(item.size_bytes),
+                created: date_label(item.created_at),
+            })
+            .collect(),
+        total_items: format_count(report.total_items),
+        total_bytes: format_bytes(report.total_bytes),
+        matching: format_count(report.matching),
+        next_offset: report.next_offset,
+        empty: report.matching == 0,
+    })
+}
+
+async fn notifications(State(admin): State<Arc<AdminState>>, Theme(theme): Theme) -> Response {
+    let result = async {
+        let unread = notification_repo::unread_count(&admin.pool).await?;
+        let notifications = notification_repo::list(&admin.pool, false, 100, 0).await?;
+        Ok::<_, localwayback_core::CoreError>((unread, notifications))
+    }
+    .await;
+    let (unread, notifications) = match result {
+        Ok(values) => values,
+        Err(err) => return error_response(err.into()),
+    };
+    render(&NotificationsPage {
+        theme: theme.to_string(),
+        nav: "admin",
+        active: "notifications",
+        unread: format_count(unread),
+        empty: notifications.is_empty(),
+        notifications: notifications
+            .iter()
+            .map(|record| NotificationView {
+                id: record.id.clone(),
+                level: record.level.clone(),
+                level_class: match record.level.as_str() {
+                    "error" | "critical" | "fatal" => "bad",
+                    "warn" | "warning" => "warn",
+                    _ => "ok",
+                },
+                code: record.code.clone(),
+                message: record.message.clone(),
+                created: date_label(record.created_at),
+                detail: record.detail().map(|value| {
+                    let text = serde_json::to_string_pretty(&value)
+                        .unwrap_or_else(|_| value.to_string());
+                    if text.chars().count() > 800 {
+                        format!("{}…", text.chars().take(800).collect::<String>())
+                    } else {
+                        text
+                    }
+                }),
+            })
+            .collect(),
+    })
+}
+
+async fn mark_notification(
+    State(admin): State<Arc<AdminState>>,
+    Path(id): Path<String>,
+) -> Response {
+    if let Err(err) = notification_repo::mark_ids(&admin.pool, &[id]).await {
+        return error_response(err.into());
+    }
+    Redirect::to("/admin/notifications").into_response()
+}
+
+async fn mark_all_notifications(State(admin): State<Arc<AdminState>>) -> Response {
+    if let Err(err) = notification_repo::mark_all(&admin.pool).await {
+        return error_response(err.into());
+    }
+    Redirect::to("/admin/notifications").into_response()
 }
 
 #[derive(Deserialize)]

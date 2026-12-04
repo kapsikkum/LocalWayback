@@ -402,6 +402,103 @@ pub async fn list_by_collection(
     Ok(rows)
 }
 
+/// Earliest public item datestamp, for `Identify`.
+pub async fn oai_earliest(pool: &SqlitePool) -> Result<Option<i64>> {
+    let sql = format!(
+        "SELECT MIN(created_at) FROM items WHERE {}",
+        Access::PUBLIC.item_clause("", true)
+    );
+    Ok(sqlx::query_scalar::<_, Option<i64>>(&sql)
+        .fetch_one(pool)
+        .await?)
+}
+
+/// OAI-PMH visibility: public, live and not under embargo, never unlisted.
+pub async fn oai_count(
+    pool: &SqlitePool,
+    from_ms: Option<i64>,
+    until_ms: Option<i64>,
+    collection_id: Option<&str>,
+) -> Result<i64> {
+    let mut query = QueryBuilder::<Sqlite>::new("SELECT COUNT(*) FROM items i WHERE ");
+    query.push(Access::PUBLIC.item_clause("i", true));
+    if let Some(from) = from_ms {
+        query.push(" AND i.created_at >= ").push_bind(from);
+    }
+    if let Some(until) = until_ms {
+        query.push(" AND i.created_at <= ").push_bind(until);
+    }
+    if let Some(collection_id) = collection_id {
+        query
+            .push(
+                " AND EXISTS (SELECT 1 FROM item_collections ic
+                   WHERE ic.item_id = i.id AND ic.collection_id = ",
+            )
+            .push_bind(collection_id)
+            .push(")");
+    }
+    let count: i64 = query.build_query_scalar().fetch_one(pool).await?;
+    Ok(count)
+}
+
+/// One OAI page ordered oldest first. `cursor` is the last delivered
+/// `(created_at, id)` so a resumed token cannot duplicate or skip rows.
+pub async fn oai_page(
+    pool: &SqlitePool,
+    from_ms: Option<i64>,
+    until_ms: Option<i64>,
+    collection_id: Option<&str>,
+    cursor: Option<(i64, String)>,
+    limit: i64,
+) -> Result<Vec<ItemRecord>> {
+    let limit = limit.clamp(1, 100);
+    let mut query = QueryBuilder::<Sqlite>::new("SELECT ");
+    query.push(ITEM_COLUMNS_I);
+    query.push(" FROM items i WHERE ");
+    query.push(Access::PUBLIC.item_clause("i", true));
+    if let Some(from) = from_ms {
+        query.push(" AND i.created_at >= ").push_bind(from);
+    }
+    if let Some(until) = until_ms {
+        query.push(" AND i.created_at <= ").push_bind(until);
+    }
+    if let Some(collection_id) = collection_id {
+        query
+            .push(
+                " AND EXISTS (SELECT 1 FROM item_collections ic
+                   WHERE ic.item_id = i.id AND ic.collection_id = ",
+            )
+            .push_bind(collection_id)
+            .push(")");
+    }
+    if let Some((created_at, id)) = cursor {
+        query
+            .push(" AND (i.created_at > ")
+            .push_bind(created_at)
+            .push(" OR (i.created_at = ")
+            .push_bind(created_at)
+            .push(" AND i.id > ")
+            .push_bind(id)
+            .push("))");
+    }
+    query
+        .push(" ORDER BY i.created_at ASC, i.id ASC LIMIT ")
+        .push_bind(limit);
+    Ok(query.build_query_as::<ItemRecord>().fetch_all(pool).await?)
+}
+
+/// Fetch one item under the OAI public rule (no unlisted/private/embargoed).
+pub async fn oai_get(pool: &SqlitePool, id: &str) -> Result<Option<ItemRecord>> {
+    let sql = format!(
+        "SELECT {ITEM_COLUMNS} FROM items WHERE id = ? AND {}",
+        Access::PUBLIC.item_clause("", true)
+    );
+    Ok(sqlx::query_as::<_, ItemRecord>(&sql)
+        .bind(id)
+        .fetch_optional(pool)
+        .await?)
+}
+
 #[derive(Debug, Clone, Serialize, sqlx::FromRow)]
 pub struct OriginStat {
     pub origin: String,

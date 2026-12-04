@@ -3,6 +3,8 @@
 <a href="/admin"{% if active == "overview" %} aria-current="page"{% endif %}><svg class="i"><use href="#i-dash"/></svg>Overview</a>
 <a href="/admin/blobs"{% if active == "blob" %} aria-current="page"{% endif %}><svg class="i"><use href="#i-database"/></svg>Blob inspector</a>
 <a href="/admin/integrity"{% if active == "integrity" %} aria-current="page"{% endif %}><svg class="i"><use href="#i-shield"/></svg>Integrity</a>
+<a href="/admin/at-risk"{% if active == "at-risk" %} aria-current="page"{% endif %}><svg class="i"><use href="#i-alert"/></svg>At-risk formats</a>
+<a href="/admin/notifications"{% if active == "notifications" %} aria-current="page"{% endif %}><svg class="i"><use href="#i-info"/></svg>Notifications</a>
 <a href="/jobs"{% if active == "jobs" %} aria-current="page"{% endif %}><svg class="i"><use href="#i-list"/></svg>Jobs</a>
 <div class="grp">Sources</div>
 <a href="/admin/crawl"{% if active == "crawl" %} aria-current="page"{% endif %}><svg class="i"><use href="#i-network"/></svg>Crawler</a>

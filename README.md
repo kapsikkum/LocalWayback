@@ -190,6 +190,20 @@ All JSON responses use `/api/v1`. Errors are `application/problem+json`.
 | `GET /api/v1/tags` | tag usage counts and namespaces |
 | `GET /api/v1/search?q=...` | ranked results + facets |
 | `GET /api/v1/items/{id}/preview/{kind}` | cached derivative; `202 pending` on a miss |
+| `GET/POST /api/v1/admin/notifications` | list alerts, mark `{ids:[...]}` or `{all:true}` read |
+| `POST /api/v1/admin/notifications/test` | send a synthetic webhook event and report delivery status |
+| `GET /api/v1/admin/at-risk` | paged format-risk report (`limit`, `offset`, `format`) |
+
+### Metadata interop
+
+`GET /oai` is an OAI-PMH 2.0 endpoint with `Identify`, `ListSets`,
+`ListMetadataFormats`, `ListIdentifiers`, `ListRecords` and `GetRecord`.
+`metadataPrefix=oai_dc` serves Dublin Core and `localwayback` serves compact
+JSON in XML. List requests page at 100 records with a `resumptionToken` and
+only expose public, non-embargoed, live items; private, unlisted and
+taken-down rows are never listed. Open `/admin/at-risk` for the format-risk
+register, and configure `[notifications]` in `config.toml` to opt into webhook
+delivery.
 
 Chunked upload example:
 

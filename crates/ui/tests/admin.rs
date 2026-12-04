@@ -31,6 +31,8 @@ const ROUTES: &[&str] = &[
     "/admin/blobs/latest",
     "/admin/crawl",
     "/admin/integrity",
+    "/admin/at-risk",
+    "/admin/notifications",
     "/admin/torrents",
     "/admin/takedowns",
     "/jobs",

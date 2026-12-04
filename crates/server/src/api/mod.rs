@@ -6,6 +6,7 @@ pub mod dht;
 pub mod exports;
 pub mod feeds;
 pub mod items;
+pub mod oai;
 pub mod preview;
 pub mod raw;
 pub mod saved_searches;

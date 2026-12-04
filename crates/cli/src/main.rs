@@ -775,6 +775,7 @@ async fn serve(config_path: Option<&Path>, bind_override: Option<String>) -> Res
             .validate()
             .map_err(|err| anyhow!("invalid --bind override: {err}"))?;
     }
+    localwayback_core::notify::configure(&config.notifications);
     let addr = config.bind_addr().map_err(|err| anyhow!("{err}"))?;
     prepare_dirs(&config)?;
 

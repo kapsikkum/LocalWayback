@@ -1,0 +1,59 @@
+{% extends "base.html" %}
+{% import "partials/ui.html" as ui %}
+{% block title %}At-risk formats · LocalWayback{% endblock %}
+{% block content %}
+<div class="cols-side">
+{% include "admin/_subnav.html" %}
+<div class="stack-lg">
+<div class="page-head">
+<div>
+<h1 class="t-title">At-risk formats</h1>
+<p class="lede">Formats whose readers, codecs or authoring tools are obsolete. Counts come from stored items only; the register never invents rows or migrations.</p>
+</div>
+<a class="btn" href="/admin/integrity"><svg class="i"><use href="#i-shield"/></svg>Integrity</a>
+</div>
+<div class="grid-4">
+<div class="stat"><div class="lbl">at-risk items</div><div class="fig t-fig">{{ total_items }}</div><div class="delta">{{ matching }} match this filter</div></div>
+<div class="stat"><div class="lbl">at-risk bytes</div><div class="fig t-fig">{{ total_bytes }}</div><div class="delta">stored payload size</div></div>
+<div class="stat"><div class="lbl">format families</div><div class="fig t-fig">{{ formats.len() }}</div><div class="delta">in the register</div></div>
+<div class="stat"><div class="lbl">policy</div><div class="fig t-fig">copy</div><div class="delta">migrate, never replace silently</div></div>
+</div>
+<section class="panel">
+<div class="panel-h"><h2><svg class="i"><use href="#i-alert"/></svg>Counts by format</h2><a class="btn btn-sm" href="/admin/at-risk">All formats</a></div>
+<div class="tbl-wrap">
+<table class="tbl">
+<thead><tr><th>Format</th><th class="num">Items</th><th class="num">Bytes</th><th>Suggested migration</th><th></th></tr></thead>
+<tbody>
+{% for f in formats %}
+<tr><td>{{ f.label }} <span class="mono t-xs t-3">{{ f.id }}</span></td><td class="num">{{ f.count }}</td><td class="num">{{ f.bytes }}</td><td class="t-xs">{{ f.migration }}</td><td><a class="btn btn-sm" href="{{ f.link }}">Filter</a></td></tr>
+{% endfor %}
+</tbody>
+</table>
+</div>
+{% if formats.is_empty() %}<div class="panel-f">No at-risk items are recorded. Insert an item whose filename or MIME type matches the register to see it here.</div>{% endif %}
+</section>
+<section class="panel">
+<div class="panel-h"><h2><svg class="i"><use href="#i-archive"/></svg>Items{% if !format_filter.is_empty() %} · {{ format_filter }}{% endif %}</h2><span class="mono t-xs t-3">{{ matching }}</span></div>
+<div class="tbl-wrap">
+<table class="tbl">
+<thead><tr><th>Item</th><th>Format</th><th>Why it is risky</th><th>Migration target</th><th class="num">Bytes</th><th>Added</th></tr></thead>
+<tbody>
+{% for item in items %}
+<tr>
+<td><a href="/items/{{ item.id }}">{{ item.title }}</a><div class="mono t-xs t-3">{{ item.filename }}</div></td>
+<td>{{ item.format_label }}</td>
+<td class="t-xs">{{ item.reason }}</td>
+<td class="t-xs">{{ item.migration }}</td>
+<td class="num">{{ item.size }}</td>
+<td class="t-xs">{{ item.created }}</td>
+</tr>
+{% endfor %}
+</tbody>
+</table>
+</div>
+{% if empty %}<div class="panel-f">No items match this filter. The report is empty, not a placeholder table.</div>{% endif %}
+{% if let Some(next) = next_offset %}<div class="panel-f"><a class="btn btn-sm" href="/admin/at-risk?format={{ format_filter }}&amp;offset={{ next }}">Next page</a></div>{% endif %}
+</section>
+</div>
+</div>
+{% endblock %}

@@ -510,16 +510,13 @@ pub async fn alert(
     message: &str,
     detail: serde_json::Value,
 ) -> Result<()> {
-    sqlx::query(
-        "INSERT INTO notifications (id, level, code, message, detail_json, created_at)
-         VALUES (?, 'error', ?, ?, ?, ?)",
+    localwayback_core::repos::notifications::insert(
+        pool,
+        "error",
+        code,
+        message,
+        Some(&detail),
     )
-    .bind(new_id())
-    .bind(code)
-    .bind(message)
-    .bind(detail.to_string())
-    .bind(now_ms())
-    .execute(pool)
     .await?;
     Ok(())
 }

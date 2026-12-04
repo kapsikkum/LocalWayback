@@ -422,6 +422,25 @@ impl JobHandler for ScrubHandler {
 
             if !ok {
                 failed += 1;
+                let detail = serde_json::json!({
+                    "blob_hash": candidate.blob_hash.clone(),
+                    "tier": candidate.tier.clone(),
+                    "job_id": ctx.job.id,
+                });
+                if let Err(err) = localwayback_core::repos::notifications::insert(
+                    self.router.pool(),
+                    "error",
+                    "integrity_failure",
+                    &format!(
+                        "scrub verification failed for {} on {}",
+                        candidate.blob_hash, candidate.tier
+                    ),
+                    Some(&detail),
+                )
+                .await
+                {
+                    warn!(error = %err, "could not write integrity notification");
+                }
                 if heal && let Some(enqueuer) = self.router.enqueuer() {
                     let heal_payload = serde_json::json!({
                         "blob_hash": candidate.blob_hash,

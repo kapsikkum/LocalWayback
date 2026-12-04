@@ -34,6 +34,22 @@
 </div>
 <div class="panel-f">{% if problems.is_empty() %}No corrupt or missing replicas are recorded.{% else %}Upstream mismatches are never auto-repaired. A replica problem with two healthy copies is healed automatically.{% endif %}</div>
 </section>
+<section class="panel">
+<div class="panel-h"><h2><svg class="i"><use href="#i-alert"/></svg>At-risk formats</h2><a class="btn btn-sm" href="/admin/at-risk">Open report</a></div>
+<div class="panel-b stack">
+<div class="row gap-sm"><span class="t-2">{{ summary.at_risk_items }} items</span><span class="t-2">·</span><span class="t-2">{{ summary.at_risk_bytes }} stored</span></div>
+{% if summary.at_risk_empty %}
+<p class="t-2">No stored item matches the at-risk register. Nothing is listed until a matching filename or MIME type is ingested.</p>
+{% else %}
+<div class="tbl-wrap"><table class="tbl compact"><thead><tr><th>Format</th><th class="num">Items</th><th class="num">Bytes</th><th></th></tr></thead><tbody>
+{% for f in summary.at_risk_formats %}
+<tr><td>{{ f.label }} <span class="mono t-xs t-3">{{ f.id }}</span></td><td class="num">{{ f.count }}</td><td class="num">{{ f.bytes }}</td><td><a class="btn btn-sm" href="{{ f.link }}">View</a></td></tr>
+{% endfor %}
+</tbody></table></div>
+{% endif %}
+</div>
+<div class="panel-f">Migration is a curation decision: keep the original bytes, record the target format, and never replace a payload silently.</div>
+</section>
 <div class="cols-aside">
 <div class="stack">
 <section class="panel">

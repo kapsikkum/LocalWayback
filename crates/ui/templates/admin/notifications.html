@@ -1,0 +1,40 @@
+{% extends "base.html" %}
+{% import "partials/ui.html" as ui %}
+{% block title %}Notifications · LocalWayback{% endblock %}
+{% block content %}
+<div class="cols-side">
+{% include "admin/_subnav.html" %}
+<div class="stack-lg">
+<div class="page-head">
+<div>
+<h1 class="t-title">Notifications</h1>
+<p class="lede">Operator alerts written by jobs, integrity checks, takedowns and quota enforcement. Acknowledging a row only hides it from the unread count; the audit trail is unchanged.</p>
+</div>
+<form method="post" action="/admin/notifications/read-all"><button class="btn" type="submit"><svg class="i"><use href="#i-check"/></svg>Mark all read</button></form>
+</div>
+<div class="grid-4">
+<div class="stat"><div class="lbl">unread</div><div class="fig t-fig">{{ unread }}</div><div class="delta">needs an operator decision</div></div>
+<div class="stat"><div class="lbl">shown</div><div class="fig t-fig">{{ notifications.len() }}</div><div class="delta">newest first, up to 100</div></div>
+<div class="stat"><div class="lbl">delivery</div><div class="fig t-fig">opt-in</div><div class="delta">webhook is off unless configured</div></div>
+<div class="stat"><div class="lbl">source</div><div class="fig t-fig">rows</div><div class="delta">database is the record</div></div>
+</div>
+<section class="panel">
+<div class="panel-h"><h2><svg class="i"><use href="#i-alert"/></svg>Alerts</h2><span class="mono t-xs t-3">{{ unread }} unread</span></div>
+<div class="panel-b stack">
+{% for n in notifications %}
+<div class="spread list-row">
+<div class="grow">
+<div class="row"><span class="status s-{{ n.level_class }}">{{ n.level }}</span><span class="mono t-xs t-3">{{ n.code }}</span><span class="t-xs t-3">· {{ n.created }}</span></div>
+<div class="fw-5">{{ n.message }}</div>
+{% if let Some(detail) = n.detail %}<details><summary class="t-xs t-3">Detail</summary><pre class="code">{{ detail }}</pre></details>{% endif %}
+</div>
+<form method="post" action="/admin/notifications/{{ n.id }}/read"><button class="btn btn-sm" type="submit">Mark read</button></form>
+</div>
+{% endfor %}
+{% if empty %}<p class="t-2">No notifications are recorded. Job failures, checksum mismatches, takedowns and quota errors appear here when they happen.</p>{% endif %}
+</div>
+<div class="panel-f">Webhook delivery is retried in the background and never blocks the request that raised the alert. A private or reserved target address is refused.</div>
+</section>
+</div>
+</div>
+{% endblock %}

@@ -9,6 +9,7 @@ pub mod blobs;
 pub mod collections;
 pub mod ingest_tx;
 pub mod items;
+pub mod notifications;
 pub mod quarantine;
 pub mod replicas;
 pub mod saved_searches;
