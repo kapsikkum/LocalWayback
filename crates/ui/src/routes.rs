@@ -372,9 +372,15 @@ async fn item(
     Query(query): Query<ThemeQuery>,
 ) -> Response {
     let result: Result<_, localwayback_core::CoreError> = async {
-        let Some(record) = items::get_visible(&state.pool, &id).await? else {
+        let Some(record) = items::get(&state.pool, &id).await? else {
             return Ok(None);
         };
+        if record.deleted_at.is_some() && record.takedown_notice.is_none() {
+            // An ordinary soft delete stays a 404. Only a takedown leaves a
+            // public tombstone with a notice.
+            return Ok(None);
+        }
+        let deleted = record.deleted_at.is_some();
         let item_tags = tags::for_item(&state.pool, &id).await?;
         let item_collections = collections::for_item(&state.pool, &id).await?;
         let checks = items::origin_checks(&state.pool, &id).await?;
@@ -382,7 +388,7 @@ async fn item(
         let mut related = Vec::new();
         let mut replica_rows = Vec::new();
         let mut sha256 = None;
-        if let Some(hash) = &blob_hash {
+        if !deleted && let Some(hash) = &blob_hash {
             if let Some(blob) = blobs::get(&state.pool, hash).await? {
                 sha256 = Some(blob.sha256_hex);
             }
@@ -409,6 +415,7 @@ async fn item(
         Err(err) => return internal(err),
     };
 
+    let deleted = record.deleted_at.is_some();
     let detail = view::ItemDetail {
         item: ItemView::from_record(&record),
         provenance_json: record.provenance_json.clone(),
@@ -417,7 +424,11 @@ async fn item(
         collections: item_collections.iter().map(view::collection_link).collect(),
         replicas: replica_rows.iter().map(view::replica_view).collect(),
         related: related.iter().map(ItemView::from_record).collect(),
-        preview: load_preview(&state, record.primary_blob_hash.as_deref(), &record).await,
+        preview: if deleted {
+            view::PreviewView::none()
+        } else {
+            load_preview(&state, record.primary_blob_hash.as_deref(), &record).await
+        },
         origin_checks: checks
             .iter()
             .map(|check| view::OriginCheckView {
@@ -436,6 +447,9 @@ async fn item(
             .collect(),
         blake3: record.primary_blob_hash.clone(),
         sha256,
+        deleted,
+        takedown_notice: record.takedown_notice.clone(),
+        takedown_at: record.deleted_at.map(view::format_datetime),
     };
 
     render(ItemPage {

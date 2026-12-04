@@ -51,7 +51,7 @@ pub struct QuarantineAction {
     pub changed: bool,
 }
 
-async fn audit_change(
+pub(crate) async fn audit_change(
     state: &AdminState,
     action: &str,
     target_type: &str,

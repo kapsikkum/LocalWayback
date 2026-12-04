@@ -1,5 +1,4 @@
 {% extends "base.html" %}
-{% import "partials/ui.html" as ui %}
 {% block title %}Logs · LocalWayback{% endblock %}
 {% block content %}
 <div class="cols-side">
@@ -8,81 +7,55 @@
 <div class="page-head">
 <div>
 <h1 class="t-title">Logs</h1>
-<p class="lede">Ring buffer in memory plus optional file sink. Job logs are attached to the job and survive restarts; request logs are sampled.</p>
+<p class="lede">In-memory ring buffer fed by the process tracing layer. Lines are lost on restart and secret-looking values are redacted before they are retained.</p>
 </div>
-<div class="row"><a class="btn" href="#"><svg class="i"><use href="#i-download"/></svg>Download</a><a class="btn" href="/admin/config"><svg class="i"><use href="#i-settings"/></svg>Log settings</a></div>
+<div class="row"><a class="btn" href="/admin/logs"><svg class="i"><use href="#i-refresh"/></svg>Refresh</a><a class="btn" href="/admin/config"><svg class="i"><use href="#i-settings"/></svg>Config</a></div>
 </div>
 <section class="panel">
 <div class="panel-h">
 <h2><svg class="i"><use href="#i-filter"/></svg>Filter</h2>
 </div>
 <div class="panel-b stack">
-<div class="row-wrap">
-<div class="seg" role="group" aria-label="Level"><button aria-pressed="false">Debug</button><button aria-pressed="true">Info</button><button aria-pressed="false">Warn</button><button aria-pressed="false">Error</button></div>
-<input class="input mono input-w-280" placeholder="module, e.g. ingest::dht" value="ingest::"><input class="input input-w-320" placeholder="substring or job id"><button class="btn" type="button"><svg class="i"><use href="#i-search"/></svg>Filter</button><span class="right t-xs t-3">live tail · paused on scroll · {{ stamp }} UTC</span></div>
+<form class="row-wrap" method="get" action="/admin/logs">
+<label class="field"><span class="label-t">Minimum level</span>
+<select class="input" name="level">
+<option value=""{% if level_filter == "" %} selected{% endif %}>all retained</option>
+<option value="trace"{% if level_filter == "trace" %} selected{% endif %}>trace</option>
+<option value="debug"{% if level_filter == "debug" %} selected{% endif %}>debug</option>
+<option value="info"{% if level_filter == "info" %} selected{% endif %}>info</option>
+<option value="warn"{% if level_filter == "warn" %} selected{% endif %}>warn</option>
+<option value="error"{% if level_filter == "error" %} selected{% endif %}>error</option>
+</select>
+</label>
+<label class="field grow"><span class="label-t">Module substring</span>
+<input class="input mono" type="search" name="module" value="{{ module_filter }}" placeholder="e.g. ingest::dht">
+</label>
+<label class="field"><span class="label-t">Lines</span>
+<input class="input" type="number" name="limit" min="1" max="1000" value="500">
+</label>
+<button class="btn" type="submit"><svg class="i"><use href="#i-search"/></svg>Filter</button>
+</form>
+<p class="hint">Filters apply to the retained buffer. Ring capacity {{ capacity }} lines · retained {{ retained }} · pushed since start {{ total }}.</p>
 </div>
 </section>
 <section class="panel">
 <div class="panel-h">
 <h2><svg class="i"><use href="#i-file-text"/></svg>Tail</h2>
+<span class="t-xs t-3">oldest to newest · max 1,000 shown</span>
 </div>
 <div class="panel-b stack">
+{% if lines.is_empty() %}
+<div class="empty"><p class="t-h">No log lines match.</p><p class="t-sm t-2">The buffer is empty, the filter excludes everything retained, or no events have been recorded above the configured level.</p></div>
+{% else %}
 <div class="log">
-{% for l in state.log_lines %}
-<div class="logline {{ l.class }}"><span class="ts">{{ l.ts }}</span><span class="lv">{{ l.level }}</span><span class="mod">{{ l.module }}</span><span class="msg">{{ l.msg }}</span></div>
+{% for l in lines %}
+<div class="logline {{ l.class }}"><span class="ts">{{ l.at }}</span><span class="lv">{{ l.level }}</span><span class="mod">{{ l.module }}</span><span class="msg">{{ l.message }}</span></div>
 {% endfor %}
 </div>
+{% endif %}
 </div>
-<div class="panel-f">9 lines · buffer holds 10,000 · <a href="#">copy all</a> · logging never includes tokens, cookie headers or signed URLs</div>
+<div class="panel-f">Tokens, cookies, authorization headers and URL userinfo are redacted by the layer. A secret pasted into an unexpected field may still be visible; do not log them.</div>
 </section>
-<div class="grid-2">
-<section class="panel">
-<div class="panel-h">
-<h2><svg class="i"><use href="#i-list"/></svg>Job logs</h2>
-</div>
-<div class="panel-b stack">
-<div class="tbl-wrap">
-<table class="tbl">
-<thead>
-<tr>
-<th>Job</th>
-<th>Kind</th>
-<th class="num">Lines</th>
-<th>Retained</th>
-</tr>
-</thead>
-<tbody>
-{% for j in state.job_logs %}
-<tr>
-<td><span class="mono">{{ j.id }}</span></td>
-<td>{{ j.kind }}</td>
-<td class="num">{{ j.lines }}</td>
-<td>{{ j.retained }}</td>
-</tr>
-{% endfor %}
-</tbody>
-</table>
-</div>
-</div>
-</section>
-<section class="panel">
-<div class="panel-h">
-<h2><svg class="i"><use href="#i-database"/></svg>Sinks</h2>
-</div>
-<div class="panel-b stack">
-<dl class="kv">
-<dt>memory ring</dt>
-<dd>10,000 lines</dd>
-<dt>file</dt>
-<dd>/var/log/localwayback/localwayback.log · rotated daily</dd>
-<dt>json</dt>
-<dd>optional structured sink, off</dd>
-<dt>redaction</dt>
-<dd>tokens, cookies, authorization, signed query strings</dd>
-</dl>
-</div>
-</section>
-</div>
 </div>
 </div>
 {% endblock %}

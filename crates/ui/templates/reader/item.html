@@ -20,10 +20,25 @@
     </div>
   </div>
   <div class="row">
+    {% if detail.deleted %}
+    <span class="status lg s-warn">tombstoned</span>
+    {% else %}
     <a class="btn" href="/api/v1/items/{{ detail.item.id }}/raw"><svg class="i"><use href="#i-file"/></svg>Raw</a>
     <a class="btn btn-primary" href="/api/v1/items/{{ detail.item.id }}/download"><svg class="i"><use href="#i-download"/></svg>Download</a>
+    {% endif %}
   </div>
 </div>
+
+{% if detail.deleted %}
+<section class="panel" aria-label="Takedown notice">
+  <div class="panel-h"><h2><svg class="i"><use href="#i-lock"/></svg>Takedown notice</h2><span class="status s-warn">payload withheld</span></div>
+  <div class="panel-b stack">
+    <p class="t-h">{% match detail.takedown_notice %}{% when Some with (notice) %}{{ notice }}{% when None %}Removed at the request of the rights holder. Metadata remains for provenance.{% endmatch %}</p>
+    <p class="t-sm t-2">The payload and its cached derivatives are no longer served. Metadata, provenance and this notice remain so citations still resolve.</p>
+    {% match detail.takedown_at %}{% when Some with (at) %}<p class="t-xs t-3">Tombstoned {{ at }} UTC.</p>{% when None %}{% endmatch %}
+  </div>
+</section>
+{% endif %}
 
 <div class="cols-aside">
 <div class="stack-lg">
@@ -103,6 +118,7 @@
     </div>
   </section>
 
+  {% if !detail.deleted %}
   {% if detail.preview.state == "image" %}
   <section class="panel" aria-label="Preview">
     <div class="panel-h"><h2><svg class="i"><use href="#i-image"/></svg>Preview</h2><span class="t-xs t-3">cached derivative, regenerable</span></div>
@@ -183,6 +199,7 @@
     </div>
   </section>
   {% endif %}
+  {% endif %}
 
 </div>
 
@@ -200,6 +217,7 @@
     </div>
   </section>
 
+  {% if !detail.deleted %}
   <section class="panel" aria-labelledby="h-rep">
     <div class="panel-h"><h2 id="h-rep"><svg class="i"><use href="#i-hard-drive"/></svg>Replicas</h2></div>
     <div class="panel-b stack">
@@ -231,6 +249,14 @@
       {% endif %}
     </div>
   </section>
+  {% else %}
+  <section class="panel" aria-labelledby="h-rep">
+    <div class="panel-h"><h2 id="h-rep"><svg class="i"><use href="#i-lock"/></svg>Payload</h2><span class="status s-warn">withheld</span></div>
+    <div class="panel-b stack">
+      <p class="t-sm t-2">Replica and storage details are suppressed while the item is tombstoned. The metadata on this page is retained.</p>
+    </div>
+  </section>
+  {% endif %}
 
 </aside>
 </div>

@@ -61,7 +61,8 @@ pub fn build_app(state: Arc<AppState>, settings: &ServeSettings) -> Router {
             state.pool.clone(),
             state.jobs.clone(),
             Some(state.router.clone()),
-        );
+        )
+        .with_config(state.config.clone());
         api = api.merge(localwayback_admin::router(admin_state));
     }
 

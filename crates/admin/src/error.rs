@@ -28,6 +28,8 @@ pub enum AdminError {
     NoJobQueue,
     #[error("this operation needs a storage router")]
     NoStorage,
+    #[error("the running configuration is not available to the admin console")]
+    NoConfig,
     #[error("database error: {0}")]
     Database(#[from] sqlx::Error),
     #[error("storage error: {0}")]
@@ -45,7 +47,7 @@ impl AdminError {
             Self::Invalid(_) => StatusCode::UNPROCESSABLE_ENTITY,
             Self::Conflict(_) => StatusCode::CONFLICT,
             Self::Disabled => StatusCode::NOT_FOUND,
-            Self::NoJobQueue | Self::NoStorage => StatusCode::SERVICE_UNAVAILABLE,
+            Self::NoJobQueue | Self::NoStorage | Self::NoConfig => StatusCode::SERVICE_UNAVAILABLE,
             Self::Database(_) | Self::Storage(_) | Self::Core(_) | Self::Json(_) => {
                 StatusCode::INTERNAL_SERVER_ERROR
             }
@@ -57,7 +59,7 @@ impl AdminError {
             Self::NotFound(_) | Self::Disabled => "Not Found",
             Self::Invalid(_) => "Invalid Input",
             Self::Conflict(_) => "Conflict",
-            Self::NoJobQueue | Self::NoStorage => "Unavailable",
+            Self::NoJobQueue | Self::NoStorage | Self::NoConfig => "Unavailable",
             Self::Database(_) | Self::Storage(_) | Self::Core(_) | Self::Json(_) => "Internal",
         }
     }

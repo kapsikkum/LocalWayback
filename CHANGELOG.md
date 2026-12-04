@@ -3,6 +3,28 @@
 All notable changes to LocalWayback are recorded here. Phases follow `PLAN.md`
 §16; the tree stays buildable at every entry.
 
+## Unreleased — admin operations
+
+### Added — honest config, logs, backups and takedowns
+- `GET /api/v1/admin/config` and `/admin/config` show the validated startup
+  configuration read-only. Secrets and URL userinfo are redacted; every key is
+  listed as restart-required because no config writer exists.
+- In-memory `tracing` ring buffer (10,000 lines) with level/module filters,
+  `GET /api/v1/admin/logs` and `/admin/logs`. Tokens, cookies, authorization
+  values and URL userinfo are redacted before retention.
+- `POST|GET /api/v1/admin/backups` runs `VACUUM INTO` under
+  `<data>/backups` and records size/SHA-256/state; verify re-hashes and delete
+  removes file plus row. `/admin/backups` lists only real files and documents
+  the manual CLI restore path.
+- Migration `0009_admin_ops.sql` adds `takedowns` and `backups`, plus
+  `items.takedown_notice`. Takedown API/UI supports record, preview, apply and
+  reject. Apply soft-deletes payload serving, keeps metadata and writes a public
+  tombstone notice; reject records a reason. Every mutation is audited.
+- Item pages render tombstones instead of 404, with the public notice and
+  metadata, and no raw/download link.
+- Tests: config secret exclusion, ring order/filter/redaction, backup
+  create/verify/tamper/delete, takedown apply/reject audit and public 404s.
+
 ## 0.4.0 — 2026-12-04 (Phase 4)
 
 ### Added — previews wired end-to-end

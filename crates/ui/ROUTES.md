@@ -8,7 +8,7 @@ template with live data.
 |---|---|---|
 | `/` | `reader/index.html` | `items::count/list`, `collections::list_with_counts`, `items::count_by_origin`, `tags::list_with_counts`, `replicas::tier_present_count` |
 | `/search` | `reader/search.html` | `core::search::{search,facets}` with `origin`/`media_kind` filters |
-| `/items/{id}` | `reader/item.html` | `items::get_visible/origin_checks/find_by_blob`, `tags::for_item`, `collections::for_item`, `replicas::list_for_blob`, `blobs::get` |
+| `/items/{id}` | `reader/item.html` | `items::get/origin_checks/find_by_blob` (skipped when tombstoned), `tags::for_item`, `collections::for_item`, `replicas::list_for_blob`, `blobs::get` |
 | `/collections` | `reader/collections.html` | `collections::list_with_counts`, recent `items::list` |
 | `/collections/{slug}` | `reader/collection.html` | `collections::{get_by_slug,ancestors,list_with_counts}`, `items::list_by_collection`, `items::count_by_origin_in_collection` |
 | `/tags/{tag}` | `reader/tag.html` | `tags::{get_by_name,item_count,co_occurring}`, filtered `items::list` |

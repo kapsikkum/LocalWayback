@@ -5,13 +5,18 @@
 //! server-rendered console imports these queries from `localwayback-ui`.
 
 pub mod api;
+pub mod backups;
 pub mod commands;
+pub mod config;
 pub mod error;
 pub mod jobs;
+pub mod logs;
 pub mod queries;
 pub mod state;
+pub mod takedowns;
 
 pub use api::router;
 pub use error::{AdminError, Result};
 pub use jobs::register_admin_jobs;
+pub use logs::{LogBuffer, LogFilter, LogLayer};
 pub use state::AdminState;

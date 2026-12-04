@@ -1,5 +1,4 @@
 {% extends "base.html" %}
-{% import "partials/ui.html" as ui %}
 {% block title %}Configuration · LocalWayback{% endblock %}
 {% block content %}
 <div class="cols-side">
@@ -8,76 +7,46 @@
 <div class="page-head">
 <div>
 <h1 class="t-title">Configuration</h1>
-<p class="lede">Validated against the running schema. Secrets are shown redacted; a value that is not safe to change live is marked restart-required rather than pretending.</p>
+<p class="lede">Read-only view of the validated configuration this process loaded at startup. Secrets are replaced before rendering; nothing on this page can edit or reload the file.</p>
 </div>
-<div class="row"><a class="btn" href="#"><svg class="i"><use href="#i-refresh"/></svg>Reload from disk</a><a class="btn btn-primary" href="#"><svg class="i"><use href="#i-check"/></svg>Apply safe changes</a></div>
+<div class="row"><span class="status {% if valid %}s-ok{% else %}s-bad{% endif %}">{% if valid %}validated{% else %}invalid{% endif %}</span><a class="btn" href="/admin/config"><svg class="i"><use href="#i-refresh"/></svg>Refresh view</a></div>
 </div>
-<div class="alert s-warn-box"><svg class="i"><use href="#i-alert"/></svg>
-<div><b>2 warnings.</b> <span class="mono">ingest.dht.max_infohashes_per_hour</span> above the recommended cap for this host, and <span class="mono">storage.tiers[s3-cold].endpoint</span> uses plain HTTP.</div>
+
+{% if valid %}
+<div class="alert s-info-box"><svg class="i"><use href="#i-check"/></svg>
+<div><b>Validation passed.</b> The running config was validated before the server bound its listener.</div>
 </div>
+{% else %}
+<div class="alert s-bad-box"><svg class="i"><use href="#i-alert"/></svg>
+<div><b>Validation failed.</b> <span class="mono">{% match validation_error %}{% when Some with (err) %}{{ err }}{% when None %}unknown error{% endmatch %}</span></div>
+</div>
+{% endif %}
+
 <div class="cols-aside">
 <div class="stack">
 <section class="panel">
 <div class="panel-h">
-<h2><svg class="i"><use href="#i-settings"/></svg>config.toml</h2>
+<h2><svg class="i"><use href="#i-settings"/></svg>Running configuration</h2>
+<span class="t-xs t-3">read-only · secrets redacted</span>
 </div>
-<div class="panel-b stack"><textarea class="textarea mono" rows="30" spellcheck="false">[server]
-bind = "0.0.0.0:8420"
-public_read = true
-workers = 4
-
-[storage]
-data_dir = "/var/lib/localwayback"
-trash_retention_days = 14
-verify_sample_pct_per_day = 2
-
-[[storage.tiers]]
-name = "nvme-hot"
-backend = "local"
-role = "hot"
-priority = 10
-root = "/srv/archive/hot"
-high_watermark_pct = 80
-low_watermark_pct = 65
-
-[[storage.tiers]]
-name = "s3-cold"
-backend = "s3"
-role = "cold"
-priority = 90
-bucket = "localwayback"
-endpoint = "http://s3.internal"   # warning
-
-[ingest.torrent]
-download_policy = "metadata"
-seed_policy = "off"
-blocklist_file = "…"
-
-[ingest.dht]
-enabled = false
-max_infohashes_per_hour = 40000   # warning
-</textarea>
-<p class="hint">Editing is line-based with validation on save. Comments survive; the file is the source of truth.</p></div>
+<div class="panel-b stack">
+<pre class="code">{{ config_json }}</pre>
+<p class="hint">Values are exactly what the process loaded. Editing and runtime apply are not implemented in this build; use the config file and restart.</p>
+</div>
 </section>
 </div>
 <aside class="stack">
 <section class="panel">
 <div class="panel-h">
-<h2><svg class="i"><use href="#i-zap"/></svg>Safe to apply live</h2>
-</div>
-<div class="panel-b stack">{% for k in state.live_keys %}<label class="check wrap"><input type="checkbox" checked><span class="name"><span class="mono">{{ k.key }}</span><span class="hint">{{ k.hint }}</span></span></label>{% endfor %}</div>
-</section>
-<section class="panel">
-<div class="panel-h">
 <h2><svg class="i"><use href="#i-alert"/></svg>Restart required</h2>
 </div>
 <div class="panel-b stack">
+<p class="t-sm t-2">Every configured key below is read once at startup. Changing it in the file has no effect until the process restarts.</p>
 <div class="stack-sm t-sm">
-{% for k in state.restart_keys %}
+{% for k in restart_keys %}
 <div><span class="mono">{{ k.key }}</span> — {{ k.note }}</div>
 {% endfor %}
 </div>
-<p class="hint">Applying these writes the file and arms a “restart needed” banner. It never restarts the process silently.</p>
 </div>
 </section>
 <section class="panel">
@@ -86,13 +55,18 @@ max_infohashes_per_hour = 40000   # warning
 </div>
 <div class="panel-b stack">
 <dl class="kv">
-{% for s in state.secrets %}
-<dt>{{ s.name }}</dt>
-<dd>{% if s.note == "" %}<span class="t-xs t-3">{{ s.state }}</span>{% else %}<span class="mono">{{ s.state }}</span> <span class="t-xs t-3">{{ s.note }}</span>{% endif %}</dd>
-{% endfor %}
+<dt>redaction</dt>
+<dd>enabled · secret values become <span class="mono">&lt;redacted&gt;</span></dd>
+<dt>database URL</dt>
+<dd>userinfo and secret query parameters removed</dd>
+<dt>tier credentials</dt>
+<dd>access and secret keys never serialised</dd>
+<dt>environment</dt>
+<dd><span class="mono">LW_BIND</span>, <span class="mono">LW_DB_URL</span>, <span class="mono">LW_DATA</span> and <span class="mono">LW_LOG</span> are applied at startup; their values are not shown</dd>
 </dl>
+<p class="hint">Secrets come from the config file or the environment. This page never reveals them and does not confirm whether a guessed value is correct.</p>
 </div>
-<div class="panel-f">Secrets never appear in the config file, logs, job payloads or this page. Rotating a secret invalidates dependent jobs.</div>
+<div class="panel-f">No config writer exists yet. A later phase can add validated live apply for the keys that are actually safe to change.</div>
 </section>
 </aside>
 </div>

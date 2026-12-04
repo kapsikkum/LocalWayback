@@ -1681,6 +1681,7 @@ dependencies = [
  "http-body-util",
  "localwayback-core",
  "localwayback-storage",
+ "parking_lot",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -1692,6 +1693,7 @@ dependencies = [
  "tokio-util",
  "tower",
  "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]
@@ -1808,6 +1810,7 @@ dependencies = [
  "blake3",
  "bytes",
  "futures",
+ "hex",
  "hyper",
  "hyper-util",
  "localwayback-admin",
@@ -1819,6 +1822,7 @@ dependencies = [
  "localwayback-ui",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "sqlx",
  "tempfile",
  "thiserror",

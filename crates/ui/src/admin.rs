@@ -15,10 +15,14 @@ use axum::http::{HeaderValue, StatusCode, header, request::Parts};
 use axum::middleware;
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
+use localwayback_admin::backups as backup_ops;
+use localwayback_admin::config as config_ops;
+use localwayback_admin::logs::LogFilter;
 use localwayback_admin::queries::{
     self, AuditEntry, BlobDetail, DoctorRun, IntegritySummary, JobCount, JobDetail, JobSummary,
     TierStorage,
 };
+use localwayback_admin::takedowns as takedown_ops;
 use localwayback_admin::{AdminError, AdminState, commands};
 use localwayback_app::AppState;
 use localwayback_core::repos::items::OriginCheckRecord;
@@ -63,14 +67,17 @@ pub fn router(state: Arc<AppState>) -> Router {
         state.jobs.clone(),
         Some(state.router.clone()),
     )
-    .with_enabled(state.config.admin.enabled);
+    .with_enabled(state.config.admin.enabled)
+    .with_config(state.config.clone());
     let shared = UiAdminState { app: state, admin };
 
     Router::new()
         .route("/admin", get(overview))
         .route("/admin/users", get(users))
         .route("/admin/audit", get(audit))
-        .route("/admin/backups", get(backups))
+        .route("/admin/backups", get(backups).post(create_backup))
+        .route("/admin/backups/{id}/verify", post(verify_backup))
+        .route("/admin/backups/{id}/delete", post(delete_backup))
         .route("/admin/config", get(config))
         .route("/admin/logs", get(logs))
         .route("/admin/blobs", get(blob_index))
@@ -78,7 +85,9 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/admin/crawl", get(crawl))
         .route("/admin/integrity", get(integrity))
         .route("/admin/torrents", get(torrents))
-        .route("/admin/takedowns", get(takedowns))
+        .route("/admin/takedowns", get(takedowns).post(create_takedown))
+        .route("/admin/takedowns/{id}/apply", post(apply_takedown))
+        .route("/admin/takedowns/{id}/reject", post(reject_takedown))
         .route("/jobs", get(jobs))
         .route("/preferences", get(preferences).post(save_preferences))
         .route("/admin/jobs/{id}/retry", post(retry_job))
@@ -517,6 +526,122 @@ struct PreferencesPage {
     theme: String,
     nav: &'static str,
     choice: String,
+}
+
+#[derive(Template)]
+#[template(path = "admin/config.html")]
+struct ConfigPage {
+    theme: String,
+    nav: &'static str,
+    active: &'static str,
+    config_json: String,
+    valid: bool,
+    validation_error: Option<String>,
+    restart_keys: Vec<RestartKeyView>,
+}
+
+struct RestartKeyView {
+    key: String,
+    note: String,
+}
+
+#[derive(Template)]
+#[template(path = "admin/logs.html")]
+struct LogsPage {
+    theme: String,
+    nav: &'static str,
+    active: &'static str,
+    lines: Vec<LogLineView>,
+    level_filter: String,
+    module_filter: String,
+    capacity: String,
+    retained: String,
+    total: String,
+}
+
+struct LogLineView {
+    at: String,
+    level: String,
+    module: String,
+    message: String,
+    class: &'static str,
+}
+
+#[derive(Template)]
+#[template(path = "admin/backups.html")]
+struct BackupsPage {
+    theme: String,
+    nav: &'static str,
+    active: &'static str,
+    rows: Vec<BackupRowView>,
+    count: String,
+    total_size: String,
+    latest: String,
+    verified: String,
+    any: bool,
+}
+
+struct BackupRowView {
+    id: String,
+    created: String,
+    filename: String,
+    size: String,
+    sha256: String,
+    state_class: &'static str,
+    state_label: String,
+    verified_at: String,
+    error: Option<String>,
+}
+
+#[derive(Template)]
+#[template(path = "admin/takedowns.html")]
+struct TakedownsPage {
+    theme: String,
+    nav: &'static str,
+    active: &'static str,
+    rows: Vec<TakedownRowView>,
+    status_filter: String,
+    selected: Option<TakedownDetailView>,
+    open: String,
+    applied: String,
+    rejected: String,
+}
+
+struct TakedownRowView {
+    id: String,
+    created: String,
+    target: String,
+    requester: String,
+    reason: String,
+    status_class: &'static str,
+    status_label: String,
+    selected: bool,
+}
+
+struct TakedownDetailView {
+    id: String,
+    status_class: &'static str,
+    status_label: String,
+    target_id: String,
+    requester: String,
+    reason: String,
+    notice: Option<String>,
+    resolution: Option<String>,
+    applied_at: String,
+    preview: Option<TakedownPreviewView>,
+    can_decide: bool,
+}
+
+struct TakedownPreviewView {
+    title: String,
+    origin: String,
+    payload_blob: String,
+    payload_size: String,
+    payload_served: bool,
+    derivative_count: String,
+    will_remove: Vec<String>,
+    will_keep: Vec<String>,
+    notice: String,
 }
 
 #[derive(Template)]
@@ -1107,35 +1232,248 @@ async fn users(Theme(theme): Theme) -> Response {
     )
 }
 
-async fn backups(Theme(theme): Theme) -> Response {
-    placeholder(
-        theme,
-        "backups",
-        "Backups",
-        "Snapshot scheduling, retention, restore drills and export presets are not \
-         implemented yet (Phase 5). No backup figures are shown.",
-    )
+async fn backups(State(admin): State<Arc<AdminState>>, Theme(theme): Theme) -> Response {
+    let rows = match backup_ops::list(&admin.pool).await {
+        Ok(rows) => rows,
+        Err(err) => return error_response(err),
+    };
+    let verified = rows.iter().filter(|row| row.state == "verified").count();
+    let total_size = rows.iter().map(|row| row.size_bytes).sum::<i64>();
+    let latest = rows
+        .first()
+        .map(|row| format!("{} · {}", date_label(row.created_at), row.filename))
+        .unwrap_or_else(|| "no backup yet".to_string());
+    render(&BackupsPage {
+        theme: theme.to_string(),
+        nav: "admin",
+        active: "backups",
+        rows: rows.iter().map(backup_row).collect(),
+        count: format_count(i64::try_from(rows.len()).unwrap_or(i64::MAX)),
+        total_size: format_bytes(total_size),
+        latest,
+        verified: format_count(i64::try_from(verified).unwrap_or(i64::MAX)),
+        any: !rows.is_empty(),
+    })
 }
 
-async fn config(Theme(theme): Theme) -> Response {
-    placeholder(
-        theme,
-        "config",
-        "Config and observability",
-        "The runtime config editor, Prometheus page and notification settings are not \
-         implemented yet (Phase 5). The validated config is still loaded from the file \
-         and environment at startup.",
-    )
+fn backup_row(row: &backup_ops::BackupRecord) -> BackupRowView {
+    let (state_class, state_label) = match row.state.as_str() {
+        "verified" => ("ok", "verified".to_string()),
+        "mismatch" => ("bad", "checksum mismatch".to_string()),
+        "missing" => ("bad", "file missing".to_string()),
+        other => ("none", other.to_string()),
+    };
+    BackupRowView {
+        id: row.id.clone(),
+        created: date_label(row.created_at),
+        filename: row.filename.clone(),
+        size: format_bytes(row.size_bytes),
+        sha256: short_hash(&row.sha256_hex),
+        state_class,
+        state_label,
+        verified_at: row
+            .verified_at
+            .map(date_label)
+            .unwrap_or_else(|| "never".to_string()),
+        error: row.last_error.clone(),
+    }
 }
 
-async fn logs(Theme(theme): Theme) -> Response {
-    placeholder(
-        theme,
-        "logs",
-        "Logs",
-        "The in-memory ring buffer and log download endpoint are not implemented yet \
-         (Phase 5). Process logs still go to the configured tracing subscriber.",
-    )
+async fn config(State(admin): State<Arc<AdminState>>, Theme(theme): Theme) -> Response {
+    let config = match admin.config() {
+        Ok(config) => config,
+        Err(err) => return error_response(err),
+    };
+    let view = config_ops::view(config);
+    let config_json = serde_json::to_string_pretty(&view.config)
+        .unwrap_or_else(|_| "{\"error\":\"config could not be serialised\"}".to_string());
+    render(&ConfigPage {
+        theme: theme.to_string(),
+        nav: "admin",
+        active: "config",
+        config_json,
+        valid: view.valid,
+        validation_error: view.validation_error,
+        restart_keys: view
+            .restart_required
+            .iter()
+            .map(|key| RestartKeyView {
+                key: key.key.to_string(),
+                note: key.note.to_string(),
+            })
+            .collect(),
+    })
+}
+
+#[derive(Deserialize)]
+struct LogsQuery {
+    level: Option<String>,
+    module: Option<String>,
+    limit: Option<usize>,
+}
+
+async fn logs(
+    State(admin): State<Arc<AdminState>>,
+    Theme(theme): Theme,
+    Query(query): Query<LogsQuery>,
+) -> Response {
+    let level = query.level.unwrap_or_default();
+    let module = query.module.unwrap_or_default();
+    let filter = LogFilter {
+        level: (!level.trim().is_empty()).then(|| level.clone()),
+        module: (!module.trim().is_empty()).then(|| module.clone()),
+    };
+    let limit = query.limit.unwrap_or(500).clamp(1, 1000);
+    let lines = admin.logs.snapshot(&filter, limit);
+    render(&LogsPage {
+        theme: theme.to_string(),
+        nav: "admin",
+        active: "logs",
+        lines: lines
+            .iter()
+            .map(|line| LogLineView {
+                at: view::format_datetime(line.timestamp_ms),
+                level: line.level.clone(),
+                module: line.module.clone(),
+                message: line.message.clone(),
+                class: match line.level.as_str() {
+                    "error" => "err",
+                    "warn" => "warn",
+                    "debug" | "trace" => "none",
+                    _ => "",
+                },
+            })
+            .collect(),
+        level_filter: level,
+        module_filter: module,
+        capacity: format_count(i64::try_from(admin.logs.capacity()).unwrap_or(i64::MAX)),
+        retained: format_count(i64::try_from(admin.logs.len()).unwrap_or(i64::MAX)),
+        total: format_count(i64::try_from(admin.logs.total()).unwrap_or(i64::MAX)),
+    })
+}
+
+#[derive(Deserialize)]
+struct TakedownsQuery {
+    status: Option<String>,
+    takedown: Option<String>,
+}
+
+async fn takedowns(
+    State(admin): State<Arc<AdminState>>,
+    Theme(theme): Theme,
+    Query(query): Query<TakedownsQuery>,
+) -> Response {
+    let all = match takedown_ops::list(&admin.pool, None, 500).await {
+        Ok(rows) => rows,
+        Err(err) => return error_response(err),
+    };
+    let status = query.status.unwrap_or_default();
+    let status_filter = status.trim().to_ascii_lowercase();
+    let open = all
+        .iter()
+        .filter(|row| matches!(row.status.as_str(), "received" | "accepted"))
+        .count();
+    let applied = all.iter().filter(|row| row.status == "applied").count();
+    let rejected = all.iter().filter(|row| row.status == "rejected").count();
+
+    let selected_id = query.takedown.unwrap_or_default();
+    let selected_record = if selected_id.trim().is_empty() {
+        None
+    } else {
+        match takedown_ops::get(&admin.pool, selected_id.trim()).await {
+            Ok(record) => Some(record),
+            Err(AdminError::NotFound(detail)) => {
+                return not_found(theme, format!("/admin/takedowns?{detail}"));
+            }
+            Err(err) => return error_response(err),
+        }
+    };
+    let selected = match selected_record {
+        Some(record) => {
+            let preview = takedown_ops::preview(&admin.pool, &record.id)
+                .await
+                .ok()
+                .map(|preview| TakedownPreviewView {
+                    title: preview.title,
+                    origin: preview.origin,
+                    payload_blob: preview
+                        .payload_blob
+                        .unwrap_or_else(|| "no payload".to_string()),
+                    payload_size: format_bytes(preview.payload_size_bytes),
+                    payload_served: preview.payload_served,
+                    derivative_count: format_count(preview.derivative_count),
+                    will_remove: preview.will_remove,
+                    will_keep: preview.will_keep,
+                    notice: preview.notice,
+                });
+            Some(takedown_detail(&record, preview))
+        }
+        None => None,
+    };
+
+    let rows: Vec<TakedownRowView> = all
+        .iter()
+        .filter(|row| status_filter.is_empty() || row.status == status_filter)
+        .map(|row| takedown_row(row, selected.as_ref().map(|detail| detail.id.as_str())))
+        .collect();
+
+    render(&TakedownsPage {
+        theme: theme.to_string(),
+        nav: "admin",
+        active: "takedowns",
+        rows,
+        status_filter,
+        selected,
+        open: format_count(i64::try_from(open).unwrap_or(i64::MAX)),
+        applied: format_count(i64::try_from(applied).unwrap_or(i64::MAX)),
+        rejected: format_count(i64::try_from(rejected).unwrap_or(i64::MAX)),
+    })
+}
+
+fn takedown_status(status: &str) -> (&'static str, String) {
+    match status {
+        "received" | "accepted" => ("warn", status.to_string()),
+        "applied" => ("ok", "applied".to_string()),
+        "rejected" => ("none", "rejected".to_string()),
+        other => ("none", other.to_string()),
+    }
+}
+
+fn takedown_row(row: &takedown_ops::TakedownRecord, selected: Option<&str>) -> TakedownRowView {
+    let (status_class, status_label) = takedown_status(&row.status);
+    TakedownRowView {
+        id: row.id.clone(),
+        created: date_label(row.created_at),
+        target: row.target_id.clone(),
+        requester: row.requester.clone(),
+        reason: row.reason.clone(),
+        status_class,
+        status_label,
+        selected: selected.is_some_and(|id| id == row.id),
+    }
+}
+
+fn takedown_detail(
+    record: &takedown_ops::TakedownRecord,
+    preview: Option<TakedownPreviewView>,
+) -> TakedownDetailView {
+    let (status_class, status_label) = takedown_status(&record.status);
+    TakedownDetailView {
+        id: record.id.clone(),
+        status_class,
+        status_label,
+        target_id: record.target_id.clone(),
+        requester: record.requester.clone(),
+        reason: record.reason.clone(),
+        notice: record.notice.clone(),
+        resolution: record.resolution.clone(),
+        applied_at: record
+            .applied_at
+            .map(date_label)
+            .unwrap_or_else(|| "not applied".to_string()),
+        preview,
+        can_decide: matches!(record.status.as_str(), "received" | "accepted"),
+    }
 }
 
 async fn crawl(Theme(theme): Theme) -> Response {
@@ -1155,16 +1493,6 @@ async fn torrents(Theme(theme): Theme) -> Response {
         "Torrents and DHT",
         "The torrent index, DHT panel, blocklist and bandwidth controls are not \
          implemented yet (Phase 5). No torrent figures are shown.",
-    )
-}
-
-async fn takedowns(Theme(theme): Theme) -> Response {
-    placeholder(
-        theme,
-        "takedowns",
-        "Takedowns",
-        "The take-down request queue and tombstone workflow are not implemented yet \
-         (Phase 5). No takedown records are shown.",
     )
 }
 
@@ -1604,6 +1932,101 @@ async fn verify_blob(
 ) -> Response {
     match commands::enqueue_blob_verify(&admin, &hash).await {
         Ok(_) => redirect_to(form.next, &format!("/admin/blobs/{hash}")),
+        Err(err) => error_response(err),
+    }
+}
+
+async fn create_backup(
+    State(admin): State<Arc<AdminState>>,
+    Form(form): Form<ActionForm>,
+) -> Response {
+    match backup_ops::create(&admin).await {
+        Ok(_) => redirect_to(form.next, "/admin/backups"),
+        Err(err) => error_response(err),
+    }
+}
+
+async fn verify_backup(
+    State(admin): State<Arc<AdminState>>,
+    Path(id): Path<String>,
+    Form(form): Form<ActionForm>,
+) -> Response {
+    match backup_ops::verify(&admin, &id).await {
+        Ok(_) => redirect_to(form.next, "/admin/backups"),
+        Err(err) => error_response(err),
+    }
+}
+
+async fn delete_backup(
+    State(admin): State<Arc<AdminState>>,
+    Path(id): Path<String>,
+    Form(form): Form<ActionForm>,
+) -> Response {
+    match backup_ops::delete(&admin, &id).await {
+        Ok(_) => redirect_to(form.next, "/admin/backups"),
+        Err(err) => error_response(err),
+    }
+}
+
+#[derive(Deserialize)]
+struct CreateTakedownForm {
+    target_id: String,
+    requester: String,
+    reason: String,
+    notice: Option<String>,
+    next: Option<String>,
+}
+
+async fn create_takedown(
+    State(admin): State<Arc<AdminState>>,
+    Form(form): Form<CreateTakedownForm>,
+) -> Response {
+    let request = takedown_ops::NewTakedown {
+        target_type: "item".to_string(),
+        target_id: form.target_id,
+        requester: form.requester,
+        reason: form.reason,
+        notice: form.notice,
+    };
+    match takedown_ops::create(&admin, &request).await {
+        Ok(record) => redirect_to(
+            form.next,
+            &format!("/admin/takedowns?takedown={}", record.id),
+        ),
+        Err(err) => error_response(err),
+    }
+}
+
+#[derive(Deserialize)]
+struct ApplyTakedownForm {
+    notice: Option<String>,
+    next: Option<String>,
+}
+
+async fn apply_takedown(
+    State(admin): State<Arc<AdminState>>,
+    Path(id): Path<String>,
+    Form(form): Form<ApplyTakedownForm>,
+) -> Response {
+    match takedown_ops::apply(&admin, &id, form.notice.as_deref()).await {
+        Ok(_) => redirect_to(form.next, &format!("/admin/takedowns?takedown={id}")),
+        Err(err) => error_response(err),
+    }
+}
+
+#[derive(Deserialize)]
+struct RejectTakedownForm {
+    reason: String,
+    next: Option<String>,
+}
+
+async fn reject_takedown(
+    State(admin): State<Arc<AdminState>>,
+    Path(id): Path<String>,
+    Form(form): Form<RejectTakedownForm>,
+) -> Response {
+    match takedown_ops::reject(&admin, &id, &form.reason).await {
+        Ok(_) => redirect_to(form.next, &format!("/admin/takedowns?takedown={id}")),
         Err(err) => error_response(err),
     }
 }

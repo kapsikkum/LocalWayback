@@ -8,141 +8,134 @@
 <div class="page-head">
 <div>
 <h1 class="t-title">Takedowns</h1>
-<p class="lede">A takedown removes payload, not history. The item becomes a tombstone: metadata, provenance and the reason stay; bytes stop being served.</p>
+<p class="lede">A takedown removes payload serving, not history. The item becomes a tombstone: metadata, provenance and a public notice stay; raw and download responses stop resolving.</p>
 </div>
-<div class="row"><a class="btn" href="#"><svg class="i"><use href="#i-plus"/></svg>Record request</a></div>
+<div class="row"><span class="status s-warn">{{ open }} open</span><span class="status s-ok">{{ applied }} applied</span><span class="status s-none">{{ rejected }} rejected</span></div>
 </div>
-<div class="grid-3">
-<div class="stat">
-<div class="lbl">open requests</div>
-<div class="fig t-fig">2</div>
-<div class="delta">one overdue by 3 days</div>
+
+<div class="grid-2">
+<section class="panel">
+<div class="panel-h">
+<h2><svg class="i"><use href="#i-plus"/></svg>Record request</h2>
 </div>
-<div class="stat">
-<div class="lbl">applied</div>
-<div class="fig t-fig">7</div>
-<div class="delta">since 2024</div>
+<div class="panel-b stack">
+<form class="stack" method="post" action="/admin/takedowns">
+<input type="hidden" name="next" value="/admin/takedowns">
+<label class="field"><span class="label-t">Item id</span><input class="input mono" name="target_id" required placeholder="the item ULID"></label>
+<label class="field"><span class="label-t">Requester</span><input class="input" name="requester" required placeholder="name or contact"></label>
+<label class="field"><span class="label-t">Reason</span><textarea class="textarea" name="reason" required placeholder="What is claimed and on whose behalf"></textarea></label>
+<label class="field"><span class="label-t">Public notice (optional, used when applied)</span><textarea class="textarea" name="notice" placeholder="Removed at the request of the rights holder. Metadata remains for provenance."></textarea></label>
+<div class="row"><button class="btn btn-primary" type="submit"><svg class="i"><use href="#i-lock"/></svg>Record request</button></div>
+</form>
+<p class="hint">Recording a request changes nothing public. Preview it, then apply or reject. No target is guessed.</p>
 </div>
-<div class="stat">
-<div class="lbl">rejected</div>
-<div class="fig t-fig">3</div>
-<div class="delta">with reason recorded</div>
+</section>
+
+{% match selected %}
+{% when Some with (detail) %}
+<section class="panel">
+<div class="panel-h">
+<h2><svg class="i"><use href="#i-alert"/></svg>Request <span class="mono">{{ detail.id }}</span></h2>
+{% call ui::status(detail.status_class, detail.status_label) %}
+</div>
+<div class="panel-b stack">
+<dl class="kv">
+<dt>target</dt><dd class="mono">{{ detail.target_id }}</dd>
+<dt>requester</dt><dd>{{ detail.requester }}</dd>
+<dt>reason</dt><dd>{{ detail.reason }}</dd>
+<dt>applied</dt><dd>{{ detail.applied_at }}</dd>
+{% match detail.resolution %}{% when Some with (resolution) %}<dt>decision reason</dt><dd>{{ resolution }}</dd>{% when None %}{% endmatch %}
+</dl>
+
+{% match detail.preview %}
+{% when Some with (preview) %}
+<div class="alert s-warn-box"><svg class="i"><use href="#i-alert"/></svg>
+<div><b>{{ preview.title }}</b> · origin {{ preview.origin }} · {{ preview.payload_size }} payload · {{ preview.derivative_count }} cached derivative(s). Payload currently served: {% if preview.payload_served %}yes{% else %}no{% endif %}.</div>
+</div>
+<div class="grid-2">
+<div>
+<div class="lbl mb-2">Will stop being served</div>
+<ul class="stack-sm t-sm">{% for item in preview.will_remove %}<li>{{ item }}</li>{% endfor %}</ul>
+</div>
+<div>
+<div class="lbl mb-2">Will be kept</div>
+<ul class="stack-sm t-sm">{% for item in preview.will_keep %}<li>{{ item }}</li>{% endfor %}</ul>
 </div>
 </div>
+<p class="t-xs t-3 mono">blob: {{ preview.payload_blob }}</p>
+
+{% if detail.can_decide %}
+<form class="stack mt-3" method="post" action="/admin/takedowns/{{ detail.id }}/apply">
+<input type="hidden" name="next" value="/admin/takedowns?takedown={{ detail.id }}">
+<label class="field"><span class="label-t">Public notice</span><textarea class="textarea" name="notice">{{ preview.notice }}</textarea></label>
+<div class="row"><button class="btn btn-danger" type="submit"><svg class="i"><use href="#i-lock"/></svg>Apply takedown</button></div>
+</form>
+<form class="stack mt-3" method="post" action="/admin/takedowns/{{ detail.id }}/reject">
+<input type="hidden" name="next" value="/admin/takedowns?takedown={{ detail.id }}">
+<label class="field"><span class="label-t">Rejection reason (required)</span><textarea class="textarea" name="reason" required></textarea></label>
+<div class="row"><button class="btn" type="submit">Reject with reason</button></div>
+</form>
+{% else %}
+{% match detail.notice %}{% when Some with (notice) %}<div class="alert s-warn-box"><svg class="i"><use href="#i-lock"/></svg><div><b>Public notice.</b> {{ notice }}</div></div>{% when None %}{% endmatch %}
+{% endif %}
+{% when None %}
+<p class="t-sm t-2">The target item no longer exists, so there is no payload preview. The request row is still recorded.</p>
+{% endmatch %}
+</div>
+</section>
+{% when None %}
+<section class="panel">
+<div class="panel-h"><h2><svg class="i"><use href="#i-lock"/></svg>Preview and decide</h2></div>
+<div class="panel-b stack">
+<p class="t-sm t-2">Select a request from the table to preview exactly what will stop being served and to apply or reject it.</p>
+</div>
+</section>
+{% endmatch %}
+</div>
+
 <section class="panel">
 <div class="panel-h">
 <h2><svg class="i"><use href="#i-lock"/></svg>Requests</h2>
+<span class="t-xs t-3">newest first · max 500</span>
 </div>
 <div class="panel-b stack">
+<form class="row-wrap" method="get" action="/admin/takedowns">
+<label class="field"><span class="label-t">Status</span>
+<select class="input" name="status">
+<option value=""{% if status_filter == "" %} selected{% endif %}>all</option>
+<option value="received"{% if status_filter == "received" %} selected{% endif %}>received</option>
+<option value="applied"{% if status_filter == "applied" %} selected{% endif %}>applied</option>
+<option value="rejected"{% if status_filter == "rejected" %} selected{% endif %}>rejected</option>
+</select>
+</label>
+<button class="btn" type="submit">Filter</button>
+</form>
+{% if rows.is_empty() %}
+<div class="empty"><p class="t-h">No takedown requests.</p><p class="t-sm t-2">Nothing has been recorded, or no request matches this status filter. No placeholder cases are shown.</p></div>
+{% else %}
 <div class="tbl-wrap">
 <table class="tbl">
 <thead>
-<tr>
-<th>Received</th>
-<th>Target</th>
-<th>Requester</th>
-<th>Reason</th>
-<th>Status</th>
-<th></th>
-</tr>
+<tr><th>Received</th><th>Target</th><th>Requester</th><th>Reason</th><th>Status</th><th></th></tr>
 </thead>
 <tbody>
-{% for t in state.takedowns %}
+{% for row in rows %}
 <tr>
-<td>{{ t.date }}</td>
-<td><a href="#">{{ t.target }}</a><span class="sub">{{ t.sub }}</span></td>
-<td>{{ t.requester }}</td>
-<td>{{ t.reason }}</td>
-<td>{% call ui::status(t.status_class, t.status_label) %}</td>
-<td><a class="btn btn-sm" href="#">{{ t.action }}</a></td>
+<td>{{ row.created }}</td>
+<td><a class="mono" href="/admin/takedowns?takedown={{ row.id }}">{{ row.target }}</a></td>
+<td>{{ row.requester }}</td>
+<td>{{ row.reason }}</td>
+<td>{% call ui::status(row.status_class, row.status_label) %}</td>
+<td>{% if row.selected %}<span class="status s-run">selected</span>{% else %}<a class="btn btn-sm" href="/admin/takedowns?takedown={{ row.id }}">Open</a>{% endif %}</td>
 </tr>
 {% endfor %}
 </tbody>
 </table>
 </div>
+{% endif %}
 </div>
-<div class="panel-f">Rejections always record why. Applying a takedown is an audited, two-phase action with a preview of exactly what will stop being served.</div>
+<div class="panel-f">Applying writes an audit row and a public tombstone notice. Rejecting records the reason and leaves the payload served. Both decisions are audited.</div>
 </section>
-<div class="cols-aside">
-<div class="stack">
-<section class="panel">
-<div class="panel-h">
-<h2><svg class="i"><use href="#i-alert"/></svg>Apply takedown · item 01JD2M9X4P</h2>
-</div>
-<div class="panel-b stack">
-<div class="alert s-warn-box mb-3"><svg class="i"><use href="#i-alert"/></svg>
-<div>This removes 1 payload and 3 derivatives from all tiers. Blob bytes in <span class="mono">trash/</span> are purged after 14 days. Metadata and provenance are kept.</div>
-</div>
-<dl class="kv">
-<dt>action</dt>
-<dd>tombstone payload</dd>
-<dt>metadata</dt>
-<dd>kept</dd>
-<dt>notice</dt>
-<dd>public: “Removed at the request of the rights holder.”</dd>
-<dt>audit</dt>
-<dd>actor, timestamp, reason, requester</dd>
-<dt>reversible</dt>
-<dd>within 14 days, from trash</dd>
-</dl>
-<div class="field mt-3"><label class="label-t">Public notice</label><textarea class="textarea">Removed at the request of the rights holder on 2026-12-04. Metadata remains for provenance.</textarea></div>
-<div class="row mt-3"><a class="btn btn-danger" href="#">Apply takedown</a><a class="btn" href="#">Reject with reason</a></div>
-</div>
-</section>
-<section class="panel">
-<div class="panel-h">
-<h2><svg class="i"><use href="#i-file-text"/></svg>Notice preview</h2>
-</div>
-<div class="panel-b stack">
-<div class="panel panel-sunk">
-<div class="panel-b">
-<div class="t-xs t-3 mono">01JD2M9X4P · tombstoned</div>
-<div class="preview-title">The Static Bloom, issue 4</div>
-<div class="t-sm t-2">Removed at the request of the rights holder on 2026-12-04. Metadata remains for provenance.</div>
-<div class="t-xs t-3 mt-3">Originally captured from staticbloom.example on 1998-04-02 · origin: crawl</div>
-</div>
-</div>
-</div>
-<div class="panel-f">Tombstones are indexable and linkable: a citation to this item still resolves, it just cannot produce bytes.</div>
-</section>
-</div>
-<aside class="stack">
-<section class="panel">
-<div class="panel-h">
-<h2><svg class="i"><use href="#i-shield"/></svg>Policy</h2>
-</div>
-<div class="panel-b stack">
-<dl class="kv wide">
-<dt>payload removed</dt>
-<dd>yes</dd>
-<dt>metadata kept</dt>
-<dd>yes</dd>
-<dt>searchable</dt>
-<dd>metadata only</dd>
-<dt>reversible</dt>
-<dd>14 days</dd>
-<dt>who can apply</dt>
-<dd>admin</dd>
-<dt>requester stored</dt>
-<dd>yes, with contact</dd>
-</dl>
-</div>
-<div class="panel-f">An archive that silently deletes is not an archive. Tombstones make removal visible and auditable.</div>
-</section>
-<section class="panel">
-<div class="panel-h">
-<h2><svg class="i"><use href="#i-history"/></svg>Similar cases</h2>
-</div>
-<div class="panel-b stack">
-<div class="stack-sm t-sm">
-<div><a href="#">01JCX4Z7Q2</a> · publisher · applied 2026-11-02</div>
-<div><a href="#">01JCV0M3K8</a> · site owner · rejected 2026-10-18</div>
-<div class="hint">Precedent is not binding, but the recorded reasons are reusable.</div>
-</div>
-</div>
-</section>
-</aside>
-</div>
 </div>
 </div>
 {% endblock %}

@@ -8,139 +8,89 @@
 <div class="page-head">
 <div>
 <h1 class="t-title">Backups</h1>
-<p class="lede">A backup is a database snapshot plus a verified archive tier. Because blobs are content-addressed and self-describing, that pair is a complete restore.</p>
+<p class="lede">A backup is a SQLite snapshot written with <span class="mono">VACUUM INTO</span> plus the SHA-256 needed to verify it. Blob bytes live on the archive tier; a snapshot and that tier together are a full restore.</p>
 </div>
-<div class="row"><a class="btn" href="#"><svg class="i"><use href="#i-play"/></svg>Backup now</a><a class="btn" href="#"><svg class="i"><use href="#i-shield"/></svg>Run restore drill</a></div>
+<div class="row"><form method="post" action="/admin/backups"><input type="hidden" name="next" value="/admin/backups"><button class="btn btn-primary" type="submit"><svg class="i"><use href="#i-archive"/></svg>Backup now</button></form></div>
 </div>
 <div class="grid-3">
 <div class="stat">
-<div class="lbl">last backup</div>
-<div class="fig t-fig">03:00 today</div>
-<div class="delta">database 1.4 GiB · verified</div>
+<div class="lbl">snapshots</div>
+<div class="fig t-fig">{{ count }}</div>
+<div class="delta">database files recorded in this database</div>
 </div>
 <div class="stat">
-<div class="lbl">last restore drill</div>
-<div class="fig t-fig">2026-11-24</div>
-<div class="delta">412 blobs read, all matched</div>
+<div class="lbl">total size</div>
+<div class="fig t-fig">{{ total_size }}</div>
+<div class="delta">on disk under the data directory</div>
 </div>
 <div class="stat">
-<div class="lbl">off-site copy</div>
-<div class="fig t-fig">s3-cold</div>
-<div class="delta">14 daily, 6 monthly</div>
+<div class="lbl">verified</div>
+<div class="fig t-fig">{{ verified }}</div>
+<div class="delta">re-hashed after creation</div>
 </div>
 </div>
-<section class="panel">
-<div class="panel-h">
-<h2><svg class="i"><use href="#i-clock"/></svg>Schedule</h2>
-</div>
-<div class="panel-b stack">
-<dl class="kv">
-<dt>cron</dt>
-<dd><span class="mono">0 3 * * *</span></dd>
-<dt>target</dt>
-<dd>{% call ui::tier("s3-cold", "i-cloud") %} + {% call ui::tier("nas-warm", "i-hard-drive") %}</dd>
-<dt>database</dt>
-<dd>VACUUM INTO, then sha256</dd>
-<dt>metadata</dt>
-<dd>JSONL + BagIt manifests</dd>
-<dt>retention</dt>
-<dd>14 daily · 6 monthly · 2 yearly</dd>
-<dt>encryption</dt>
-<dd>client-side, key in LW_MASTER_KEY</dd>
-</dl>
-</div>
-<div class="panel-f">Backups are content-addressed too: a snapshot references blobs rather than copying them, so a daily snapshot is small.</div>
-</section>
 <section class="panel">
 <div class="panel-h">
 <h2><svg class="i"><use href="#i-archive"/></svg>Snapshots</h2>
+<span class="t-xs t-3">latest: {{ latest }}</span>
 </div>
 <div class="panel-b stack">
+{% if any %}
 <div class="tbl-wrap">
 <table class="tbl">
 <thead>
 <tr>
-<th>Snapshot</th>
-<th class="num">Database</th>
-<th class="num">Blobs referenced</th>
-<th>Checksum</th>
+<th>Created</th>
+<th>File</th>
+<th class="num">Size</th>
+<th>SHA-256</th>
+<th>State</th>
 <th>Verified</th>
-<th></th>
+<th>Actions</th>
 </tr>
 </thead>
 <tbody>
-{% for s in state.snapshots %}
+{% for row in rows %}
 <tr>
-<td>{{ s.date }}</td>
-<td class="num">{{ s.db }}</td>
-<td class="num">{{ s.blobs }}</td>
-<td>{% call ui::hash(s.checksum) %}</td>
-<td>{% call ui::status(s.status_class, s.status_label) %}</td>
-<td><a class="btn btn-sm" href="#">{{ s.action }}</a></td>
+<td>{{ row.created }}</td>
+<td class="mono">{{ row.filename }}</td>
+<td class="num">{{ row.size }}</td>
+<td class="mono">{{ row.sha256 }}</td>
+<td>{% call ui::status(row.state_class, row.state_label) %}</td>
+<td>{{ row.verified_at }}</td>
+<td>
+<div class="row">
+<form method="post" action="/admin/backups/{{ row.id }}/verify"><input type="hidden" name="next" value="/admin/backups"><button class="btn btn-sm" type="submit">Verify</button></form>
+<form method="post" action="/admin/backups/{{ row.id }}/delete"><input type="hidden" name="next" value="/admin/backups"><button class="btn btn-sm btn-danger" type="submit">Delete</button></form>
+</div>
+{% match row.error %}{% when Some with (error) %}<div class="t-xs t-3 mt-1">{{ error }}</div>{% when None %}{% endmatch %}
+</td>
 </tr>
 {% endfor %}
 </tbody>
 </table>
 </div>
+{% else %}
+<div class="empty"><p class="t-h">No backups recorded.</p><p class="t-sm t-2">Press “Backup now” to write the first snapshot under <span class="mono">&lt;data&gt;/backups</span>. Nothing is listed until a real file exists.</p></div>
+{% endif %}
 </div>
-<div class="panel-f">The 2026-12-02 snapshot is still restorable: the two missing blobs are held on nvme-hot and would be re-replicated on restore.</div>
-</section>
-<div class="grid-2">
-<section class="panel">
-<div class="panel-h">
-<h2><svg class="i"><use href="#i-shield"/></svg>Restore drill</h2>
-</div>
-<div class="panel-b stack">
-<p class="t-2">A drill boots a clean instance against a snapshot, reads 5% of blobs at random, rebuilds the FTS index and compares counts.</p>
-<div class="tbl-wrap">
-<table class="tbl">
-<thead>
-<tr>
-<th>Check</th>
-<th>Result</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td>database opens, migrations match</td>
-<td>{% call ui::status("ok", "pass") %}</td>
-</tr>
-<tr>
-<td>412 random blobs read from cold</td>
-<td>{% call ui::status("ok", "pass") %}</td>
-</tr>
-<tr>
-<td>directories match manifest</td>
-<td>{% call ui::status("ok", "pass") %}</td>
-</tr>
-<tr>
-<td>FTS rebuild row count</td>
-<td>{% call ui::status("ok", "7,300 / 7,300") %}</td>
-</tr>
-<tr>
-<td>origin labels intact</td>
-<td>{% call ui::status("ok", "pass") %}</td>
-</tr>
-</tbody>
-</table>
-</div>
-</div>
-<div class="panel-f">Last drill 2026-11-24 · 6 min 12 s · <a href="#">full log</a></div>
+<div class="panel-f">Verify re-hashes the file and updates the recorded state. A tampered or truncated file is reported as a mismatch, not silently accepted.</div>
 </section>
 <section class="panel">
 <div class="panel-h">
 <h2><svg class="i"><use href="#i-file-text"/></svg>Restore procedure</h2>
 </div>
-<div class="panel-b stack"><pre class="code">localwayback restore \
-  --db snapshots/2026-12-04.db \
-  --tier-root /mnt/nas/archive
+<div class="panel-b stack">
+<p class="t-sm t-2">Restore is intentionally a CLI operation: the web process must never overwrite a live database. Stop the service, copy the snapshot over the database path, remove stale WAL files, then run the existing maintenance commands.</p>
+<pre class="code">systemctl stop localwayback
+cp &lt;data&gt;/backups/&lt;snapshot&gt;.db &lt;data&gt;/localwayback.db
+rm -f &lt;data&gt;/localwayback.db-wal &lt;data&gt;/localwayback.db-shm
 localwayback doctor --fix
 localwayback reindex
-</pre>
-<p class="hint">Full runbook in <span class="mono">docs/OPERATIONS.md</span>. A restore never needs the original instance.</p>
+systemctl start localwayback</pre>
+<p class="hint">Full runbook: <span class="mono">docs/OPERATIONS.md</span>. This build has no restore command and no restore UI; the snapshot is a normal SQLite file and the blob files are content-addressed.</p>
 </div>
 </section>
-</div>
 </div>
 </div>
 {% endblock %}

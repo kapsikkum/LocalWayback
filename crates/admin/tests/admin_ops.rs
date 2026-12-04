@@ -1,0 +1,365 @@
+//! Admin operations API: redacted config, log ring, backups and takedowns.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::Router;
+use axum::body::{Body, to_bytes};
+use axum::http::{Request, StatusCode, header};
+use localwayback_admin::AdminState;
+use localwayback_core::config::{Config, DatabaseConfig, SecretString};
+use localwayback_core::db;
+use localwayback_core::jobs::JobQueue;
+use localwayback_core::repos::blobs::{self, NewBlob};
+use localwayback_core::repos::items::{self, NewItem};
+use localwayback_core::repos::replicas;
+use localwayback_storage::StorageRouter;
+use serde_json::Value;
+use sha2::Digest;
+use tempfile::TempDir;
+use tower::ServiceExt;
+
+struct Env {
+    _dir: TempDir,
+    pool: sqlx::SqlitePool,
+    state: Arc<AdminState>,
+    data_dir: std::path::PathBuf,
+}
+
+async fn env() -> Env {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut config = Config {
+        database: DatabaseConfig {
+            url: format!("sqlite://{}", dir.path().join("ops.db").display()),
+            max_connections: 4,
+        },
+        ..Config::default()
+    };
+    config.storage.data_dir = dir.path().join("data");
+    config.storage.tiers[0].root = Some(dir.path().join("hot"));
+    config.storage.tiers[0].access_key = Some(SecretString::new("planted-access-key"));
+    config.storage.tiers[0].secret_key = Some(SecretString::new("planted-secret-key"));
+    config.validate().expect("config");
+    std::fs::create_dir_all(&config.storage.data_dir).expect("data dir");
+
+    let pool = db::connect(&config.database).await.expect("connect");
+    db::migrate(&pool).await.expect("migrate");
+    db::ensure_instance_meta(&pool).await.expect("meta");
+    let queue = Arc::new(JobQueue::new(
+        pool.clone(),
+        "ops-test",
+        Duration::from_secs(60),
+    ));
+    let router = Arc::new(
+        StorageRouter::new(&config.storage, pool.clone(), Some(queue.clone()))
+            .await
+            .expect("router"),
+    );
+    let data_dir = config.storage.data_dir.clone();
+    let logs = Arc::new(localwayback_admin::logs::LogBuffer::new(100));
+    let state = AdminState::new(pool.clone(), Some(queue), Some(router))
+        .with_config(Arc::new(config))
+        .with_logs(logs);
+    Env {
+        _dir: dir,
+        pool,
+        state,
+        data_dir,
+    }
+}
+
+fn app(state: Arc<AdminState>) -> Router {
+    localwayback_admin::router(state)
+}
+
+async fn request(
+    app: &Router,
+    method: &str,
+    uri: &str,
+    body: Option<Value>,
+) -> (StatusCode, Value) {
+    let mut builder = Request::builder().method(method).uri(uri);
+    let body = match body {
+        Some(value) => {
+            builder = builder.header(header::CONTENT_TYPE, "application/json");
+            Body::from(value.to_string())
+        }
+        None => Body::empty(),
+    };
+    let response = app
+        .clone()
+        .oneshot(builder.body(body).expect("request"))
+        .await
+        .expect("response");
+    let status = response.status();
+    let bytes = to_bytes(response.into_body(), 4 * 1024 * 1024)
+        .await
+        .expect("body");
+    let json = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    (status, json)
+}
+
+async fn seed_item(env: &Env, data: &[u8], title: &str) -> String {
+    let hash = blake3::hash(data).to_hex().to_string();
+    let sha256 = hex::encode(sha2::Sha256::digest(data));
+    let now = localwayback_core::ids::now_ms();
+    blobs::upsert(
+        &env.pool,
+        &NewBlob {
+            blake3_hex: hash.clone(),
+            sha256_hex: sha256,
+            size_bytes: data.len() as u64,
+            mime: Some("text/plain".to_string()),
+            media_kind: "text".to_string(),
+            format_id: None,
+        },
+        now,
+    )
+    .await
+    .expect("blob");
+    replicas::upsert_present(
+        &env.pool,
+        &hash,
+        "hot",
+        &format!("blobs/test/{hash}"),
+        data.len() as u64,
+        now,
+    )
+    .await
+    .expect("replica");
+    let item = NewItem {
+        primary_blob_hash: Some(hash.clone()),
+        size_bytes: Some(data.len() as i64),
+        media_kind: Some("text".to_string()),
+        mime: Some("text/plain".to_string()),
+        ..NewItem::new(title, "upload", "upload")
+    };
+    items::insert(&env.pool, &item).await.expect("item")
+}
+
+#[tokio::test]
+async fn config_endpoint_redacts_every_secret() {
+    let env = env().await;
+    let app = app(env.state.clone());
+    let (status, json) = request(&app, "GET", "/api/v1/admin/config", None).await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    assert_eq!(json["read_only"], true);
+    assert_eq!(json["live_reload"], false);
+    assert_eq!(json["secrets_redacted"], true);
+    assert_eq!(json["valid"], true);
+    assert!(
+        json["restart_required"]
+            .as_array()
+            .is_some_and(|keys| !keys.is_empty()),
+        "restart keys are listed"
+    );
+    let text = json.to_string();
+    assert!(
+        !text.contains("planted-access-key"),
+        "access key leaked: {text}"
+    );
+    assert!(
+        !text.contains("planted-secret-key"),
+        "secret key leaked: {text}"
+    );
+    assert!(text.contains("<redacted>"));
+}
+
+#[tokio::test]
+async fn logs_endpoint_filters_and_redacts() {
+    let env = env().await;
+    let app = app(env.state.clone());
+    env.state.logs.push("info", "ingest::dht", "dht tick 1");
+    env.state.logs.push(
+        "warn",
+        "storage::s3",
+        "bucket returned 403 token=planted-log-token",
+    );
+    env.state
+        .logs
+        .push("error", "storage::s3", "retry exhausted");
+
+    let (status, json) = request(&app, "GET", "/api/v1/admin/logs", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(json["retained"], 3);
+    let dump = json.to_string();
+    assert!(
+        !dump.contains("planted-log-token"),
+        "log buffer leaked secret: {dump}"
+    );
+
+    let (status, json) = request(
+        &app,
+        "GET",
+        "/api/v1/admin/logs?level=warn&module=storage",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let lines = json["lines"].as_array().expect("lines");
+    assert_eq!(lines.len(), 2);
+    assert!(lines.iter().all(|line| line["module"] == "storage::s3"));
+    assert_eq!(lines[0]["level"], "warn");
+    assert_eq!(lines[1]["level"], "error");
+}
+
+#[tokio::test]
+async fn backup_create_verify_tamper_and_delete() {
+    let env = env().await;
+    let app = app(env.state.clone());
+
+    let (status, created) = request(&app, "POST", "/api/v1/admin/backups", None).await;
+    assert_eq!(status, StatusCode::OK, "{created}");
+    let id = created["id"].as_str().expect("backup id").to_string();
+    let path = std::path::PathBuf::from(created["path"].as_str().expect("path"));
+    assert!(path.exists(), "backup file exists");
+    let bytes = std::fs::read(&path).expect("read backup");
+    assert_eq!(created["size_bytes"], bytes.len() as i64);
+    assert_eq!(
+        created["sha256_hex"],
+        hex::encode(sha2::Sha256::digest(&bytes)),
+        "recorded sha256 matches the file"
+    );
+    assert!(path.starts_with(env.data_dir.join("backups")));
+
+    let (status, listed) = request(&app, "GET", "/api/v1/admin/backups", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(listed["backups"][0]["id"], id);
+
+    let (status, verified) = request(
+        &app,
+        "POST",
+        &format!("/api/v1/admin/backups/{id}/verify"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(verified["ok"], true);
+    assert_eq!(verified["state"], "verified");
+
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .and_then(|mut file| std::io::Write::write_all(&mut file, b"tamper"))
+        .expect("tamper");
+    let (status, tampered) = request(
+        &app,
+        "POST",
+        &format!("/api/v1/admin/backups/{id}/verify"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(tampered["ok"], false);
+    assert_eq!(tampered["state"], "mismatch");
+    assert!(tampered["error"].as_str().is_some());
+
+    let (status, deleted) =
+        request(&app, "DELETE", &format!("/api/v1/admin/backups/{id}"), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(deleted["deleted"], true);
+    assert_eq!(deleted["file_removed"], true);
+    assert!(!path.exists(), "delete removes the file");
+    let (_, listed) = request(&app, "GET", "/api/v1/admin/backups", None).await;
+    assert_eq!(listed["backups"].as_array().map(Vec::len), Some(0));
+}
+
+#[tokio::test]
+async fn takedown_apply_tombstones_and_reject_keeps_serving() {
+    let env = env().await;
+    let app = app(env.state.clone());
+    let item_id = seed_item(&env, b"takedown target", "target.txt").await;
+    let keep_id = seed_item(&env, b"keep serving", "keep.txt").await;
+
+    let (status, created) = request(
+        &app,
+        "POST",
+        "/api/v1/admin/takedowns",
+        Some(serde_json::json!({
+            "target_type": "item",
+            "target_id": item_id,
+            "requester": "rights holder",
+            "reason": "claimed copyright"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{created}");
+    let takedown_id = created["id"].as_str().expect("takedown id").to_string();
+    assert_eq!(created["status"], "received");
+
+    let (status, preview) = request(
+        &app,
+        "GET",
+        &format!("/api/v1/admin/takedowns/{takedown_id}/preview"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(preview["payload_served"], true);
+    assert_eq!(preview["metadata_retained"], true);
+    assert!(
+        preview["will_remove"]
+            .as_array()
+            .is_some_and(|items| !items.is_empty())
+    );
+
+    let (status, applied) = request(
+        &app,
+        "POST",
+        &format!("/api/v1/admin/takedowns/{takedown_id}/apply"),
+        Some(serde_json::json!({"notice": "Removed after review."})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{applied}");
+    assert_eq!(applied["status"], "applied");
+    assert_eq!(applied["changed"], true);
+
+    let hidden = items::get_visible(&env.pool, &item_id)
+        .await
+        .expect("get visible");
+    assert!(hidden.is_none(), "tombstoned item is not publicly visible");
+    let record = items::get(&env.pool, &item_id)
+        .await
+        .expect("get")
+        .expect("item still exists");
+    assert!(record.deleted_at.is_some(), "deleted_at is set");
+    assert_eq!(
+        record.takedown_notice.as_deref(),
+        Some("Removed after review."),
+        "public notice is stored"
+    );
+
+    let (_, rejected) = request(
+        &app,
+        "POST",
+        "/api/v1/admin/takedowns",
+        Some(serde_json::json!({
+            "target_id": keep_id,
+            "requester": "someone",
+            "reason": "disputed"
+        })),
+    )
+    .await;
+    let keep_takedown = rejected["id"].as_str().expect("takedown id").to_string();
+    let (status, rejected) = request(
+        &app,
+        "POST",
+        &format!("/api/v1/admin/takedowns/{keep_takedown}/reject"),
+        Some(serde_json::json!({"reason": "fair use; metadata only"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{rejected}");
+    assert_eq!(rejected["status"], "rejected");
+    let still_visible = items::get_visible(&env.pool, &keep_id)
+        .await
+        .expect("get visible")
+        .expect("item stays visible");
+    assert!(still_visible.deleted_at.is_none());
+
+    let (status, audit) = request(&app, "GET", "/api/v1/admin/audit?action=takedown.*", None).await;
+    assert_eq!(status, StatusCode::OK);
+    let dump = audit.to_string();
+    assert!(dump.contains("takedown.create"), "{dump}");
+    assert!(dump.contains("takedown.apply"), "{dump}");
+    assert!(dump.contains("takedown.reject"), "{dump}");
+}

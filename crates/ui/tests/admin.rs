@@ -373,6 +373,39 @@ async fn job_detail_retry_and_cancel_forms_work() {
 }
 
 #[tokio::test]
+async fn admin_ops_screens_have_honest_empty_states() {
+    let env = env().await;
+    let app = app(env.state.clone());
+
+    let (status, backups, _) = get(&app, "/admin/backups").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(backups.contains("No backups recorded."));
+    assert!(backups.contains("Backup now"));
+    assert!(!backups.contains("03:00 today"));
+    assert!(!backups.contains("1.4 GiB"));
+    assert!(!backups.contains("412 blobs"));
+
+    let (status, takedowns, _) = get(&app, "/admin/takedowns").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(takedowns.contains("No takedown requests."));
+    assert!(!takedowns.contains("Static Bloom"));
+    assert!(!takedowns.contains("01JD2M9X4P"));
+
+    let (status, logs, _) = get(&app, "/admin/logs").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(logs.contains("No log lines match."));
+    assert!(!logs.contains("live tail"));
+    assert!(!logs.contains("9 lines"));
+
+    let (status, config, _) = get(&app, "/admin/config").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(config.contains("Running configuration"));
+    assert!(config.contains("read-only"));
+    assert!(!config.contains("hunter2"));
+    assert!(!config.contains("Apply safe changes"));
+}
+
+#[tokio::test]
 async fn theme_query_and_cookie_and_preferences_post() {
     let env = env().await;
     let app = app(env.state.clone());

@@ -88,6 +88,10 @@ pub struct ItemDetail {
     pub preview: PreviewView,
     pub blake3: Option<String>,
     pub sha256: Option<String>,
+    /// True when a takedown tombstoned the payload; metadata still renders.
+    pub deleted: bool,
+    pub takedown_notice: Option<String>,
+    pub takedown_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Default)]

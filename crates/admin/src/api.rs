@@ -10,14 +10,18 @@ use axum::Router;
 use axum::extract::{Path, Query, State};
 use axum::middleware;
 use axum::response::Response;
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use crate::backups;
 use crate::commands;
+use crate::config;
 use crate::error::AdminError;
+use crate::logs::LogFilter;
 use crate::queries::{self, AuditFilter, JobFilter};
 use crate::state::AdminState;
+use crate::takedowns;
 
 #[derive(Debug, Default, Deserialize)]
 pub struct JobListQuery {
@@ -48,6 +52,41 @@ pub struct ScrubRequest {
     pub limit: Option<i64>,
 }
 
+#[derive(Debug, Default, Deserialize)]
+pub struct LogQuery {
+    pub level: Option<String>,
+    pub module: Option<String>,
+    pub limit: Option<usize>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct TakedownQuery {
+    pub status: Option<String>,
+    pub limit: Option<i64>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CreateTakedownRequest {
+    #[serde(default)]
+    pub target_type: Option<String>,
+    pub target_id: String,
+    pub requester: String,
+    pub reason: String,
+    #[serde(default)]
+    pub notice: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct ApplyTakedownRequest {
+    #[serde(default)]
+    pub notice: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct RejectTakedownRequest {
+    pub reason: String,
+}
+
 /// Build the admin API router. Mount it beside `/api/v1` with
 /// `app.merge(localwayback_admin::router(state))`.
 pub fn router(state: Arc<AdminState>) -> Router {
@@ -76,6 +115,25 @@ pub fn router(state: Arc<AdminState>) -> Router {
         .route("/api/v1/admin/storage", get(storage))
         .route("/api/v1/admin/audit", get(audit))
         .route("/api/v1/admin/stats", get(stats))
+        .route("/api/v1/admin/config", get(config_view))
+        .route("/api/v1/admin/logs", get(log_lines))
+        .route(
+            "/api/v1/admin/backups",
+            get(list_backups).post(create_backup),
+        )
+        .route("/api/v1/admin/backups/{id}", delete(delete_backup))
+        .route("/api/v1/admin/backups/{id}/verify", post(verify_backup))
+        .route(
+            "/api/v1/admin/takedowns",
+            get(list_takedowns).post(create_takedown),
+        )
+        .route("/api/v1/admin/takedowns/{id}", get(takedown_detail))
+        .route(
+            "/api/v1/admin/takedowns/{id}/preview",
+            get(takedown_preview),
+        )
+        .route("/api/v1/admin/takedowns/{id}/apply", post(apply_takedown))
+        .route("/api/v1/admin/takedowns/{id}/reject", post(reject_takedown))
         .layer(middleware::from_fn_with_state(state.clone(), gate))
         .with_state(state)
 }
@@ -238,4 +296,114 @@ async fn audit(
 
 async fn stats(State(state): State<Arc<AdminState>>) -> Result<Json<queries::Stats>, AdminError> {
     Ok(Json(queries::stats(&state).await?))
+}
+
+async fn config_view(
+    State(state): State<Arc<AdminState>>,
+) -> Result<Json<config::ConfigView>, AdminError> {
+    let config = state.config()?;
+    Ok(Json(config::view(config)))
+}
+
+async fn log_lines(
+    State(state): State<Arc<AdminState>>,
+    Query(query): Query<LogQuery>,
+) -> Result<Json<Value>, AdminError> {
+    let filter = LogFilter {
+        level: query.level,
+        module: query.module,
+    };
+    let limit = query.limit.unwrap_or(200).clamp(1, 1000);
+    let lines = state.logs.snapshot(&filter, limit);
+    Ok(Json(json!({
+        "lines": lines,
+        "capacity": state.logs.capacity(),
+        "retained": state.logs.len(),
+        "total": state.logs.total(),
+    })))
+}
+
+async fn list_backups(State(state): State<Arc<AdminState>>) -> Result<Json<Value>, AdminError> {
+    let rows = backups::list(&state.pool).await?;
+    Ok(Json(json!({"backups": rows})))
+}
+
+async fn create_backup(
+    State(state): State<Arc<AdminState>>,
+) -> Result<Json<backups::BackupRecord>, AdminError> {
+    Ok(Json(backups::create(&state).await?))
+}
+
+async fn verify_backup(
+    State(state): State<Arc<AdminState>>,
+    Path(id): Path<String>,
+) -> Result<Json<backups::VerificationResult>, AdminError> {
+    Ok(Json(backups::verify(&state, &id).await?))
+}
+
+async fn delete_backup(
+    State(state): State<Arc<AdminState>>,
+    Path(id): Path<String>,
+) -> Result<Json<backups::DeleteResult>, AdminError> {
+    Ok(Json(backups::delete(&state, &id).await?))
+}
+
+async fn list_takedowns(
+    State(state): State<Arc<AdminState>>,
+    Query(query): Query<TakedownQuery>,
+) -> Result<Json<Value>, AdminError> {
+    let status = query
+        .status
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let rows = takedowns::list(&state.pool, status, query.limit.unwrap_or(100)).await?;
+    Ok(Json(json!({"takedowns": rows})))
+}
+
+async fn takedown_detail(
+    State(state): State<Arc<AdminState>>,
+    Path(id): Path<String>,
+) -> Result<Json<takedowns::TakedownRecord>, AdminError> {
+    Ok(Json(takedowns::get(&state.pool, &id).await?))
+}
+
+async fn takedown_preview(
+    State(state): State<Arc<AdminState>>,
+    Path(id): Path<String>,
+) -> Result<Json<takedowns::TakedownPreview>, AdminError> {
+    Ok(Json(takedowns::preview(&state.pool, &id).await?))
+}
+
+async fn create_takedown(
+    State(state): State<Arc<AdminState>>,
+    Json(body): Json<CreateTakedownRequest>,
+) -> Result<Json<takedowns::TakedownRecord>, AdminError> {
+    let request = takedowns::NewTakedown {
+        target_type: body.target_type.unwrap_or_else(|| "item".to_string()),
+        target_id: body.target_id,
+        requester: body.requester,
+        reason: body.reason,
+        notice: body.notice,
+    };
+    Ok(Json(takedowns::create(&state, &request).await?))
+}
+
+async fn apply_takedown(
+    State(state): State<Arc<AdminState>>,
+    Path(id): Path<String>,
+    body: Option<Json<ApplyTakedownRequest>>,
+) -> Result<Json<takedowns::TakedownAction>, AdminError> {
+    let notice = body.and_then(|Json(body)| body.notice);
+    Ok(Json(
+        takedowns::apply(&state, &id, notice.as_deref()).await?,
+    ))
+}
+
+async fn reject_takedown(
+    State(state): State<Arc<AdminState>>,
+    Path(id): Path<String>,
+    Json(body): Json<RejectTakedownRequest>,
+) -> Result<Json<takedowns::TakedownAction>, AdminError> {
+    Ok(Json(takedowns::reject(&state, &id, &body.reason).await?))
 }

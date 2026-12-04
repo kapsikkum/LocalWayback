@@ -31,6 +31,7 @@ pub struct ItemRecord {
     pub created_at: i64,
     pub updated_at: i64,
     pub deleted_at: Option<i64>,
+    pub takedown_notice: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -85,14 +86,14 @@ impl NewItem {
 const ITEM_COLUMNS: &str = "id, title, description, original_filename, primary_blob_hash,
      media_kind, mime, mime_claimed, size_bytes, source_type, origin, origin_verified,
      source_ref, source_path, provenance_json, metadata_json, visibility, embargo_until,
-     pinned, version_of, created_at, updated_at, deleted_at";
+     pinned, version_of, created_at, updated_at, deleted_at, takedown_notice";
 
 pub(crate) const ITEM_COLUMNS_I: &str =
     "i.id, i.title, i.description, i.original_filename, i.primary_blob_hash,
      i.media_kind, i.mime, i.mime_claimed, i.size_bytes, i.source_type, i.origin,
      i.origin_verified, i.source_ref, i.source_path, i.provenance_json, i.metadata_json,
      i.visibility, i.embargo_until, i.pinned, i.version_of, i.created_at, i.updated_at,
-     i.deleted_at";
+     i.deleted_at, i.takedown_notice";
 
 /// Query filters for item listings.
 #[derive(Debug, Clone, Default)]

@@ -312,3 +312,35 @@ than `cache_bytes` remains until the next GC, as the preview engine specifies.
   already visible in the job list.
 - OCR (`tesseract` is configured and reserved) and AVIF decoding are future
   previewer work.
+
+## D037 — Admin logs are a process-global ring buffer
+
+The `tracing` layer needs a buffer before `AppState` exists, so the admin crate
+owns a `OnceLock<Arc<LogBuffer>>` initialised by the CLI subscriber. `AdminState`
+uses that buffer by default and accepts an injected buffer for tests. The buffer
+is bounded at 10,000 lines, loses data on restart and is never a durable audit
+log.
+
+## D038 — Secrets are redacted before serialisation
+
+The config screen serialises `Config` to JSON and then replaces any key whose
+name contains password/secret/token/credential/authorization/cookie/session, and
+strips URL userinfo and secret query parameters. `SecretString` already refuses
+to serialise; the second pass covers future plain string fields and database
+URLs. There is no editing or live apply: every key is labelled restart-required.
+
+## D039 — Backups are files plus checksums, restore stays manual
+
+`VACUUM INTO` writes a normal SQLite file under `<data>/backups`; the row stores
+size, SHA-256 and a state. Verify always re-hashes, so a tampered file becomes
+`mismatch` rather than staying "verified". The UI never restores: the runbook
+stops the service, copies the snapshot and runs the existing `doctor`/`reindex`
+commands. A `restore` command is future work.
+
+## D040 — Takedowns tombstone serving, never metadata
+
+Applying a takedown sets `items.deleted_at` and `items.takedown_notice` in one
+transaction and leaves replicas, tags, collections and provenance untouched.
+`get_visible` hides the item from listings and public API/download routes, while
+the item page uses `items::get` to render the tombstone notice. Rejections only
+update the request row with a reason. Both paths append audit rows.
