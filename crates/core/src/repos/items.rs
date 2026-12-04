@@ -1,11 +1,12 @@
 //! Archive items, origin fixity checks and derivatives.
 
-use sqlx::SqlitePool;
+use serde::Serialize;
+use sqlx::{QueryBuilder, Sqlite, SqliteConnection, SqlitePool};
 
 use crate::error::{CoreError, Result};
 use crate::ids::{new_id, now_ms};
 
-#[derive(Debug, Clone, sqlx::FromRow)]
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
 pub struct ItemRecord {
     pub id: String,
     pub title: String,
@@ -14,10 +15,13 @@ pub struct ItemRecord {
     pub primary_blob_hash: Option<String>,
     pub media_kind: Option<String>,
     pub mime: Option<String>,
+    pub mime_claimed: Option<String>,
+    pub size_bytes: Option<i64>,
     pub source_type: String,
     pub origin: String,
     pub origin_verified: String,
     pub source_ref: Option<String>,
+    pub source_path: Option<String>,
     pub provenance_json: Option<String>,
     pub metadata_json: Option<String>,
     pub visibility: String,
@@ -36,10 +40,15 @@ pub struct NewItem {
     pub original_filename: Option<String>,
     pub primary_blob_hash: Option<String>,
     pub media_kind: Option<String>,
+    /// Sniffed MIME.
     pub mime: Option<String>,
+    /// Client-declared MIME (never trusted for rendering decisions).
+    pub mime_claimed: Option<String>,
+    pub size_bytes: Option<i64>,
     pub source_type: String,
     pub origin: String,
     pub source_ref: Option<String>,
+    pub source_path: Option<String>,
     pub provenance_json: Option<String>,
     pub metadata_json: Option<String>,
     pub visibility: String,
@@ -59,9 +68,12 @@ impl NewItem {
             primary_blob_hash: None,
             media_kind: None,
             mime: None,
+            mime_claimed: None,
+            size_bytes: None,
             source_type: source_type.into(),
             origin: origin.into(),
             source_ref: None,
+            source_path: None,
             provenance_json: None,
             metadata_json: None,
             visibility: "public".to_string(),
@@ -71,20 +83,72 @@ impl NewItem {
 }
 
 const ITEM_COLUMNS: &str = "id, title, description, original_filename, primary_blob_hash,
-     media_kind, mime, source_type, origin, origin_verified, source_ref,
-     provenance_json, metadata_json, visibility, embargo_until, pinned,
-     version_of, created_at, updated_at, deleted_at";
+     media_kind, mime, mime_claimed, size_bytes, source_type, origin, origin_verified,
+     source_ref, source_path, provenance_json, metadata_json, visibility, embargo_until,
+     pinned, version_of, created_at, updated_at, deleted_at";
+
+pub(crate) const ITEM_COLUMNS_I: &str =
+    "i.id, i.title, i.description, i.original_filename, i.primary_blob_hash,
+     i.media_kind, i.mime, i.mime_claimed, i.size_bytes, i.source_type, i.origin,
+     i.origin_verified, i.source_ref, i.source_path, i.provenance_json, i.metadata_json,
+     i.visibility, i.embargo_until, i.pinned, i.version_of, i.created_at, i.updated_at,
+     i.deleted_at";
+
+/// Query filters for item listings.
+#[derive(Debug, Clone, Default)]
+pub struct ItemFilter {
+    pub origin: Option<String>,
+    pub media_kind: Option<String>,
+    pub collection_id: Option<String>,
+    /// `(namespace, value)`; pass `("", "plain")` for a plain tag.
+    pub tag: Option<(String, String)>,
+    pub from_ms: Option<i64>,
+    pub to_ms: Option<i64>,
+}
+
+/// One page of items plus an opaque continuation cursor.
+#[derive(Debug, Clone, Serialize)]
+pub struct ItemPage {
+    pub items: Vec<ItemRecord>,
+    pub next_cursor: Option<String>,
+}
+
+pub fn encode_cursor(created_at: i64, id: &str) -> String {
+    format!("{created_at}:{id}")
+}
+
+pub fn decode_cursor(cursor: &str) -> Result<(i64, String)> {
+    let Some((created, id)) = cursor.split_once(':') else {
+        return Err(CoreError::InvalidInput(
+            "cursor must be <created_at_ms>:<item_id>".to_string(),
+        ));
+    };
+    let created_at = created.parse::<i64>().map_err(|_| {
+        CoreError::InvalidInput("cursor has an invalid timestamp component".to_string())
+    })?;
+    if id.is_empty() || id.len() > 64 {
+        return Err(CoreError::InvalidInput(
+            "cursor has an invalid item id".to_string(),
+        ));
+    }
+    Ok((created_at, id.to_string()))
+}
 
 pub async fn insert(pool: &SqlitePool, item: &NewItem) -> Result<String> {
+    let mut conn = pool.acquire().await?;
+    insert_tx(&mut conn, item).await
+}
+
+pub async fn insert_tx(conn: &mut SqliteConnection, item: &NewItem) -> Result<String> {
     let id = new_id();
     let now = now_ms();
     sqlx::query(
         "INSERT INTO items
              (id, title, description, original_filename, primary_blob_hash,
-              media_kind, mime, source_type, origin, origin_verified, source_ref,
-              provenance_json, metadata_json, visibility, pinned,
-              created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'not_checked', ?, ?, ?, ?, ?, ?, ?)",
+              media_kind, mime, mime_claimed, size_bytes, source_type, origin,
+              origin_verified, source_ref, source_path, provenance_json, metadata_json,
+              visibility, pinned, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'not_checked', ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&id)
     .bind(&item.title)
@@ -93,16 +157,19 @@ pub async fn insert(pool: &SqlitePool, item: &NewItem) -> Result<String> {
     .bind(item.primary_blob_hash.as_deref())
     .bind(item.media_kind.as_deref())
     .bind(item.mime.as_deref())
+    .bind(item.mime_claimed.as_deref())
+    .bind(item.size_bytes)
     .bind(&item.source_type)
     .bind(&item.origin)
     .bind(item.source_ref.as_deref())
+    .bind(item.source_path.as_deref())
     .bind(item.provenance_json.as_deref())
     .bind(item.metadata_json.as_deref())
     .bind(&item.visibility)
     .bind(item.pinned)
     .bind(now)
     .bind(now)
-    .execute(pool)
+    .execute(conn)
     .await?;
     Ok(id)
 }
@@ -116,13 +183,24 @@ pub async fn get(pool: &SqlitePool, id: &str) -> Result<Option<ItemRecord>> {
     Ok(row)
 }
 
-pub async fn set_pinned(pool: &SqlitePool, id: &str, pinned: bool) -> Result<()> {
-    let result = sqlx::query("UPDATE items SET pinned = ?, updated_at = ? WHERE id = ?")
-        .bind(pinned)
-        .bind(now_ms())
+pub async fn get_visible(pool: &SqlitePool, id: &str) -> Result<Option<ItemRecord>> {
+    let sql = format!("SELECT {ITEM_COLUMNS} FROM items WHERE id = ? AND deleted_at IS NULL");
+    let row = sqlx::query_as::<_, ItemRecord>(&sql)
         .bind(id)
-        .execute(pool)
+        .fetch_optional(pool)
         .await?;
+    Ok(row)
+}
+
+pub async fn set_pinned(pool: &SqlitePool, id: &str, pinned: bool) -> Result<()> {
+    let result = sqlx::query(
+        "UPDATE items SET pinned = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL",
+    )
+    .bind(pinned)
+    .bind(now_ms())
+    .bind(id)
+    .execute(pool)
+    .await?;
     if result.rows_affected() == 0 {
         return Err(CoreError::NotFound(format!("item {id}")));
     }
@@ -130,16 +208,124 @@ pub async fn set_pinned(pool: &SqlitePool, id: &str, pinned: bool) -> Result<()>
 }
 
 pub async fn soft_delete(pool: &SqlitePool, id: &str) -> Result<()> {
-    let result = sqlx::query("UPDATE items SET deleted_at = ?, updated_at = ? WHERE id = ?")
-        .bind(now_ms())
-        .bind(now_ms())
-        .bind(id)
-        .execute(pool)
-        .await?;
+    let result = sqlx::query(
+        "UPDATE items SET deleted_at = ?, updated_at = ?
+         WHERE id = ? AND deleted_at IS NULL",
+    )
+    .bind(now_ms())
+    .bind(now_ms())
+    .bind(id)
+    .execute(pool)
+    .await?;
     if result.rows_affected() == 0 {
         return Err(CoreError::NotFound(format!("item {id}")));
     }
     Ok(())
+}
+
+/// Patch mutable metadata. `None` leaves a field unchanged.
+pub async fn update(
+    pool: &SqlitePool,
+    id: &str,
+    title: Option<&str>,
+    description: Option<&str>,
+    visibility: Option<&str>,
+) -> Result<Option<ItemRecord>> {
+    let result = sqlx::query(
+        "UPDATE items
+         SET title = COALESCE(?, title),
+             description = COALESCE(?, description),
+             visibility = COALESCE(?, visibility),
+             updated_at = ?
+         WHERE id = ? AND deleted_at IS NULL",
+    )
+    .bind(title)
+    .bind(description)
+    .bind(visibility)
+    .bind(now_ms())
+    .bind(id)
+    .execute(pool)
+    .await?;
+    if result.rows_affected() == 0 {
+        return Ok(None);
+    }
+    get(pool, id).await
+}
+
+/// Cursor-paginated item listing with Phase 2 filters.
+pub async fn list(
+    pool: &SqlitePool,
+    filter: &ItemFilter,
+    cursor: Option<(i64, String)>,
+    limit: i64,
+) -> Result<ItemPage> {
+    let limit = limit.clamp(1, 200);
+    let mut query = QueryBuilder::<Sqlite>::new("SELECT ");
+    query.push(ITEM_COLUMNS_I);
+    query.push(" FROM items i WHERE i.deleted_at IS NULL");
+
+    if let Some(origin) = &filter.origin {
+        query.push(" AND i.origin = ").push_bind(origin);
+    }
+    if let Some(kind) = &filter.media_kind {
+        query.push(" AND i.media_kind = ").push_bind(kind);
+    }
+    if let Some(collection_id) = &filter.collection_id {
+        query
+            .push(
+                " AND EXISTS (SELECT 1 FROM item_collections ic
+                   WHERE ic.item_id = i.id AND ic.collection_id = ",
+            )
+            .push_bind(collection_id)
+            .push(")");
+    }
+    if let Some((namespace, value)) = &filter.tag {
+        query
+            .push(
+                " AND EXISTS (SELECT 1 FROM item_tags it JOIN tags t ON t.id = it.tag_id
+                   WHERE it.item_id = i.id AND t.namespace = ",
+            )
+            .push_bind(namespace)
+            .push(" AND t.value = ")
+            .push_bind(value)
+            .push(")");
+    }
+    if let Some(from) = filter.from_ms {
+        query.push(" AND i.created_at >= ").push_bind(from);
+    }
+    if let Some(to) = filter.to_ms {
+        query.push(" AND i.created_at <= ").push_bind(to);
+    }
+    if let Some((created_at, id)) = &cursor {
+        query
+            .push(" AND (i.created_at < ")
+            .push_bind(created_at)
+            .push(" OR (i.created_at = ")
+            .push_bind(created_at)
+            .push(" AND i.id < ")
+            .push_bind(id)
+            .push("))");
+    }
+
+    query
+        .push(" ORDER BY i.created_at DESC, i.id DESC LIMIT ")
+        .push_bind(limit + 1);
+
+    let mut rows = query.build_query_as::<ItemRecord>().fetch_all(pool).await?;
+    let has_more = rows.len() as i64 > limit;
+    if has_more {
+        rows.truncate(limit as usize);
+    }
+    let next_cursor = if has_more {
+        rows.last()
+            .map(|item| encode_cursor(item.created_at, &item.id))
+    } else {
+        None
+    };
+    Ok(ItemPage {
+        items: rows,
+        next_cursor,
+    })
 }
 
 pub async fn list_by_collection(
@@ -148,16 +334,13 @@ pub async fn list_by_collection(
     limit: i64,
     offset: i64,
 ) -> Result<Vec<ItemRecord>> {
-    let sql = "SELECT i.id, i.title, i.description, i.original_filename, i.primary_blob_hash,
-                i.media_kind, i.mime, i.source_type, i.origin, i.origin_verified,
-                i.source_ref, i.provenance_json, i.metadata_json, i.visibility,
-                i.embargo_until, i.pinned, i.version_of, i.created_at, i.updated_at,
-                i.deleted_at
+    let sql = format!(
+        "SELECT {ITEM_COLUMNS_I}
          FROM items i
          JOIN item_collections ic ON ic.item_id = i.id
          WHERE ic.collection_id = ? AND i.deleted_at IS NULL
          ORDER BY i.created_at DESC, i.id DESC LIMIT ? OFFSET ?"
-        .to_string();
+    );
     let rows = sqlx::query_as::<_, ItemRecord>(&sql)
         .bind(collection_id)
         .bind(limit)
@@ -187,7 +370,7 @@ pub async fn find_by_blob(pool: &SqlitePool, blake3_hex: &str) -> Result<Vec<Ite
     Ok(rows)
 }
 
-#[derive(Debug, Clone, sqlx::FromRow)]
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
 pub struct OriginCheckRecord {
     pub id: String,
     pub item_id: String,
@@ -266,4 +449,19 @@ pub async fn upsert_derivative(
     .execute(pool)
     .await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cursor_round_trip_and_validation() {
+        let cursor = encode_cursor(1_700_000_000_000, "01ARZ3NDEKTSV4RRFFQ69G5FAV");
+        let (created, id) = decode_cursor(&cursor).expect("cursor");
+        assert_eq!(created, 1_700_000_000_000);
+        assert_eq!(id, "01ARZ3NDEKTSV4RRFFQ69G5FAV");
+        assert!(decode_cursor("nope").is_err());
+        assert!(decode_cursor("x:y").is_err());
+    }
 }

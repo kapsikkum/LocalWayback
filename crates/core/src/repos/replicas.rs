@@ -1,6 +1,6 @@
 //! Per-tier blob replicas and the read/eviction queries built on them.
 
-use sqlx::SqlitePool;
+use sqlx::{SqliteConnection, SqlitePool};
 
 use crate::domain::ReplicaState;
 use crate::error::Result;
@@ -55,6 +55,18 @@ pub async fn upsert_present(
     bytes_on_disk: u64,
     now: i64,
 ) -> Result<()> {
+    let mut conn = pool.acquire().await?;
+    upsert_present_tx(&mut conn, blob_hash, tier, backend_key, bytes_on_disk, now).await
+}
+
+pub async fn upsert_present_tx(
+    conn: &mut SqliteConnection,
+    blob_hash: &str,
+    tier: &str,
+    backend_key: &str,
+    bytes_on_disk: u64,
+    now: i64,
+) -> Result<()> {
     sqlx::query(
         "INSERT INTO blob_replicas
              (blob_hash, tier, backend_key, state, verified_at, checksum_ok,
@@ -77,7 +89,7 @@ pub async fn upsert_present(
     .bind(i64::try_from(bytes_on_disk).unwrap_or(i64::MAX))
     .bind(now)
     .bind(now)
-    .execute(pool)
+    .execute(conn)
     .await?;
     Ok(())
 }
@@ -318,6 +330,37 @@ pub async fn state_counts(pool: &SqlitePool) -> Result<Vec<(String, String, i64)
     let rows: Vec<(String, String, i64)> = sqlx::query_as(
         "SELECT tier, state, COUNT(*) FROM blob_replicas GROUP BY tier, state ORDER BY tier, state",
     )
+    .fetch_all(pool)
+    .await?;
+    Ok(rows)
+}
+
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct AgeCandidate {
+    pub blob_hash: String,
+    pub backend_key: String,
+    pub size_bytes: i64,
+    pub created_at: i64,
+}
+
+/// Present replicas older than `cutoff_ms`, for age-based tier migration.
+pub async fn present_older_than(
+    pool: &SqlitePool,
+    tier: &str,
+    cutoff_ms: i64,
+    limit: i64,
+) -> Result<Vec<AgeCandidate>> {
+    let rows = sqlx::query_as::<_, AgeCandidate>(
+        "SELECT r.blob_hash, r.backend_key, COALESCE(r.bytes_on_disk, b.size_bytes) AS size_bytes,
+                b.created_at
+         FROM blob_replicas r JOIN blobs b ON b.blake3_hex = r.blob_hash
+         WHERE r.tier = ? AND r.state = 'present' AND b.created_at <= ?
+         ORDER BY b.created_at ASC, r.blob_hash ASC
+         LIMIT ?",
+    )
+    .bind(tier)
+    .bind(cutoff_ms)
+    .bind(limit)
     .fetch_all(pool)
     .await?;
     Ok(rows)

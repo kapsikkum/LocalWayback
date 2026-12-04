@@ -3,6 +3,55 @@
 All notable changes to LocalWayback are recorded here. Phases follow `PLAN.md`
 §16; the tree stays buildable at every entry.
 
+## 0.2.0 — 2026-12-04 (Phase 2)
+
+### Added — ingest and uploads
+- `crates/ingest`: magic-byte + extension detection, filename sanitisation,
+  resumable chunked uploads, folder import and transactional item creation.
+- `POST /api/v1/uploads`, `PATCH /api/v1/uploads/{id}` with `Content-Range`
+  (contiguous chunks; per-chunk and total caps), `POST .../complete`,
+  `DELETE .../{id}`, and the `upload_sweep` job.
+- `POST /api/v1/items` multipart path for small files (streamed to a capped
+  temp file, then the same pipeline).
+- Dedupe by content: same bytes reuse one blob row and create a new item.
+- Claimed MIME stored separately from the sniffed MIME; hostile filenames are
+  sanitised metadata only.
+
+### Added — items, collections, tags, search
+- Item REST: cursor-paginated list with filters (`origin`, `media_kind`,
+  `collection`, `tag`, date range), detail with tags/collections, patch,
+  soft-delete, pin/unpin.
+- Collection REST: create/list/detail/patch/delete with nested parents, slug
+  validation and cycle prevention.
+- Tag REST: namespaced `ns:value` attach/detach/list with usage counts.
+- SQLite FTS5 `items_fts`, trigger-based base sync, `refresh_item` for tags and
+  collections, ranked search, facet counts, and `localwayback reindex`.
+- `GET /api/v1/search` (ranked results + facets, filterable).
+
+### Added — lifecycle and integrity
+- Eviction now moves objects to `trash/<date>/<key>`, records a `trash` row and
+  purges after `storage.trash_retention_days`; pinned and last-replica blobs
+  stay.
+- `blob_gc`, `scrub_blobs` (deterministic sampling, default 2%),
+  `tier_migrate` and `upload_sweep` job handlers.
+- `doctor --fix`: DB/storage reconciliation, orphan adoption, missing-replica
+  marking, quarantine for hash-mismatched files, with audit entries.
+- CLI `import dir`, `reindex`, `doctor --fix`, `upload sweep`,
+  `tier migrate`, and full-walk `blob verify`.
+
+### Migration
+- `0002_phase2_ingest.sql`: `uploads`, `trash`, `quarantine`, `items_fts` and
+  triggers, plus item MIME/size/source-path columns and listing indexes.
+
+### Security
+- `auth.enabled = true` is rejected until Phase 3; `false` logs a startup
+  warning and the anonymous middleware slot is in place.
+- Upload body/per-chunk/total caps, header timeouts, contiguous chunks, private
+  temp files, and no user-controlled paths.
+- Tests cover traversal/NUL/10k filenames, concurrent completion, FTS rebuild
+  stability, truncation-safe failover, scrub/heal, adoption/quarantine, trash
+  purge and 8 parallel uploads.
+
 ## 0.1.0 — 2026-12-04 (Phase 0 + Phase 1)
 
 ### Added — workspace and tooling

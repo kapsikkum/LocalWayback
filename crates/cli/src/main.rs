@@ -9,7 +9,10 @@ use clap::{Parser, Subcommand};
 use localwayback_core::config::Config;
 use localwayback_core::db;
 use localwayback_core::jobs::{JobQueue, JobRegistry, JobRunner, RunnerConfig};
-use localwayback_core::repos::{replicas, tiers};
+use localwayback_core::repos::{collections, replicas, tiers};
+use localwayback_core::search;
+use localwayback_ingest::jobs::register_ingest_jobs;
+use localwayback_ingest::{ImportOptions, IngestService, import_dir};
 use localwayback_storage::StorageRouter;
 use localwayback_storage::jobs::register_storage_jobs;
 use tokio_util::sync::CancellationToken;
@@ -42,7 +45,23 @@ enum Command {
     /// Apply database migrations.
     Migrate,
     /// Check configuration, database, migrations and tier health.
-    Doctor,
+    Doctor {
+        /// Adopt orphan files, mark missing replicas and quarantine mismatches.
+        #[arg(long)]
+        fix: bool,
+    },
+    /// Walk a directory and ingest its files.
+    Import {
+        #[command(subcommand)]
+        command: ImportCommand,
+    },
+    /// Rebuild the full-text index from canonical tables.
+    Reindex,
+    /// Upload maintenance.
+    Upload {
+        #[command(subcommand)]
+        command: UploadCommand,
+    },
     /// Blob maintenance.
     Blob {
         #[command(subcommand)]
@@ -68,7 +87,7 @@ enum BlobCommand {
         tier: Option<String>,
         #[arg(long)]
         hash: Option<String>,
-        #[arg(long, default_value_t = 100)]
+        #[arg(long, default_value_t = 0)]
         limit: i64,
     },
 }
@@ -80,6 +99,42 @@ enum TierCommand {
         #[arg(long)]
         tier: Option<String>,
     },
+    /// Enqueue age-based migration from one tier to another.
+    Migrate {
+        #[arg(long)]
+        from: String,
+        #[arg(long)]
+        to: String,
+        #[arg(long, default_value_t = 30)]
+        older_than_days: i64,
+        #[arg(long, default_value_t = 100)]
+        limit: i64,
+        #[arg(long)]
+        delete_source: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum ImportCommand {
+    /// Import a directory tree (respects .gitignore/.ignore, skips symlinks).
+    Dir {
+        path: PathBuf,
+        #[arg(long)]
+        collection: Option<String>,
+        /// Comma-separated tags, e.g. year:1998,medium:zine
+        #[arg(long)]
+        tags: Option<String>,
+        #[arg(long)]
+        placement: Option<String>,
+        #[arg(long)]
+        pinned: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum UploadCommand {
+    /// Expire stale upload sessions and remove their temp files.
+    Sweep,
 }
 
 #[derive(Debug, Subcommand)]
@@ -103,13 +158,56 @@ async fn run() -> Result<()> {
     match cli.command {
         Command::Serve { bind } => serve(cli.config.as_deref(), bind).await,
         Command::Migrate => migrate(cli.config.as_deref()).await,
-        Command::Doctor => doctor(cli.config.as_deref()).await,
+        Command::Doctor { fix } => doctor(cli.config.as_deref(), fix).await,
+        Command::Import { command } => match command {
+            ImportCommand::Dir {
+                path,
+                collection,
+                tags,
+                placement,
+                pinned,
+            } => {
+                import_dir_cmd(
+                    cli.config.as_deref(),
+                    path,
+                    collection,
+                    tags,
+                    placement,
+                    pinned,
+                )
+                .await
+            }
+        },
+        Command::Reindex => reindex(cli.config.as_deref()).await,
+        Command::Upload {
+            command: UploadCommand::Sweep,
+        } => upload_sweep(cli.config.as_deref()).await,
         Command::Blob {
             command: BlobCommand::Verify { tier, hash, limit },
         } => blob_verify(cli.config.as_deref(), tier, hash, limit).await,
         Command::Tier {
             command: TierCommand::Probe { tier },
         } => tier_probe(cli.config.as_deref(), tier).await,
+        Command::Tier {
+            command:
+                TierCommand::Migrate {
+                    from,
+                    to,
+                    older_than_days,
+                    limit,
+                    delete_source,
+                },
+        } => {
+            tier_migrate(
+                cli.config.as_deref(),
+                from,
+                to,
+                older_than_days,
+                limit,
+                delete_source,
+            )
+            .await
+        }
         Command::Config {
             command: ConfigCommand::Check,
         } => config_check(cli.config.as_deref()),
@@ -204,13 +302,29 @@ async fn serve(config_path: Option<&Path>, bind_override: Option<String>) -> Res
         }
     }
 
+    if !config.auth.enabled {
+        warn!("auth.enabled = false: mutating /api/v1 routes are unauthenticated (Phase 2 only)");
+    }
+    let ingest = IngestService::new(
+        pool.clone(),
+        router.clone(),
+        &config.storage.data_dir,
+        config.uploads.clone(),
+    )
+    .map_err(|err| anyhow!("{err}"))?;
+
     let mut registry = JobRegistry::new();
     register_storage_jobs(&mut registry, router.clone());
+    register_ingest_jobs(&mut registry, ingest.clone());
     let registry = Arc::new(registry);
 
     let mut per_kind = std::collections::HashMap::new();
     per_kind.insert("tier_replicate".to_string(), config.server.workers.max(1));
     per_kind.insert("blob_heal".to_string(), 2usize);
+    per_kind.insert("scrub_blobs".to_string(), 1usize);
+    per_kind.insert("blob_gc".to_string(), 1usize);
+    per_kind.insert("upload_sweep".to_string(), 1usize);
+    per_kind.insert("tier_migrate".to_string(), 1usize);
     let runner = Arc::new(JobRunner::new(
         queue,
         registry,
@@ -230,7 +344,9 @@ async fn serve(config_path: Option<&Path>, bind_override: Option<String>) -> Res
     });
 
     let signal_task = spawn_signal_handler(shutdown.clone());
-    let state = localwayback_server::AppState::new(pool, router);
+    let data_dir = config.storage.data_dir.clone();
+    let state =
+        localwayback_server::AppState::new(pool, router, ingest, data_dir, config.auth.enabled);
     let settings = localwayback_server::ServeSettings::from_config(&config.server);
 
     let result = localwayback_server::serve(state, addr, settings, shutdown.clone()).await;
@@ -258,7 +374,7 @@ async fn migrate(config_path: Option<&Path>) -> Result<()> {
     Ok(())
 }
 
-async fn doctor(config_path: Option<&Path>) -> Result<()> {
+async fn doctor(config_path: Option<&Path>, fix: bool) -> Result<()> {
     let config = load_config(config_path)?;
     println!("config: ok");
     println!("  bind: {}", config.server.bind);
@@ -321,6 +437,35 @@ async fn doctor(config_path: Option<&Path>) -> Result<()> {
     let tier_rows = tiers::list(&pool).await.unwrap_or_default();
     println!("storage tiers registered: {}", tier_rows.len());
 
+    let mut drift = 0u64;
+    for tier in &config.storage.tiers {
+        let report = localwayback_storage::reconcile_tier(&pool, &router, &tier.name, fix).await?;
+        drift = drift
+            .saturating_add(report.missing_in_storage)
+            .saturating_add(report.mismatched)
+            .saturating_add(report.orphans)
+            .saturating_add(report.quarantined);
+        println!(
+            "reconcile {}: db_replicas={} files={} missing={} mismatched={} adopted={} orphans={} quarantined={} errors={}",
+            report.tier,
+            report.db_replicas,
+            report.storage_files,
+            report.missing_in_storage,
+            report.mismatched,
+            report.adopted,
+            report.orphans,
+            report.quarantined,
+            report.errors
+        );
+    }
+    let quarantine_open = localwayback_core::repos::quarantine::count_open(&pool)
+        .await
+        .unwrap_or(0);
+    println!("quarantine open: {quarantine_open}");
+    if !fix && drift > 0 {
+        bail!("doctor found {drift} storage/DB mismatch(es); rerun with --fix");
+    }
+
     if unhealthy > 0 {
         bail!("{unhealthy} tier(s) unhealthy");
     }
@@ -376,7 +521,12 @@ async fn blob_verify(
         return Ok(());
     }
 
-    let candidates = replicas::verify_candidates(&pool, tier.as_deref(), limit.max(1)).await?;
+    let candidates = replicas::verify_candidates(
+        &pool,
+        tier.as_deref(),
+        if limit > 0 { limit } else { i64::MAX },
+    )
+    .await?;
     if candidates.is_empty() {
         println!("no present replicas to verify");
         return Ok(());
@@ -516,4 +666,134 @@ fn spawn_signal_handler(shutdown: CancellationToken) -> tokio::task::JoinHandle<
         info!("shutdown signal received");
         shutdown.cancel();
     })
+}
+
+async fn open_ingest(
+    config: &Config,
+    pool: &sqlx::SqlitePool,
+    router: Arc<StorageRouter>,
+) -> Result<Arc<IngestService>> {
+    IngestService::new(
+        pool.clone(),
+        router,
+        &config.storage.data_dir,
+        config.uploads.clone(),
+    )
+    .map_err(|err| anyhow!("{err}"))
+}
+
+async fn import_dir_cmd(
+    config_path: Option<&Path>,
+    path: PathBuf,
+    collection: Option<String>,
+    tags: Option<String>,
+    placement: Option<String>,
+    pinned: bool,
+) -> Result<()> {
+    let config = load_config(config_path)?;
+    prepare_dirs(&config)?;
+    let pool = open_pool(&config).await?;
+    let router = build_router(&config, &pool, None).await?;
+    let service = open_ingest(&config, &pool, router).await?;
+
+    let collection_id = match collection.as_deref() {
+        Some(slug) => {
+            let found = collections::get_by_slug(&pool, slug)
+                .await?
+                .ok_or_else(|| anyhow!("collection {slug:?} does not exist"))?;
+            Some(found.id)
+        }
+        None => None,
+    };
+    let tag_list: Vec<String> = tags
+        .as_deref()
+        .unwrap_or_default()
+        .split(',')
+        .map(str::trim)
+        .filter(|tag| !tag.is_empty())
+        .map(str::to_string)
+        .collect();
+
+    println!("importing {} ...", path.display());
+    let report = import_dir(
+        &service,
+        &path,
+        ImportOptions {
+            collection_id,
+            tags: tag_list,
+            placement_key: placement,
+            pinned,
+            actor: "cli".to_string(),
+        },
+    )
+    .await
+    .map_err(|err| anyhow!("{err}"))?;
+    println!(
+        "files={} imported={} duplicates={} errors={} bytes={}",
+        report.files_seen, report.imported, report.duplicates, report.errors, report.bytes
+    );
+    if report.errors > 0 {
+        bail!("{} file(s) failed to import", report.errors);
+    }
+    Ok(())
+}
+
+async fn reindex(config_path: Option<&Path>) -> Result<()> {
+    let config = load_config(config_path)?;
+    prepare_dirs(&config)?;
+    let pool = open_pool(&config).await?;
+    let indexed = search::reindex(&pool).await?;
+    println!("indexed {indexed} item(s)");
+    Ok(())
+}
+
+async fn upload_sweep(config_path: Option<&Path>) -> Result<()> {
+    let config = load_config(config_path)?;
+    prepare_dirs(&config)?;
+    let pool = open_pool(&config).await?;
+    let router = build_router(&config, &pool, None).await?;
+    let service = open_ingest(&config, &pool, router).await?;
+    let report = service
+        .sweep_uploads()
+        .await
+        .map_err(|err| anyhow!("{err}"))?;
+    println!(
+        "examined={} expired={} removed_files={} errors={}",
+        report.examined, report.expired, report.removed_files, report.errors
+    );
+    Ok(())
+}
+
+async fn tier_migrate(
+    config_path: Option<&Path>,
+    from: String,
+    to: String,
+    older_than_days: i64,
+    limit: i64,
+    delete_source: bool,
+) -> Result<()> {
+    let config = load_config(config_path)?;
+    prepare_dirs(&config)?;
+    if config.storage.tier(&from).is_none() {
+        bail!("unknown source tier {from:?}");
+    }
+    if config.storage.tier(&to).is_none() {
+        bail!("unknown target tier {to:?}");
+    }
+    let pool = open_pool(&config).await?;
+    let queue = JobQueue::new(
+        pool,
+        format!("cli-{}", localwayback_core::ids::new_id()),
+        Duration::from_secs(60),
+    );
+    let payload = serde_json::json!({
+        "source_tier": from,
+        "target_tier": to,
+        "older_than_days": older_than_days,
+        "limit": limit,
+        "delete_source": delete_source,
+    });
+    let id = queue.enqueue("tier_migrate", &payload, 10).await?;
+    println!("queued tier_migrate job {id}");
+    Ok(())
 }

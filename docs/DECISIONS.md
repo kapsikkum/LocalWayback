@@ -27,7 +27,7 @@ digests, then finalises with `StorageBackend::move_object`. LocalFS uses
 by delete. This preserves streaming (no whole-blob buffers) and keeps final keys
 content-addressed.
 
-## D004 — Trash retention is deferred
+## D004 — Trash retention was deferred in Phase 1 (superseded by D021)
 
 Phase 1 eviction deletes the replica object immediately and records the action
 in `audit_log` (plus the replica row moves to `missing`). The
@@ -138,3 +138,113 @@ supports public read-only mirrors. A writable tier without credentials will
 fail at write time with an S3 error; future phases should add an explicit
 `anonymous = true` flag so this is a deliberate configuration rather than a
 fallback.
+
+
+## Phase 2 decisions
+
+## D018 — Uploads stage on disk and complete atomically
+
+`PATCH /api/v1/uploads/{id}` appends only contiguous chunks, writes with
+`seek` + `write_all` + `sync_data`, and compare-and-sets `received_bytes`. The
+upload temp path is derived from the server-generated ULID, never from the
+filename. Completion streams the temp file through `StorageRouter::place`,
+then writes blob, replicas, item and the `uploads.state='complete'` transition
+in one SQL transaction. A crash before that commit leaves the session `open`;
+a crash after it is idempotent because the item id is stored on the upload row.
+This is how two concurrent `complete` calls still produce one item.
+
+## D019 — Direct multipart uploads use a bounded temp file
+
+`POST /api/v1/items` streams the `file` field to `<data>/tmp/direct/<ulid>.part`
+with an explicit `max_direct_bytes` cap, then calls the same ingest pipeline.
+The field must be last so text fields are available before the file is consumed.
+This avoids holding an 8 MiB multipart field in memory and avoids borrowing the
+multipart stream across an await.
+
+## D020 — FTS5 is a standalone mirror with trigger base sync
+
+`items_fts` is a standalone FTS5 table with `item_id UNINDEXED`; triggers sync
+title/description/filename and remove rows on soft-delete. Tag and collection
+columns are refreshed by `search::refresh_item` (an `UPDATE items` fires the
+trigger) after links change. `reindex` rebuilds the whole table from canonical
+tables. Search uses offset pagination (ranking is not a stable cursor); plain
+item listings use `<created_at>:<id>` cursors. User query text is reduced to
+quoted alphanumeric prefix terms, so FTS operators cannot be injected.
+
+## D021 — Trash is a key move plus a DB row
+
+Eviction moves `blobs/...` to `trash/<UTC date>/<key>` using the existing
+`move_object` operation, inserts a `trash` row with `expires_at`, marks the
+replica `missing`, and audits. `blob_gc` (and `localwayback doctor`) purge
+expired rows with backend deletes. No live data is touched by purge.
+
+## D022 — Quarantine is for mismatched orphan bytes
+
+`doctor --fix` adopts orphan files whose content hash matches their
+content-addressed path. Files whose bytes hash to a different value are moved to
+`quarantine/<date>/<tier>/<name>`, recorded in `quarantine`, and audited. Scrub
+failures stay `corrupt` so `blob_heal` can repair them from another replica;
+they are not quarantined before a heal is attempted.
+
+## D023 — Auth is disabled-only in Phase 2
+
+`[auth] enabled = true` fails configuration validation. With `false`, the
+server logs a startup warning and the API middleware inserts an anonymous
+`AuthPrincipal`. Handlers already receive the middleware slot, so Phase 3 only
+replaces the middleware, not the routes.
+
+## D024 — Doctor adoption creates a manual item
+
+Adopted orphans get a blob, a `present` replica, and (if no item references the
+blob) one item with `origin = manual`, `source_type = manual`, the storage key
+in `source_path`, and a `doctor.adopt` audit entry. The file stays at its
+content-addressed key.
+
+## D025 — Scrub sampling is deterministic
+
+`scrub_blobs` samples by `hash[0..2] % 100 < sample_pct` rather than random
+selection, so reruns and tests are reproducible. `sample_pct = 100` walks every
+present replica up to `limit`. Failures mark the replica corrupt and enqueue
+`blob_heal`.
+
+## D026 — Collections delete only when empty
+
+Deleting a collection fails with 409 if it has children or item links. This
+avoids silent orphaning and matches the audit-friendly "no destructive cascade"
+rule. Item soft-delete keeps tag/collection links (and therefore FTS facet
+counts) until a later retention job.
+
+## D027 — Folder import honours ignore files
+
+`import dir` uses the `ignore` crate (`.gitignore`, `.ignore`, `.git/info/exclude`),
+skips symlinks and non-regular files, and streams paths through a bounded
+channel while ingesting. Per-file failures increment an error count instead of
+aborting the run.
+
+## D028 — tier_migrate enqueues, it does not copy inline
+
+`tier_migrate` selects old `present` replicas from the source tier and enqueues
+one `tier_replicate` job per blob with `delete_source`. The actual copy keeps the
+Phase 1 guarantee: copy → verify → commit → delete source. This keeps the
+migration job short and crash-safe.
+
+## Phase 3 wiring needs from `ui/`
+
+- `ui/src/routes.rs` has reader screens (`/`, `/search`, `/items/{id}`,
+  `/collections`, `/collections/{slug}`, `/tags/{tag}`, `/web*`) with fixture
+  structs. Replace fixtures one-for-one with `repos::items`,
+  `repos::collections`, `repos::tags`, `search::search`/`facets`, and
+  `repos::items::ItemRecord`/`ItemDetail`.
+- Upload UI (`/upload`, content worker) should call `POST /api/v1/uploads`,
+  `PATCH` with `Content-Range`, then `POST .../complete`; expose progress from
+  `received_bytes` and the returned `chunk_size`.
+- Item cards/pages need `origin`, `origin_verified`, `source_ref`,
+  `provenance_json`, `mime` (sniffed) plus `mime_claimed`, tags, collections.
+  These fields are present in Phase 2 API responses.
+- Admin integrity/jobs screens can call `POST /api/v1/uploads/{id}` progress
+  and the CLI-equivalent job kinds (`scrub_blobs`, `blob_gc`, `tier_migrate`,
+  `upload_sweep`) once job-control endpoints land in Phase 4.
+- `/search` should render `facets` from `GET /api/v1/search` rather than the
+  fixture counts; keep the same template field names.
+- Raw download route is still Phase 3 work: `GET /api/v1/items/{id}/raw` with
+  `Range` is the missing link between item pages and `StorageRouter::get`.

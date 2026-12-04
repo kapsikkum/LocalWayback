@@ -72,3 +72,16 @@ default = { write = ["hot"], replicate = ["warm"], mode = "hot_then_replicate" }
 [logging]
 level = "info"      # applied in Phase 2; LW_LOG/RUST_LOG currently wins
 format = "pretty"   # pretty | json
+
+[auth]
+# Phase 2 has no auth middleware. `true` is rejected at startup with a clear
+# error; the API is unauthenticated only while this stays false (a warning is
+# logged at startup). Phase 3 mounts real session/token middleware here.
+enabled = false
+
+[uploads]
+chunk_size_bytes = 4_194_304     # suggested chunk size returned to clients
+max_chunk_bytes = 8_388_608      # hard per-PATCH limit (must fit request_body_limit_bytes)
+max_upload_bytes = 10_737_418_240
+max_direct_bytes = 8_388_608     # POST /api/v1/items multipart limit
+expires_hours = 24

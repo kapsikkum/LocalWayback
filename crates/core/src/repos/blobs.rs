@@ -1,6 +1,6 @@
 //! Content-addressed blob metadata.
 
-use sqlx::SqlitePool;
+use sqlx::{SqliteConnection, SqlitePool};
 
 use crate::error::Result;
 
@@ -29,6 +29,11 @@ pub struct NewBlob {
 
 /// Insert or refresh blob metadata.
 pub async fn upsert(pool: &SqlitePool, blob: &NewBlob, now: i64) -> Result<()> {
+    let mut conn = pool.acquire().await?;
+    upsert_tx(&mut conn, blob, now).await
+}
+
+pub async fn upsert_tx(conn: &mut SqliteConnection, blob: &NewBlob, now: i64) -> Result<()> {
     let size = i64::try_from(blob.size_bytes).unwrap_or(i64::MAX);
     sqlx::query(
         "INSERT INTO blobs
@@ -49,7 +54,7 @@ pub async fn upsert(pool: &SqlitePool, blob: &NewBlob, now: i64) -> Result<()> {
     .bind(&blob.media_kind)
     .bind(blob.format_id.as_deref())
     .bind(now)
-    .execute(pool)
+    .execute(conn)
     .await?;
     Ok(())
 }
@@ -88,4 +93,26 @@ pub async fn count(pool: &SqlitePool) -> Result<i64> {
         .fetch_one(pool)
         .await?;
     Ok(count)
+}
+
+/// Delete blob rows that no item references and that have no remaining
+/// replicas or un-purged trash. Returns the number of blobs removed.
+pub async fn delete_unreferenced(pool: &SqlitePool) -> Result<u64> {
+    let result = sqlx::query(
+        "DELETE FROM blobs
+         WHERE blake3_hex NOT IN (
+                 SELECT primary_blob_hash FROM items WHERE primary_blob_hash IS NOT NULL
+             )
+           AND NOT EXISTS (
+                 SELECT 1 FROM blob_replicas r
+                 WHERE r.blob_hash = blobs.blake3_hex AND r.state = 'present'
+             )
+           AND NOT EXISTS (
+                 SELECT 1 FROM trash t
+                 WHERE t.blob_hash = blobs.blake3_hex AND t.purged_at IS NULL
+             )",
+    )
+    .execute(pool)
+    .await?;
+    Ok(result.rows_affected())
 }

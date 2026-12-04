@@ -1,9 +1,10 @@
 # LocalWayback
 
 Self-hosted archive and Wayback Machine in Rust. This tree implements **Phase 0
-and Phase 1** of [`PLAN.md`](PLAN.md): workspace, schema, storage engine, job
-queue, health server and CLI. Archive ingest, replay, search and UI are later
-phases.
+through Phase 2** of [`PLAN.md`](PLAN.md): workspace, schema, storage engine,
+job queue, health server, resumable ingest/uploads, item/collection/tag APIs,
+SQLite FTS5 search, tier lifecycle and integrity tooling. Replay, previews and
+the server-rendered UI are later phases (`ui/` is a separate preview crate).
 
 ## Toolchain
 
@@ -56,8 +57,12 @@ as `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY`.
 |---|---|
 | `localwayback serve [--bind IP:PORT]` | HTTP server, job runner, startup tier probe |
 | `localwayback migrate` | apply embedded migrations |
-| `localwayback doctor` | config, DB, migration and tier health report |
-| `localwayback blob verify [--tier T] [--hash H] [--limit N]` | recompute BLAKE3 and update replica state |
+| `localwayback doctor [--fix]` | config/DB/tier report plus DB↔storage reconciliation, orphan adoption and quarantine |
+| `localwayback import dir <path> [--collection SLUG] [--tags a:b,c:d]` | walk a tree (honours ignore files) and ingest every file |
+| `localwayback reindex` | rebuild the FTS index from canonical tables |
+| `localwayback upload sweep` | expire stale upload sessions and remove temp files |
+| `localwayback tier migrate --from hot --to warm --older-than-days 30` | enqueue age-based migration |
+| `localwayback blob verify [--tier T] [--hash H] [--limit N]` | recompute BLAKE3 and update replica state (`--limit 0` walks all) |
 | `localwayback tier probe [--tier T]` | canary write/read/delete per tier |
 | `localwayback config check` | parse and validate configuration |
 
@@ -76,13 +81,23 @@ as `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY`.
   jitter, max attempts, cancellation, concurrency limits and throttled progress.
 - **Operations**: `/healthz`, `/readyz`, `/metrics`, request limits, header
   timeout, graceful draining, `doctor`, `tier probe`, `blob verify`.
+- **Ingest/uploads (Phase 2)**: chunked resumable upload API, small multipart
+  uploads, magic-byte MIME + media-kind detection, filename sanitisation,
+  content dedupe, transactional blob+item creation.
+- **Items/collections/tags (Phase 2)**: cursor-paginated filtered item API,
+  nested collections, namespaced tags, soft delete and pinning.
+- **Search (Phase 2)**: SQLite FTS5 index, ranked query and facet counts,
+  rebuildable via `localwayback reindex`.
+- **Lifecycle/integrity (Phase 2)**: trash-backed watermark eviction and purge,
+  age-based tier migration, scrub sampling with heal, `doctor --fix`
+  reconciliation/adoption/quarantine.
 
 ### Storage layout
 
 ```
 <tier root>/blobs/aa/bb/<blake3>   # final content-addressed objects
 <tier root>/tmp/<ulid>.part        # staging, same filesystem as target
-<tier root>/trash/                 # reserved; GC lands in Phase 2
+<tier root>/trash/<date>/<key>      # evicted objects, purged after retention
 ```
 
 Keys are tier-root-relative and include `blobs/`. Placement modes:
@@ -119,6 +134,7 @@ nix develop -c cargo test -p localwayback-testing s3_conformance_when_configured
 crates/core       errors, config, domain, DB, repositories, jobs, policy
 crates/storage    StorageBackend, LocalFs, S3, factory, router, integrity, jobs
 crates/server     axum health/readiness/metrics, graceful serving
+crates/ingest     detection, uploads, folder import, ingest transactions
 crates/cli        localwayback binary
 crates/testing    conformance suite, in-memory fake, fault injection, harness
 migrations/       sqlx migrations
@@ -127,6 +143,39 @@ docs/             DECISIONS.md (ADR-lite choices and stubs)
 
 Dependency direction: `cli → server → storage → core`; `testing → storage →
 core`. Nothing depends on `server`.
+
+## HTTP API (Phase 2)
+
+All JSON responses use `/api/v1`. Errors are `application/problem+json`.
+
+| Method / path | Purpose |
+|---|---|
+| `POST /api/v1/uploads` | create resumable upload (`upload_id`, `chunk_size`, `expires_at`) |
+| `PATCH /api/v1/uploads/{id}` | append a contiguous chunk (`Content-Range: bytes a-b/total`) |
+| `POST /api/v1/uploads/{id}/complete` | hash/place/commit; returns item + blob |
+| `DELETE /api/v1/uploads/{id}` | abort and remove temp data |
+| `GET /api/v1/uploads/{id}` | session state (never exposes temp path) |
+| `GET/POST /api/v1/items` | cursor list with filters / small multipart upload |
+| `GET/PATCH/DELETE /api/v1/items/{id}` | detail / metadata patch / soft delete |
+| `POST /api/v1/items/{id}/pin`, `/unpin` | eviction protection |
+| `GET/POST/DELETE /api/v1/items/{id}/tags...` | namespaced tags |
+| `GET/POST/DELETE /api/v1/items/{id}/collections...` | collection membership |
+| `GET/POST /api/v1/collections`, `GET/PATCH/DELETE /{id}` | nested collections |
+| `GET /api/v1/tags` | tag usage counts and namespaces |
+| `GET /api/v1/search?q=...` | ranked results + facets |
+
+Chunked upload example:
+
+```sh
+curl -s -X POST localhost:8420/api/v1/uploads -H 'content-type: application/json' \
+  -d '{"filename":"notes.txt","size_hint":5}'
+# then PATCH with: Content-Range: bytes 0-4/5, body "hello"
+# then POST /api/v1/uploads/<id>/complete
+```
+
+`auth.enabled` must stay `false` in Phase 2; `true` fails startup validation.
+With `false`, the server logs a warning and the API is unauthenticated (the
+middleware slot is in place for Phase 3).
 
 ## Security notes
 

@@ -76,6 +76,10 @@ pub struct Config {
     pub storage: StorageConfig,
     #[serde(default)]
     pub logging: LoggingConfig,
+    #[serde(default)]
+    pub auth: AuthConfig,
+    #[serde(default)]
+    pub uploads: UploadConfig,
 }
 
 impl Config {
@@ -148,6 +152,17 @@ impl Config {
         self.server.validate()?;
         self.database.validate()?;
         self.storage.validate()?;
+        self.auth.validate()?;
+        self.uploads.validate()?;
+        if self.uploads.max_chunk_bytes.saturating_add(1_048_576)
+            > self.server.request_body_limit_bytes
+        {
+            return Err(CoreError::Config(format!(
+                "uploads.max_chunk_bytes ({}) plus framing overhead must not exceed \
+                 server.request_body_limit_bytes ({})",
+                self.uploads.max_chunk_bytes, self.server.request_body_limit_bytes
+            )));
+        }
         Ok(())
     }
 
@@ -668,6 +683,91 @@ fn default_placement_mode() -> PlacementMode {
     PlacementMode::HotThenReplicate
 }
 
+/// Authentication policy. Phase 2 has no auth middleware: `enabled = false`
+/// is the only accepted value, and the server logs a warning at startup.
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AuthConfig {
+    pub enabled: bool,
+}
+
+impl AuthConfig {
+    fn validate(&self) -> Result<()> {
+        if self.enabled {
+            return Err(CoreError::Config(
+                "auth.enabled = true is not implemented until Phase 3; only \
+                 auth.enabled = false is accepted in this build"
+                    .to_string(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Resumable upload limits.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct UploadConfig {
+    /// Chunk size suggested to clients.
+    pub chunk_size_bytes: u64,
+    /// Largest single PATCH body accepted.
+    pub max_chunk_bytes: u64,
+    /// Largest total upload size accepted.
+    pub max_upload_bytes: u64,
+    /// Small-file direct multipart limit (`POST /api/v1/items`).
+    pub max_direct_bytes: u64,
+    /// Lifetime of an unfinished upload.
+    pub expires_hours: u64,
+}
+
+impl Default for UploadConfig {
+    fn default() -> Self {
+        Self {
+            chunk_size_bytes: 4 * 1024 * 1024,
+            max_chunk_bytes: 8 * 1024 * 1024,
+            max_upload_bytes: 10 * 1024 * 1024 * 1024,
+            max_direct_bytes: 8 * 1024 * 1024,
+            expires_hours: 24,
+        }
+    }
+}
+
+impl UploadConfig {
+    fn validate(&self) -> Result<()> {
+        if self.chunk_size_bytes < 64 * 1024 {
+            return Err(CoreError::Config(
+                "uploads.chunk_size_bytes must be at least 65536".to_string(),
+            ));
+        }
+        if self.max_chunk_bytes < self.chunk_size_bytes {
+            return Err(CoreError::Config(
+                "uploads.max_chunk_bytes must be >= uploads.chunk_size_bytes".to_string(),
+            ));
+        }
+        if self.max_upload_bytes < self.max_chunk_bytes {
+            return Err(CoreError::Config(
+                "uploads.max_upload_bytes must be >= uploads.max_chunk_bytes".to_string(),
+            ));
+        }
+        if self.max_direct_bytes == 0 || self.max_direct_bytes > self.max_upload_bytes {
+            return Err(CoreError::Config(
+                "uploads.max_direct_bytes must be 1..=uploads.max_upload_bytes".to_string(),
+            ));
+        }
+        if !(1..=720).contains(&self.expires_hours) {
+            return Err(CoreError::Config(
+                "uploads.expires_hours must be 1..=720".to_string(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Upload temp directory below the data directory.
+    pub fn temp_dir(&self, data_dir: &Path) -> PathBuf {
+        data_dir.join("tmp").join("uploads")
+    }
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct LoggingConfig {
@@ -820,6 +920,18 @@ default = { write = ["hot"], replicate = [], mode = "hot_then_replicate" }
             redact_url("postgres://user:pass@db:5432/x"),
             "postgres://<redacted>@db:5432/x"
         );
+    }
+
+    #[test]
+    fn auth_must_be_disabled_in_phase_2() {
+        let mut config = Config::from_toml_str(MINIMAL).expect("valid");
+        config.auth.enabled = true;
+        let message = config
+            .validate()
+            .err()
+            .map(|err| err.to_string())
+            .unwrap_or_default();
+        assert!(message.contains("auth.enabled = true"), "{message}");
     }
 
     #[test]

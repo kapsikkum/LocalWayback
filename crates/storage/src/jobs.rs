@@ -4,10 +4,12 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use localwayback_core::domain::ReplicaState;
+use localwayback_core::ids::now_ms;
 use localwayback_core::jobs::{JobContext, JobHandler, JobOutcome, JobRegistry};
 use localwayback_core::repos::{blobs, replicas};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use tracing::warn;
 
 use crate::error::StorageError;
 use crate::router::StorageRouter;
@@ -323,8 +325,314 @@ impl JobHandler for BlobHealHandler {
     }
 }
 
+pub const SCRUB_BLOBS: &str = "scrub_blobs";
+pub const TIER_MIGRATE: &str = "tier_migrate";
+pub const BLOB_GC: &str = "blob_gc";
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct ScrubPayload {
+    pub tier: Option<String>,
+    /// Percentage of present replicas to sample. `100` verifies everything.
+    pub sample_pct: Option<u8>,
+    pub limit: Option<i64>,
+    #[serde(default)]
+    pub heal: Option<bool>,
+}
+
+/// Verify a sample of replicas, mark failures corrupt and enqueue heals.
+pub struct ScrubHandler {
+    router: Arc<StorageRouter>,
+}
+
+impl ScrubHandler {
+    pub fn new(router: Arc<StorageRouter>) -> Arc<Self> {
+        Arc::new(Self { router })
+    }
+}
+
+#[async_trait]
+impl JobHandler for ScrubHandler {
+    fn kind(&self) -> &'static str {
+        SCRUB_BLOBS
+    }
+
+    async fn run(&self, ctx: &JobContext, payload: Value) -> JobOutcome {
+        let payload: ScrubPayload = match serde_json::from_value(payload) {
+            Ok(payload) => payload,
+            Err(err) => {
+                return JobOutcome::Fail {
+                    error: format!("invalid scrub_blobs payload: {err}"),
+                };
+            }
+        };
+        let pct = payload.sample_pct.unwrap_or(2).min(100);
+        let limit = payload.limit.unwrap_or(500).clamp(1, 10_000);
+        let heal = payload.heal.unwrap_or(true);
+
+        let candidates =
+            match replicas::verify_candidates(self.router.pool(), payload.tier.as_deref(), limit)
+                .await
+            {
+                Ok(candidates) => candidates,
+                Err(err) => {
+                    return JobOutcome::Retry {
+                        error: format!("could not list replicas: {err}"),
+                        after: None,
+                    };
+                }
+            };
+
+        let mut checked = 0u64;
+        let mut failed = 0u64;
+        let mut healed = 0u64;
+        for candidate in candidates {
+            if ctx.is_cancelled() {
+                return JobOutcome::Cancelled;
+            }
+            if pct < 100 {
+                let bucket = u16::from_str_radix(&candidate.blob_hash[..2], 16).unwrap_or(0) % 100;
+                if bucket >= u16::from(pct) {
+                    continue;
+                }
+            }
+            checked += 1;
+
+            let ok = match self
+                .router
+                .verify_replica(&candidate.blob_hash, &candidate.tier)
+                .await
+            {
+                Ok(ok) => ok,
+                Err(err) => {
+                    if let Err(mark_err) = replicas::set_state(
+                        self.router.pool(),
+                        &candidate.blob_hash,
+                        &candidate.tier,
+                        ReplicaState::Corrupt,
+                        Some(&err.to_string()),
+                        now_ms(),
+                    )
+                    .await
+                    {
+                        warn!(error = %mark_err, "could not mark replica corrupt");
+                    }
+                    false
+                }
+            };
+
+            if !ok {
+                failed += 1;
+                if heal && let Some(enqueuer) = self.router.enqueuer() {
+                    let heal_payload = serde_json::json!({
+                        "blob_hash": candidate.blob_hash,
+                        "tier": candidate.tier,
+                        "reason": "scrub verification failed",
+                    });
+                    match enqueuer.enqueue_job("blob_heal", &heal_payload, 50).await {
+                        Ok(_) => healed += 1,
+                        Err(err) => {
+                            warn!(error = %err, "could not enqueue heal from scrub");
+                        }
+                    }
+                }
+            }
+
+            if checked.is_multiple_of(100) {
+                ctx.report_progress(&serde_json::json!({
+                    "checked": checked,
+                    "failed": failed,
+                    "heal_jobs": healed,
+                }))
+                .await;
+            }
+        }
+
+        ctx.report_progress(&serde_json::json!({
+            "checked": checked,
+            "failed": failed,
+            "heal_jobs": healed,
+            "sample_pct": pct,
+        }))
+        .await;
+        JobOutcome::Success
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TierMigratePayload {
+    pub source_tier: String,
+    pub target_tier: String,
+    pub older_than_days: i64,
+    #[serde(default = "default_migrate_limit")]
+    pub limit: i64,
+    #[serde(default)]
+    pub delete_source: bool,
+}
+
+fn default_migrate_limit() -> i64 {
+    100
+}
+
+/// Enqueue `tier_replicate` jobs for blobs older than a cutoff.
+pub struct TierMigrateHandler {
+    router: Arc<StorageRouter>,
+}
+
+impl TierMigrateHandler {
+    pub fn new(router: Arc<StorageRouter>) -> Arc<Self> {
+        Arc::new(Self { router })
+    }
+}
+
+#[async_trait]
+impl JobHandler for TierMigrateHandler {
+    fn kind(&self) -> &'static str {
+        TIER_MIGRATE
+    }
+
+    async fn run(&self, ctx: &JobContext, payload: Value) -> JobOutcome {
+        let payload: TierMigratePayload = match serde_json::from_value(payload) {
+            Ok(payload) => payload,
+            Err(err) => {
+                return JobOutcome::Fail {
+                    error: format!("invalid tier_migrate payload: {err}"),
+                };
+            }
+        };
+        if payload.source_tier == payload.target_tier {
+            return JobOutcome::Fail {
+                error: "source_tier and target_tier are identical".to_string(),
+            };
+        }
+        let cutoff =
+            now_ms().saturating_sub(payload.older_than_days.max(0).saturating_mul(86_400_000));
+        let limit = payload.limit.clamp(1, 10_000);
+
+        let candidates = match replicas::present_older_than(
+            self.router.pool(),
+            &payload.source_tier,
+            cutoff,
+            limit,
+        )
+        .await
+        {
+            Ok(candidates) => candidates,
+            Err(err) => {
+                return JobOutcome::Retry {
+                    error: format!("could not list age candidates: {err}"),
+                    after: None,
+                };
+            }
+        };
+        let Some(enqueuer) = self.router.enqueuer() else {
+            return JobOutcome::Fail {
+                error: "tier_migrate needs a job enqueuer".to_string(),
+            };
+        };
+
+        let mut queued = 0u64;
+        for candidate in candidates {
+            if ctx.is_cancelled() {
+                return JobOutcome::Cancelled;
+            }
+            if let Ok(Some(existing)) = replicas::get(
+                self.router.pool(),
+                &candidate.blob_hash,
+                &payload.target_tier,
+            )
+            .await
+                && existing.state == ReplicaState::Present.as_str()
+            {
+                continue;
+            }
+            let job = serde_json::json!({
+                "blob_hash": candidate.blob_hash,
+                "target_tier": payload.target_tier,
+                "source_tier": payload.source_tier,
+                "delete_source": payload.delete_source,
+            });
+            match enqueuer.enqueue_job("tier_replicate", &job, 5).await {
+                Ok(_) => queued += 1,
+                Err(err) => {
+                    warn!(error = %err, "could not enqueue tier migration");
+                }
+            }
+        }
+        ctx.report_progress(&serde_json::json!({"queued": queued}))
+            .await;
+        JobOutcome::Success
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct BlobGcPayload {
+    pub trash_limit: Option<i64>,
+}
+
+/// Purge expired trash and drop unreferenced blob rows.
+pub struct BlobGcHandler {
+    router: Arc<StorageRouter>,
+}
+
+impl BlobGcHandler {
+    pub fn new(router: Arc<StorageRouter>) -> Arc<Self> {
+        Arc::new(Self { router })
+    }
+}
+
+#[async_trait]
+impl JobHandler for BlobGcHandler {
+    fn kind(&self) -> &'static str {
+        BLOB_GC
+    }
+
+    async fn run(&self, ctx: &JobContext, payload: Value) -> JobOutcome {
+        let payload: BlobGcPayload = match serde_json::from_value(payload) {
+            Ok(payload) => payload,
+            Err(err) => {
+                return JobOutcome::Fail {
+                    error: format!("invalid blob_gc payload: {err}"),
+                };
+            }
+        };
+        let purge = match self
+            .router
+            .purge_trash(payload.trash_limit.unwrap_or(10_000))
+            .await
+        {
+            Ok(report) => report,
+            Err(err) => {
+                return JobOutcome::Retry {
+                    error: format!("trash purge failed: {err}"),
+                    after: None,
+                };
+            }
+        };
+        let removed_blobs = match blobs::delete_unreferenced(self.router.pool()).await {
+            Ok(removed) => removed,
+            Err(err) => {
+                return JobOutcome::Retry {
+                    error: format!("blob gc failed: {err}"),
+                    after: None,
+                };
+            }
+        };
+        ctx.report_progress(&serde_json::json!({
+            "trash_examined": purge.examined,
+            "trash_purged": purge.purged,
+            "trash_failed": purge.failed,
+            "blobs_removed": removed_blobs,
+        }))
+        .await;
+        JobOutcome::Success
+    }
+}
+
 /// Register every storage job handler.
 pub fn register_storage_jobs(registry: &mut JobRegistry, router: Arc<StorageRouter>) {
     registry.insert(TierReplicateHandler::new(router.clone()));
-    registry.insert(BlobHealHandler::new(router));
+    registry.insert(BlobHealHandler::new(router.clone()));
+    registry.insert(ScrubHandler::new(router.clone()));
+    registry.insert(TierMigrateHandler::new(router.clone()));
+    registry.insert(BlobGcHandler::new(router));
 }

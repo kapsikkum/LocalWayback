@@ -10,7 +10,7 @@ use localwayback_core::config::{PlacementConfig, StorageConfig, TierConfig};
 use localwayback_core::domain::{PlacementMode, ReplicaState};
 use localwayback_core::ids::now_ms;
 use localwayback_core::jobs::JobEnqueuer;
-use localwayback_core::repos::{audit, blobs, replicas, tiers};
+use localwayback_core::repos::{audit, blobs, replicas, tiers, trash};
 use parking_lot::RwLock;
 use sqlx::SqlitePool;
 use tokio::io::AsyncReadExt;
@@ -67,6 +67,55 @@ pub struct PlacementReceipt {
     pub enqueued: Vec<String>,
 }
 
+/// Blob-level metadata that is persisted with a placement.
+#[derive(Debug, Clone)]
+pub struct BlobMeta {
+    pub mime: Option<String>,
+    pub media_kind: String,
+    pub format_id: Option<String>,
+}
+
+impl Default for BlobMeta {
+    fn default() -> Self {
+        Self {
+            mime: None,
+            media_kind: "other".to_string(),
+            format_id: None,
+        }
+    }
+}
+
+/// One finalized replica produced by [`StorageRouter::place`].
+#[derive(Debug, Clone)]
+pub struct PlacedReplica {
+    pub tier: String,
+    pub backend_key: String,
+    pub bytes: u64,
+}
+
+/// Result of writing bytes to storage but before any database commit.
+#[derive(Debug, Clone)]
+pub struct PlacementOutcome {
+    pub blob_hash: String,
+    pub sha256_hex: String,
+    pub size_bytes: u64,
+    pub replicas: Vec<PlacedReplica>,
+    /// Tiers to replicate to asynchronously after the caller commits.
+    pub async_targets: Vec<String>,
+    /// Optional fanout targets that lost the race but are non-fatal.
+    pub failed_optional_targets: Vec<String>,
+    /// Set when some tier committed but finalisation failed for another.
+    pub partial_error: Option<String>,
+}
+
+/// Trash purge result.
+#[derive(Debug, Clone, Default)]
+pub struct PurgeReport {
+    pub examined: u64,
+    pub purged: u64,
+    pub failed: u64,
+}
+
 #[derive(Debug, Clone)]
 pub struct EvictionReport {
     pub tier: String,
@@ -111,6 +160,7 @@ pub struct StorageRouter {
     pool: SqlitePool,
     enqueuer: Option<Arc<dyn JobEnqueuer>>,
     health: Arc<RwLock<HashMap<String, HealthSnapshot>>>,
+    trash_retention_days: u32,
 }
 
 impl StorageRouter {
@@ -171,6 +221,7 @@ impl StorageRouter {
             pool,
             enqueuer,
             health: Arc::new(RwLock::new(health)),
+            trash_retention_days: storage.trash_retention_days,
         })
     }
 
@@ -203,10 +254,7 @@ impl StorageRouter {
 
     // ---------------------------------------------------------------- writes
 
-    /// Stream a blob into the tiers selected by `placement_key`.
-    ///
-    /// The stream is hashed once while being written; final keys are derived
-    /// from the BLAKE3 digest. Fanout writes are concurrent and bounded.
+    /// Stream a blob into the tiers selected by `placement_key` and persist it.
     pub async fn put(
         &self,
         reader: BlobReader,
@@ -214,6 +262,32 @@ impl StorageRouter {
         size_hint: Option<u64>,
         expected_blake3: Option<&str>,
     ) -> Result<PlacementReceipt> {
+        let outcome = self
+            .place(reader, placement_key, size_hint, expected_blake3)
+            .await?;
+        let receipt = self.persist(&outcome, &BlobMeta::default()).await?;
+        if let Some(err) = &outcome.partial_error {
+            return Err(StorageError::Backend {
+                backend: "router".to_string(),
+                message: format!(
+                    "blob {} committed to {} tier(s), but finalising failed for {err}",
+                    outcome.blob_hash,
+                    outcome.replicas.len()
+                ),
+            });
+        }
+        Ok(receipt)
+    }
+
+    /// Place bytes on disk without touching the database. Used by ingest so
+    /// blob, replicas and item can commit in one transaction.
+    pub async fn place(
+        &self,
+        reader: BlobReader,
+        placement_key: &str,
+        size_hint: Option<u64>,
+        expected_blake3: Option<&str>,
+    ) -> Result<PlacementOutcome> {
         let rule = self.placement.rule_for(placement_key).clone();
 
         let (sync_names, async_names) = match rule.mode {
@@ -312,13 +386,13 @@ impl StorageRouter {
         }
 
         let final_key = blob_key(&reference_blake3)?;
-        let mut finalized: Vec<(String, PutReceipt)> = Vec::new();
+        let mut finalized: Vec<(String, u64)> = Vec::new();
         let mut finalize_error: Option<String> = None;
 
         for (name, receipt) in successes {
             let backend = self.tier(&name)?.backend.clone();
             match backend.move_object(&staging, &final_key).await {
-                Ok(()) => finalized.push((name, receipt)),
+                Ok(()) => finalized.push((name, receipt.bytes)),
                 Err(err) => {
                     warn!(tier = %name, error = %err, "could not finalise staged object");
                     let _ = backend.delete(&staging).await;
@@ -337,80 +411,109 @@ impl StorageRouter {
             });
         }
 
-        blobs::upsert(
-            &self.pool,
-            &blobs::NewBlob {
-                blake3_hex: reference_blake3.clone(),
-                sha256_hex: reference_sha256.clone(),
-                size_bytes: reference_bytes,
-                mime: None,
-                media_kind: "other".to_string(),
-                format_id: None,
-            },
-            now_ms(),
-        )
-        .await?;
+        let replicas: Vec<PlacedReplica> = finalized
+            .into_iter()
+            .map(|(tier, bytes)| PlacedReplica {
+                tier,
+                backend_key: final_key.clone(),
+                bytes,
+            })
+            .collect();
 
-        let mut replica_tiers = Vec::new();
-        for (name, receipt) in &finalized {
-            replicas::upsert_present(
-                &self.pool,
-                &reference_blake3,
-                name,
-                &final_key,
-                receipt.bytes,
-                now_ms(),
-            )
-            .await?;
-            replica_tiers.push(name.clone());
-        }
+        let failed_optional_targets = failed_targets
+            .into_iter()
+            .map(|(name, _)| name)
+            .filter(|name| sync_names.contains(name))
+            .collect();
 
-        let source_tier = replica_tiers[0].clone();
-        let mut enqueued = Vec::new();
-        for target in &async_names {
-            if replica_tiers.iter().any(|tier| tier == target) {
-                continue;
-            }
-            if self
-                .enqueue_replication(&reference_blake3, target, &source_tier)
-                .await
-                .is_some()
-            {
-                enqueued.push(target.clone());
-            }
-        }
-        // Fanout targets that lost the race get a heal-style replicate job.
-        for (name, _) in &failed_targets {
-            if !sync_names.contains(name) {
-                continue;
-            }
-            if self
-                .enqueue_replication(&reference_blake3, name, &source_tier)
-                .await
-                .is_some()
-            {
-                enqueued.push(name.clone());
-            }
-        }
-
-        if let Some(err) = finalize_error {
-            return Err(StorageError::Backend {
-                backend: "router".to_string(),
-                message: format!(
-                    "blob {} committed to {} tier(s), but finalising failed for {err}",
-                    reference_blake3,
-                    replica_tiers.len()
-                ),
-            });
-        }
-
-        Ok(PlacementReceipt {
+        Ok(PlacementOutcome {
             blob_hash: reference_blake3,
             sha256_hex: reference_sha256,
             size_bytes: reference_bytes,
-            replicas: replica_tiers,
+            replicas,
+            async_targets: async_names,
+            failed_optional_targets,
+            partial_error: finalize_error,
+        })
+    }
+
+    /// Persist a placement outcome (blob + replicas) and enqueue replication.
+    pub async fn persist(
+        &self,
+        outcome: &PlacementOutcome,
+        meta: &BlobMeta,
+    ) -> Result<PlacementReceipt> {
+        let now = now_ms();
+        blobs::upsert(
+            &self.pool,
+            &blobs::NewBlob {
+                blake3_hex: outcome.blob_hash.clone(),
+                sha256_hex: outcome.sha256_hex.clone(),
+                size_bytes: outcome.size_bytes,
+                mime: meta.mime.clone(),
+                media_kind: meta.media_kind.clone(),
+                format_id: meta.format_id.clone(),
+            },
+            now,
+        )
+        .await?;
+
+        for replica in &outcome.replicas {
+            replicas::upsert_present(
+                &self.pool,
+                &outcome.blob_hash,
+                &replica.tier,
+                &replica.backend_key,
+                replica.bytes,
+                now,
+            )
+            .await?;
+        }
+
+        let enqueued = self.enqueue_placement(outcome).await;
+        Ok(PlacementReceipt {
+            blob_hash: outcome.blob_hash.clone(),
+            sha256_hex: outcome.sha256_hex.clone(),
+            size_bytes: outcome.size_bytes,
+            replicas: outcome
+                .replicas
+                .iter()
+                .map(|replica| replica.tier.clone())
+                .collect(),
             enqueued,
         })
+    }
+
+    /// Enqueue replication for async/failed targets. Safe to call after the
+    /// caller's own transaction commits.
+    pub async fn enqueue_placement(&self, outcome: &PlacementOutcome) -> Vec<String> {
+        let source_tier = match outcome.replicas.first() {
+            Some(replica) => replica.tier.clone(),
+            None => return Vec::new(),
+        };
+        let mut targets = outcome.async_targets.clone();
+        targets.extend(outcome.failed_optional_targets.iter().cloned());
+        targets.sort();
+        targets.dedup();
+
+        let mut enqueued = Vec::new();
+        for target in targets {
+            if outcome
+                .replicas
+                .iter()
+                .any(|replica| replica.tier == target)
+            {
+                continue;
+            }
+            if self
+                .enqueue_replication(&outcome.blob_hash, &target, &source_tier)
+                .await
+                .is_some()
+            {
+                enqueued.push(target);
+            }
+        }
+        enqueued
     }
 
     /// Write one stream to several backends concurrently using bounded tee
@@ -894,15 +997,36 @@ impl StorageRouter {
                 )
                 .await?;
 
-                match runtime.backend.delete(&candidate.backend_key).await {
+                let now = now_ms();
+                let trash_key = trash_key_for(&candidate.backend_key, now);
+                let expires_at = now.saturating_add(
+                    i64::from(self.trash_retention_days).saturating_mul(24 * 60 * 60 * 1000),
+                );
+
+                match runtime
+                    .backend
+                    .move_object(&candidate.backend_key, &trash_key)
+                    .await
+                {
                     Ok(()) => {
+                        trash::insert(
+                            &self.pool,
+                            &candidate.blob_hash,
+                            tier,
+                            &candidate.backend_key,
+                            &trash_key,
+                            u64::try_from(candidate.size_bytes).ok(),
+                            now,
+                            expires_at,
+                        )
+                        .await?;
                         replicas::set_state(
                             &self.pool,
                             &candidate.blob_hash,
                             tier,
                             ReplicaState::Missing,
                             None,
-                            now_ms(),
+                            now,
                         )
                         .await?;
                         audit::append(
@@ -912,7 +1036,7 @@ impl StorageRouter {
                             Some("blob"),
                             Some(&candidate.blob_hash),
                             Some(&format!(
-                                "{{\"tier\":\"{tier}\",\"bytes\":{}}}",
+                                "{{\"tier\":\"{tier}\",\"bytes\":{},\"trash_key\":\"{trash_key}\"}}",
                                 candidate.size_bytes
                             )),
                             None,
@@ -924,7 +1048,7 @@ impl StorageRouter {
                         progressed = true;
                     }
                     Err(err) => {
-                        warn!(tier, blob = %candidate.blob_hash, error = %err, "eviction delete failed");
+                        warn!(tier, blob = %candidate.blob_hash, error = %err, "eviction to trash failed");
                         replicas::set_state(
                             &self.pool,
                             &candidate.blob_hash,
@@ -955,6 +1079,52 @@ impl StorageRouter {
             freed_bytes: freed,
             skipped,
         })
+    }
+
+    /// Purge trash objects whose retention expired. Never touches live data.
+    pub async fn purge_trash(&self, limit: i64) -> Result<PurgeReport> {
+        let now = now_ms();
+        let rows = trash::expired(&self.pool, now, limit.clamp(1, 10_000)).await?;
+        let mut report = PurgeReport::default();
+        for row in rows {
+            report.examined += 1;
+            let result = match self.tier(&row.tier) {
+                Ok(runtime) => runtime.backend.delete(&row.trash_key).await,
+                Err(err) => Err(err),
+            };
+            match result {
+                Ok(()) => {
+                    trash::mark_purged(&self.pool, &row.id, now, None).await?;
+                    audit::append(
+                        &self.pool,
+                        "system",
+                        "trash.purge",
+                        Some("blob"),
+                        Some(&row.blob_hash),
+                        Some(&format!(
+                            "{{\"tier\":\"{}\",\"trash_key\":\"{}\"}}",
+                            row.tier, row.trash_key
+                        )),
+                        None,
+                    )
+                    .await?;
+                    report.purged += 1;
+                }
+                Err(err) => {
+                    warn!(tier = %row.tier, error = %err, "could not purge trash object");
+                    trash::mark_purged(&self.pool, &row.id, now, Some(&err.to_string())).await?;
+                    report.failed += 1;
+                }
+            }
+        }
+        Ok(report)
+    }
+
+    /// Number of trash objects awaiting purge.
+    pub async fn trash_pending(&self) -> Result<i64> {
+        trash::pending_count(&self.pool)
+            .await
+            .map_err(StorageError::from)
     }
 
     // ---------------------------------------------------------------- helpers
@@ -1169,4 +1339,26 @@ pub async fn digest_stream(mut reader: BlobReader) -> Result<(String, String, u6
     }
     let digests = hasher.finish();
     Ok((digests.blake3_hex, digests.sha256_hex, digests.bytes))
+}
+
+/// `trash/<YYYY-MM-DD>/<original key>` for an evicted object.
+fn trash_key_for(backend_key: &str, now_ms: i64) -> String {
+    format!(
+        "trash/{}/{}",
+        trash_date(now_ms),
+        backend_key.trim_start_matches('/')
+    )
+}
+
+pub(crate) fn trash_date(now_ms: i64) -> String {
+    let seconds = now_ms.div_euclid(1000);
+    match time::OffsetDateTime::from_unix_timestamp(seconds) {
+        Ok(datetime) => format!(
+            "{:04}-{:02}-{:02}",
+            datetime.year(),
+            u8::from(datetime.month()),
+            datetime.day()
+        ),
+        Err(_) => "unknown".to_string(),
+    }
 }

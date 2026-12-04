@@ -1,8 +1,12 @@
 //! LocalWayback HTTP server (Phase 1: health, readiness, metrics).
 
+pub mod api;
 pub mod app;
+pub mod auth;
 
+pub use api::ApiError;
 pub use app::{AppState, Metrics, ServeSettings, build_app, serve};
+pub use auth::AuthPrincipal;
 
 /// Errors returned while starting or running the HTTP server.
 #[derive(Debug, thiserror::Error)]

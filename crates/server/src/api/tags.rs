@@ -1,0 +1,95 @@
+//! Tag REST handlers.
+
+use std::sync::Arc;
+
+use axum::Json;
+use axum::extract::{Path, Query, State};
+use axum::http::StatusCode;
+use serde::Deserialize;
+use serde_json::json;
+
+use localwayback_core::repos::tags::{self, TagCount};
+use localwayback_core::search;
+
+use crate::AppState;
+use crate::api::{ApiError, ApiResult, require_item, tag_strings};
+
+#[derive(Debug, Deserialize)]
+pub struct ListQuery {
+    pub namespace: Option<String>,
+    pub limit: Option<i64>,
+}
+
+pub async fn list(
+    State(state): State<Arc<AppState>>,
+    Query(query): Query<ListQuery>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let counts: Vec<TagCount> = tags::list_with_counts(
+        &state.pool,
+        query.namespace.as_deref(),
+        query.limit.unwrap_or(100),
+    )
+    .await?;
+    let namespaces = tags::namespaces(&state.pool).await?;
+    Ok(Json(json!({ "tags": counts, "namespaces": namespaces })))
+}
+
+pub async fn for_item(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<serde_json::Value>> {
+    require_item(&state, &id).await?;
+    let tags = tag_strings(tags::for_item(&state.pool, &id).await?);
+    Ok(Json(json!({ "tags": tags })))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct AttachBody {
+    /// Accepts `{"tags": ["year:1998"]}` or `{"tag": "year:1998"}`.
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub tag: Option<String>,
+}
+
+pub async fn attach(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(body): Json<AttachBody>,
+) -> ApiResult<Json<serde_json::Value>> {
+    require_item(&state, &id).await?;
+    let mut requested = body.tags;
+    if let Some(tag) = body.tag {
+        requested.push(tag);
+    }
+    if requested.is_empty() {
+        return Err(ApiError::bad_request("no tags supplied"));
+    }
+    if requested.len() > 32 {
+        return Err(ApiError::bad_request("at most 32 tags per request"));
+    }
+    for tag in &requested {
+        if !tags::valid_tag(tag) {
+            return Err(ApiError::bad_request(format!(
+                "invalid tag {:?}",
+                tag.chars().take(64).collect::<String>()
+            )));
+        }
+    }
+    for tag in &requested {
+        tags::tag_item(&state.pool, &id, tag).await?;
+    }
+    search::refresh_item(&state.pool, &id).await?;
+    let current = tag_strings(tags::for_item(&state.pool, &id).await?);
+    Ok(Json(json!({ "tags": current })))
+}
+
+pub async fn detach(
+    State(state): State<Arc<AppState>>,
+    Path((id, tag)): Path<(String, String)>,
+) -> ApiResult<StatusCode> {
+    require_item(&state, &id).await?;
+    tags::untag_item(&state.pool, &id, &tag).await?;
+    search::refresh_item(&state.pool, &id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}

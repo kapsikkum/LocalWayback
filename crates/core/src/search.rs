@@ -1,0 +1,275 @@
+//! SQLite FTS5 search and facet counts.
+//!
+//! `items_fts` is a standalone FTS5 table kept in sync by triggers for the
+//! item fields, and by `refresh_item` after tag/collection links change. It is
+//! rebuildable from canonical tables at any time (`reindex`).
+
+use serde::Serialize;
+use sqlx::{QueryBuilder, Sqlite, SqlitePool};
+
+use crate::error::{CoreError, Result};
+use crate::repos::items::{ITEM_COLUMNS_I, ItemRecord};
+
+/// Page of search results. Search uses offset pagination because ranking is not
+/// a stable cursor; the plain item listing uses cursors.
+#[derive(Debug, Clone, Serialize)]
+pub struct SearchPage {
+    pub items: Vec<ItemRecord>,
+    pub total: i64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, sqlx::FromRow)]
+pub struct FacetCount {
+    pub key: String,
+    pub label: Option<String>,
+    pub count: i64,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct Facets {
+    pub origins: Vec<FacetCount>,
+    pub media_kinds: Vec<FacetCount>,
+    pub tags: Vec<FacetCount>,
+    pub collections: Vec<FacetCount>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct SearchFilter {
+    pub origin: Option<String>,
+    pub media_kind: Option<String>,
+    pub collection_id: Option<String>,
+    pub tag: Option<(String, String)>,
+}
+
+/// Turn user input into a safe FTS5 query.
+///
+/// Only alphanumeric tokens (plus `_` and `-`) survive, each becomes a quoted
+/// prefix term, and at most 16 terms are used. This prevents FTS syntax errors
+/// and operator injection from hostile query strings.
+pub fn sanitize_query(input: &str) -> Option<String> {
+    let mut terms = Vec::new();
+    for raw in input.split_whitespace().take(16) {
+        let cleaned: String = raw
+            .chars()
+            .filter(|c| c.is_alphanumeric() || *c == '_' || *c == '-')
+            .take(64)
+            .collect();
+        if !cleaned.is_empty() {
+            terms.push(format!("\"{cleaned}\"*"));
+        }
+    }
+    if terms.is_empty() {
+        None
+    } else {
+        Some(terms.join(" AND "))
+    }
+}
+
+fn apply_filters(query: &mut QueryBuilder<'_, Sqlite>, filter: &SearchFilter) {
+    if let Some(origin) = &filter.origin {
+        query.push(" AND i.origin = ").push_bind(origin.clone());
+    }
+    if let Some(kind) = &filter.media_kind {
+        query.push(" AND i.media_kind = ").push_bind(kind.clone());
+    }
+    if let Some(collection_id) = &filter.collection_id {
+        query
+            .push(
+                " AND EXISTS (SELECT 1 FROM item_collections ic
+                   WHERE ic.item_id = i.id AND ic.collection_id = ",
+            )
+            .push_bind(collection_id.clone())
+            .push(")");
+    }
+    if let Some((namespace, value)) = &filter.tag {
+        query
+            .push(
+                " AND EXISTS (SELECT 1 FROM item_tags it JOIN tags t ON t.id = it.tag_id
+                   WHERE it.item_id = i.id AND t.namespace = ",
+            )
+            .push_bind(namespace.clone())
+            .push(" AND t.value = ")
+            .push_bind(value.clone())
+            .push(")");
+    }
+}
+
+pub async fn search(
+    pool: &SqlitePool,
+    raw_query: &str,
+    filter: &SearchFilter,
+    limit: i64,
+    offset: i64,
+) -> Result<SearchPage> {
+    let Some(query_text) = sanitize_query(raw_query) else {
+        return Err(CoreError::InvalidInput(
+            "search query has no searchable terms".to_string(),
+        ));
+    };
+    let limit = limit.clamp(1, 200);
+    let offset = offset.clamp(0, 100_000);
+
+    let mut query = QueryBuilder::<Sqlite>::new("SELECT ");
+    query.push(ITEM_COLUMNS_I);
+    query.push(
+        " FROM items_fts JOIN items i ON i.id = items_fts.item_id
+          WHERE items_fts MATCH ",
+    );
+    query.push_bind(&query_text);
+    query.push(" AND i.deleted_at IS NULL");
+    apply_filters(&mut query, filter);
+    query
+        .push(" ORDER BY bm25(items_fts), i.id DESC LIMIT ")
+        .push_bind(limit)
+        .push(" OFFSET ")
+        .push_bind(offset);
+    let items = query.build_query_as::<ItemRecord>().fetch_all(pool).await?;
+
+    let mut count_query = QueryBuilder::<Sqlite>::new(
+        "SELECT COUNT(*) FROM items_fts JOIN items i ON i.id = items_fts.item_id
+         WHERE items_fts MATCH ",
+    );
+    count_query.push_bind(&query_text);
+    count_query.push(" AND i.deleted_at IS NULL");
+    apply_filters(&mut count_query, filter);
+    let total: i64 = count_query.build_query_scalar().fetch_one(pool).await?;
+
+    Ok(SearchPage { items, total })
+}
+
+pub async fn facets(pool: &SqlitePool, raw_query: &str) -> Result<Facets> {
+    let Some(query_text) = sanitize_query(raw_query) else {
+        return Err(CoreError::InvalidInput(
+            "search query has no searchable terms".to_string(),
+        ));
+    };
+
+    let origins = sqlx::query_as::<_, FacetCount>(
+        "WITH matched AS (SELECT item_id FROM items_fts WHERE items_fts MATCH ?)
+         SELECT i.origin AS key, NULL AS label, COUNT(*) AS count
+         FROM items i JOIN matched m ON m.item_id = i.id
+         WHERE i.deleted_at IS NULL
+         GROUP BY i.origin ORDER BY count DESC, key ASC",
+    )
+    .bind(&query_text)
+    .fetch_all(pool)
+    .await?;
+
+    let media_kinds = sqlx::query_as::<_, FacetCount>(
+        "WITH matched AS (SELECT item_id FROM items_fts WHERE items_fts MATCH ?)
+         SELECT COALESCE(i.media_kind, 'other') AS key, NULL AS label, COUNT(*) AS count
+         FROM items i JOIN matched m ON m.item_id = i.id
+         WHERE i.deleted_at IS NULL
+         GROUP BY COALESCE(i.media_kind, 'other') ORDER BY count DESC, key ASC",
+    )
+    .bind(&query_text)
+    .fetch_all(pool)
+    .await?;
+
+    let tags = sqlx::query_as::<_, FacetCount>(
+        "WITH matched AS (SELECT item_id FROM items_fts WHERE items_fts MATCH ?)
+         SELECT t.namespace || CASE WHEN t.namespace = '' THEN t.value ELSE ':' || t.value END AS key,
+                t.value AS label,
+                COUNT(*) AS count
+         FROM tags t
+         JOIN item_tags it ON it.tag_id = t.id
+         JOIN matched m ON m.item_id = it.item_id
+         JOIN items i ON i.id = it.item_id AND i.deleted_at IS NULL
+         GROUP BY t.id, t.namespace, t.value
+         ORDER BY count DESC, key ASC LIMIT 100",
+    )
+    .bind(&query_text)
+    .fetch_all(pool)
+    .await?;
+
+    let collections = sqlx::query_as::<_, FacetCount>(
+        "WITH matched AS (SELECT item_id FROM items_fts WHERE items_fts MATCH ?)
+         SELECT c.slug AS key, c.name AS label, COUNT(*) AS count
+         FROM collections c
+         JOIN item_collections ic ON ic.collection_id = c.id
+         JOIN matched m ON m.item_id = ic.item_id
+         JOIN items i ON i.id = ic.item_id AND i.deleted_at IS NULL
+         GROUP BY c.id, c.slug, c.name
+         ORDER BY count DESC, key ASC LIMIT 100",
+    )
+    .bind(&query_text)
+    .fetch_all(pool)
+    .await?;
+
+    Ok(Facets {
+        origins,
+        media_kinds,
+        tags,
+        collections,
+    })
+}
+
+/// Recompute the tag/collection columns for one item.
+///
+/// Updating `items` fires the FTS update trigger, which re-reads both link
+/// tables. Call this after attaching or detaching tags/collections.
+pub async fn refresh_item(pool: &SqlitePool, item_id: &str) -> Result<()> {
+    sqlx::query("UPDATE items SET updated_at = updated_at WHERE id = ?")
+        .bind(item_id)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// Rebuild `items_fts` from canonical tables. Returns indexed item count.
+pub async fn reindex(pool: &SqlitePool) -> Result<u64> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("DELETE FROM items_fts")
+        .execute(&mut *tx)
+        .await?;
+    let result = sqlx::query(
+        "INSERT INTO items_fts (rowid, item_id, title, description, filename, tags, collections)
+         SELECT
+             i.rowid,
+             i.id,
+             i.title,
+             i.description,
+             i.original_filename,
+             COALESCE((
+                 SELECT group_concat(
+                     t.namespace || CASE WHEN t.namespace = '' THEN t.value ELSE ':' || t.value END,
+                     ' '
+                 )
+                 FROM item_tags it JOIN tags t ON t.id = it.tag_id
+                 WHERE it.item_id = i.id
+             ), ''),
+             COALESCE((
+                 SELECT group_concat(c.name, ' ')
+                 FROM item_collections ic JOIN collections c ON c.id = ic.collection_id
+                 WHERE ic.item_id = i.id
+             ), '')
+         FROM items i
+         WHERE i.deleted_at IS NULL",
+    )
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(result.rows_affected())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hostile_queries_are_neutralised() {
+        assert_eq!(
+            sanitize_query("hello world").as_deref(),
+            Some("\"hello\"* AND \"world\"*")
+        );
+        assert_eq!(
+            sanitize_query("NEAR(a b) OR \"x\" -y").as_deref(),
+            Some("\"NEARa\"* AND \"b\"* AND \"OR\"* AND \"x\"* AND \"-y\"*")
+        );
+        assert_eq!(sanitize_query("   ...   "), None);
+        assert_eq!(sanitize_query(""), None);
+        let long = "a".repeat(500);
+        let query = sanitize_query(&long).expect("query");
+        assert!(query.len() <= 70, "{query}");
+    }
+}

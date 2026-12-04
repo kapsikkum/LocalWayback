@@ -8,6 +8,7 @@ pub mod integrity;
 pub mod jobs;
 pub mod key;
 pub mod local;
+pub mod reconcile;
 pub mod router;
 #[cfg(feature = "s3")]
 pub mod s3;
@@ -19,6 +20,8 @@ pub use backend::{
 pub use error::{Result, StorageError};
 pub use factory::BackendFactory;
 pub use key::{blob_key, validate_key, validate_prefix};
+pub use reconcile::{ReconcileReport, reconcile_tier};
 pub use router::{
-    EvictionReport, PlacementReceipt, ReadinessReport, StorageRouter, TierProbeReport,
+    BlobMeta, EvictionReport, PlacementOutcome, PlacementReceipt, PurgeReport, ReadinessReport,
+    StorageRouter, TierProbeReport,
 };

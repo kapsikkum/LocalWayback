@@ -1,11 +1,12 @@
 //! Collections and collection membership.
 
-use sqlx::SqlitePool;
+use serde::Serialize;
+use sqlx::{SqliteConnection, SqlitePool};
 
 use crate::error::{CoreError, Result};
 use crate::ids::{new_id, now_ms};
 
-#[derive(Debug, Clone, sqlx::FromRow)]
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
 pub struct CollectionRecord {
     pub id: String,
     pub parent_id: Option<String>,
@@ -99,6 +100,22 @@ pub async fn attach_item(pool: &SqlitePool, item_id: &str, collection_id: &str) 
     Ok(())
 }
 
+pub async fn attach_item_tx(
+    conn: &mut SqliteConnection,
+    item_id: &str,
+    collection_id: &str,
+) -> Result<()> {
+    sqlx::query(
+        "INSERT INTO item_collections (item_id, collection_id) VALUES (?, ?)
+         ON CONFLICT (item_id, collection_id) DO NOTHING",
+    )
+    .bind(item_id)
+    .bind(collection_id)
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
+}
+
 pub async fn detach_item(pool: &SqlitePool, item_id: &str, collection_id: &str) -> Result<()> {
     sqlx::query("DELETE FROM item_collections WHERE item_id = ? AND collection_id = ?")
         .bind(item_id)
@@ -115,4 +132,153 @@ pub async fn item_count(pool: &SqlitePool, collection_id: &str) -> Result<i64> {
             .fetch_one(pool)
             .await?;
     Ok(count)
+}
+
+/// Validate a slug: URL-safe, lower-case, short.
+pub fn valid_slug(slug: &str) -> bool {
+    !slug.is_empty()
+        && slug.len() <= 64
+        && slug
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+        && !slug.starts_with('-')
+        && !slug.ends_with('-')
+}
+
+/// Patch a collection. `None` leaves a field unchanged.
+pub async fn update(
+    pool: &SqlitePool,
+    id: &str,
+    name: Option<&str>,
+    description: Option<&str>,
+    parent_id: Option<Option<&str>>,
+    default_tier: Option<&str>,
+    visibility: Option<&str>,
+) -> Result<Option<CollectionRecord>> {
+    if let Some(Some(parent)) = parent_id
+        && would_cycle(pool, id, parent).await?
+    {
+        return Err(CoreError::InvalidInput(
+            "collection parent would create a cycle".to_string(),
+        ));
+    }
+
+    let result = sqlx::query(
+        "UPDATE collections SET
+             name = COALESCE(?, name),
+             description = COALESCE(?, description),
+             parent_id = CASE WHEN ? THEN ? ELSE parent_id END,
+             default_tier = COALESCE(?, default_tier),
+             visibility = COALESCE(?, visibility),
+             updated_at = ?
+         WHERE id = ?",
+    )
+    .bind(name)
+    .bind(description)
+    .bind(parent_id.is_some())
+    .bind(parent_id.flatten())
+    .bind(default_tier)
+    .bind(visibility)
+    .bind(now_ms())
+    .bind(id)
+    .execute(pool)
+    .await?;
+    if result.rows_affected() == 0 {
+        return Ok(None);
+    }
+    get(pool, id).await
+}
+
+/// True when setting `parent_id` on `id` would form a cycle.
+pub async fn would_cycle(pool: &SqlitePool, id: &str, parent_id: &str) -> Result<bool> {
+    let mut current = Some(parent_id.to_string());
+    let mut hops = 0;
+    while let Some(candidate) = current {
+        if candidate == id {
+            return Ok(true);
+        }
+        hops += 1;
+        if hops > 128 {
+            return Err(CoreError::Conflict(
+                "collection hierarchy is deeper than 128 levels".to_string(),
+            ));
+        }
+        current = sqlx::query_scalar::<_, Option<String>>(
+            "SELECT parent_id FROM collections WHERE id = ?",
+        )
+        .bind(&candidate)
+        .fetch_optional(pool)
+        .await?
+        .flatten();
+    }
+    Ok(false)
+}
+
+pub async fn children(pool: &SqlitePool, parent_id: Option<&str>) -> Result<Vec<CollectionRecord>> {
+    let rows = match parent_id {
+        Some(parent) => {
+            sqlx::query_as::<_, CollectionRecord>(
+                "SELECT id, parent_id, slug, name, description, default_tier, rules_json,
+                        visibility, created_at, updated_at
+                 FROM collections WHERE parent_id = ? ORDER BY name",
+            )
+            .bind(parent)
+            .fetch_all(pool)
+            .await?
+        }
+        None => {
+            sqlx::query_as::<_, CollectionRecord>(
+                "SELECT id, parent_id, slug, name, description, default_tier, rules_json,
+                        visibility, created_at, updated_at
+                 FROM collections WHERE parent_id IS NULL ORDER BY name",
+            )
+            .fetch_all(pool)
+            .await?
+        }
+    };
+    Ok(rows)
+}
+
+/// Delete a collection only when it has no children and no items.
+pub async fn delete(pool: &SqlitePool, id: &str) -> Result<bool> {
+    let children: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM collections WHERE parent_id = ?")
+        .bind(id)
+        .fetch_one(pool)
+        .await?;
+    if children > 0 {
+        return Err(CoreError::Conflict(
+            "collection has child collections".to_string(),
+        ));
+    }
+    let items: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM item_collections WHERE collection_id = ?")
+            .bind(id)
+            .fetch_one(pool)
+            .await?;
+    if items > 0 {
+        return Err(CoreError::Conflict(
+            "collection still contains items".to_string(),
+        ));
+    }
+    let result = sqlx::query("DELETE FROM collections WHERE id = ?")
+        .bind(id)
+        .execute(pool)
+        .await?;
+    Ok(result.rows_affected() == 1)
+}
+
+/// Collections an item belongs to.
+pub async fn for_item(pool: &SqlitePool, item_id: &str) -> Result<Vec<CollectionRecord>> {
+    let rows = sqlx::query_as::<_, CollectionRecord>(
+        "SELECT c.id, c.parent_id, c.slug, c.name, c.description, c.default_tier,
+                c.rules_json, c.visibility, c.created_at, c.updated_at
+         FROM collections c
+         JOIN item_collections ic ON ic.collection_id = c.id
+         WHERE ic.item_id = ?
+         ORDER BY c.name, c.id",
+    )
+    .bind(item_id)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows)
 }
