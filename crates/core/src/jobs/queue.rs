@@ -149,6 +149,10 @@ impl JobQueue {
              WHERE status = 'queued'
                AND kind = ?
                AND run_after <= ?
+               AND NOT EXISTS (
+                   SELECT 1 FROM job_kind_config paused
+                   WHERE paused.kind = jobs.kind AND paused.concurrency = 0
+               )
                AND (SELECT COUNT(*) FROM jobs running
                     WHERE running.status = 'running' AND running.kind = jobs.kind) < ?
              ORDER BY priority DESC, run_after ASC, created_at ASC, id ASC

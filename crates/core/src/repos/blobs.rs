@@ -2,9 +2,11 @@
 
 use sqlx::{SqliteConnection, SqlitePool};
 
+use serde::Serialize;
+
 use crate::error::Result;
 
-#[derive(Debug, Clone, sqlx::FromRow)]
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
 pub struct BlobRecord {
     pub blake3_hex: String,
     pub sha256_hex: String,

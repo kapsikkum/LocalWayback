@@ -1671,6 +1671,30 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "47d9d19d1d6efa0109d2f65ff4c85cddd50bd572e5a00127ab10987290bcefae"
 
 [[package]]
+name = "localwayback-admin"
+version = "0.4.0"
+dependencies = [
+ "async-trait",
+ "axum",
+ "blake3",
+ "hex",
+ "http-body-util",
+ "localwayback-core",
+ "localwayback-storage",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "sqlx",
+ "tempfile",
+ "thiserror",
+ "time",
+ "tokio",
+ "tokio-util",
+ "tower",
+ "tracing",
+]
+
+[[package]]
 name = "localwayback-app"
 version = "0.4.0"
 dependencies = [
@@ -1692,6 +1716,7 @@ version = "0.4.0"
 dependencies = [
  "anyhow",
  "clap",
+ "localwayback-admin",
  "localwayback-app",
  "localwayback-core",
  "localwayback-ingest",
@@ -1785,6 +1810,7 @@ dependencies = [
  "futures",
  "hyper",
  "hyper-util",
+ "localwayback-admin",
  "localwayback-app",
  "localwayback-core",
  "localwayback-ingest",
@@ -1870,8 +1896,11 @@ version = "0.4.0"
 dependencies = [
  "askama",
  "axum",
+ "blake3",
  "bytes",
+ "hex",
  "http-body-util",
+ "localwayback-admin",
  "localwayback-app",
  "localwayback-core",
  "localwayback-ingest",
@@ -1881,6 +1910,7 @@ dependencies = [
  "rust-embed",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tempfile",
  "time",
  "tokio",

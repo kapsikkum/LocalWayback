@@ -49,12 +49,22 @@ impl ServeSettings {
 
 /// Build the axum application.
 pub fn build_app(state: Arc<AppState>, settings: &ServeSettings) -> Router {
-    let api = Router::new()
+    let mut api = Router::new()
         .route("/healthz", get(healthz))
         .route("/readyz", get(readyz))
         .route("/metrics", get(metrics))
         .merge(crate::api::router())
         .with_state(state.clone());
+
+    if state.config.admin.enabled {
+        let admin_state = localwayback_admin::AdminState::new(
+            state.pool.clone(),
+            state.jobs.clone(),
+            Some(state.router.clone()),
+        );
+        api = api.merge(localwayback_admin::router(admin_state));
+    }
+
     let html = localwayback_ui::router(state);
     api.merge(html)
         .layer(middleware::from_fn(crate::auth::placeholder))
@@ -175,6 +185,12 @@ pub async fn serve(
         warn!(
             "auth.enabled = false: mutating /api/v1 routes are unauthenticated \
              (middleware slot is ready)"
+        );
+    }
+    if state.config.admin.enabled && !state.auth_enabled {
+        warn!(
+            "admin.enabled = true with auth.enabled = false: /api/v1/admin and \
+             /admin are unauthenticated and every mutation is audited as actor \"admin\""
         );
     }
     info!(%addr, "HTTP server listening");

@@ -82,6 +82,8 @@ pub struct Config {
     pub uploads: UploadConfig,
     #[serde(default)]
     pub preview: PreviewSettings,
+    #[serde(default)]
+    pub admin: AdminConfig,
 }
 
 impl Config {
@@ -823,6 +825,23 @@ impl PreviewSettings {
             }
         }
         Ok(())
+    }
+}
+
+/// Admin console policy.
+///
+/// Enabled by default for local, single-operator deployments. With
+/// `auth.enabled = false` every admin request acts as `admin`; the server logs
+/// a warning at startup so the exposure is never silent.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AdminConfig {
+    pub enabled: bool,
+}
+
+impl Default for AdminConfig {
+    fn default() -> Self {
+        Self { enabled: true }
     }
 }
 

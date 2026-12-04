@@ -1,0 +1,35 @@
+[package]
+name = "localwayback-admin"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish = false
+description = "LocalWayback admin queries, job control and JSON API"
+
+[lib]
+name = "localwayback_admin"
+path = "src/lib.rs"
+
+[dependencies]
+async-trait.workspace = true
+axum.workspace = true
+localwayback-core = { path = "../core" }
+localwayback-storage = { path = "../storage" }
+serde.workspace = true
+serde_json.workspace = true
+sqlx.workspace = true
+thiserror.workspace = true
+time.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+blake3.workspace = true
+hex.workspace = true
+http-body-util = "0.1"
+sha2.workspace = true
+tempfile.workspace = true
+tokio-util.workspace = true
+tower = { workspace = true, features = ["util"] }

@@ -1,0 +1,39 @@
+{% extends "base.html" %}
+{% import "partials/ui.html" as ui %}
+{% block title %}Blob inspector · LocalWayback{% endblock %}
+{% block content %}
+<div class="cols-side">
+{% include "admin/_subnav.html" %}
+<div class="stack-lg">
+<div class="page-head">
+<div>
+<h1 class="t-title">Blob inspector</h1>
+<p class="lede">Look up a blob by full BLAKE3 hash or a unique prefix. {{ total }} blobs are stored.</p>
+</div>
+</div>
+<section class="panel">
+<div class="panel-h"><h2><svg class="i"><use href="#i-search"/></svg>Lookup</h2></div>
+<div class="panel-b">
+<form class="row" method="get" action="/admin/blobs">
+<div class="field grow"><label class="label-t" for="f-hash">BLAKE3 hash or prefix</label><input class="input mono" id="f-hash" name="hash" value="{{ query }}" placeholder="9c02a1f4"></div>
+<button class="btn" type="submit">Inspect</button>
+</form>
+</div>
+</section>
+<section class="panel">
+<div class="panel-h"><h2><svg class="i"><use href="#i-database"/></svg>Recent blobs</h2></div>
+<div class="tbl-wrap">
+<table class="tbl">
+<thead><tr><th>Blob</th><th class="num">Size</th><th>MIME</th><th>Kind</th><th>Created</th></tr></thead>
+<tbody>
+{% for b in blobs %}
+<tr><td><a class="mono" href="/admin/blobs/{{ b.hash }}">{{ b.short }}</a></td><td class="num">{{ b.size }}</td><td class="mono t-xs">{{ b.mime }}</td><td>{{ b.kind }}</td><td class="t-xs">{{ b.created }}</td></tr>
+{% endfor %}
+</tbody>
+</table>
+</div>
+<div class="panel-f">{% if blobs.is_empty() %}No blobs yet. Upload or ingest something first.{% else %}Newest 20 blobs. Use the lookup form for any hash.{% endif %}</div>
+</section>
+</div>
+</div>
+{% endblock %}

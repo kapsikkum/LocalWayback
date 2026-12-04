@@ -8,109 +8,83 @@
 <div class="page-head">
 <div>
 <h1 class="t-title">Jobs</h1>
-<p class="lede">Every unit of background work is a row in the queue: ingest, crawl, replicate, scrub, preview. A failed job keeps its payload, its attempts and its log until you decide what happens next.</p>
+<p class="lede">Every unit of background work is a row in the queue. A failed job keeps its payload, attempts, timings and error until you retry or cancel it.</p>
 </div>
-<div class="row"><a class="btn" href="#"><svg class="i"><use href="#i-pause"/></svg>Pause queue</a><a class="btn" href="/admin/logs"><svg class="i"><use href="#i-file-text"/></svg>Logs</a></div>
+<div class="row"><a class="btn" href="/admin/logs"><svg class="i"><use href="#i-file-text"/></svg>Logs</a></div>
 </div>
 <section class="panel">
-<div class="panel-h"><h2><svg class="i"><use href="#i-filter"/></svg>Filter</h2><span class="t-xs t-3">22 jobs, 10 shown</span></div>
+<div class="panel-h"><h2><svg class="i"><use href="#i-filter"/></svg>Filter</h2><span class="t-xs t-3">{{ total_label }} jobs</span></div>
 <div class="panel-b stack">
-<div class="row-wrap"><a class="chip is-on" href="/jobs">All <span class="mono">22</span></a><a class="chip" href="/jobs">Running <span class="mono">6</span></a><a class="chip" href="/jobs">Waiting <span class="mono">14</span></a><a class="chip" href="/jobs">Failed <span class="mono">2</span></a><a class="chip" href="/jobs">Done, 24 h <span class="mono">311</span></a></div>
-<div class="grid-3">
-<div class="field"><label for="f-kind">Kind</label><select class="select" id="f-kind"><option>All kinds</option><option>ia_item_ingest</option><option>crawl_run</option><option>preview_render</option></select></div>
-<div class="field"><label for="f-origin">Origin</label><select class="select" id="f-origin"><option>Any origin</option><option>IA · item</option><option>crawl</option><option>upload</option></select></div>
-<div class="field"><label for="f-q">Target or job id</label><input class="input" id="f-q" placeholder="01JD9H4M7C"></div>
-</div>
+<div class="row-wrap"><a class="chip{% if status_filter == "" %} is-on{% endif %}" href="/jobs">All <span class="mono">{{ counts.all }}</span></a><a class="chip{% if status_filter == "running" %} is-on{% endif %}" href="/jobs?status=running">Running <span class="mono">{{ counts.running }}</span></a><a class="chip{% if status_filter == "queued" %} is-on{% endif %}" href="/jobs?status=queued">Waiting <span class="mono">{{ counts.waiting }}</span></a><a class="chip{% if status_filter == "failed" %} is-on{% endif %}" href="/jobs?status=failed">Failed <span class="mono">{{ counts.failed }}</span></a><a class="chip{% if status_filter == "succeeded" %} is-on{% endif %}" href="/jobs?status=succeeded">Done <span class="mono">{{ counts.done }}</span></a></div>
+<form class="grid-3" method="get" action="/jobs">
+<div class="field"><label for="f-status">Status</label><select class="select" id="f-status" name="status"><option value=""{% if status_filter == "" %} selected{% endif %}>Any status</option><option value="queued"{% if status_filter == "queued" %} selected{% endif %}>queued</option><option value="running"{% if status_filter == "running" %} selected{% endif %}>running</option><option value="succeeded"{% if status_filter == "succeeded" %} selected{% endif %}>succeeded</option><option value="failed"{% if status_filter == "failed" %} selected{% endif %}>failed</option><option value="dead"{% if status_filter == "dead" %} selected{% endif %}>dead</option><option value="cancelled"{% if status_filter == "cancelled" %} selected{% endif %}>cancelled</option></select></div>
+<div class="field"><label for="f-kind">Kind</label><select class="select" id="f-kind" name="kind"><option value="">Any kind</option>{% for k in kinds %}<option value="{{ k }}"{% if kind_filter == k.as_str() %} selected{% endif %}>{{ k }}</option>{% endfor %}</select></div>
+<div class="field"><label for="f-submit">&nbsp;</label><button class="btn" id="f-submit" type="submit">Apply filters</button></div>
+</form>
 </div>
 </section>
 <section class="panel">
-<div class="panel-h"><h2 id="h-queue"><svg class="i"><use href="#i-list"/></svg>Queue</h2><span class="t-xs t-3">oldest first within a state</span></div>
+<div class="panel-h"><h2 id="h-queue"><svg class="i"><use href="#i-list"/></svg>Queue</h2><span class="t-xs t-3">newest first</span></div>
 <div class="tbl-wrap">
 <table class="tbl tall">
-<thead><tr><th>Job</th><th>Target</th><th>Origin</th><th>State</th><th class="w-prog">Progress</th><th class="num">Attempt</th><th class="num">Age</th></tr></thead>
+<thead><tr><th>Job</th><th>Id</th><th>State</th><th class="w-prog">Progress</th><th class="num">Attempt</th><th class="num">Age</th></tr></thead>
 <tbody>
-{% for j in state.queue %}
-<tr class="{% if j.bad %}is-bad {% endif %}{% if j.selected %}is-selected{% endif %}"><td><a class="mono" href="#job">{{ j.kind }}</a><span class="sub mono">{{ j.id }}</span></td><td>{{ j.target }}<span class="sub">{{ j.sub }}</span></td><td>{% if j.origin_kind != "" %}{% call ui::origin(j.origin_kind, j.origin_label) %}{% else %}<span class="dim">not applicable</span>{% endif %}</td><td>{% call ui::status(j.status_class, j.status_label) %}</td><td>{% if j.has_pct %}<progress class="meter-ctl thin" value="{{ j.pct }}" max="100">{{ j.pct }}%</progress><span class="t-xs t-3">{{ j.note }}</span>{% else %}<span class="dim t-xs">{{ j.note }}</span>{% endif %}</td><td class="num">{{ j.attempt }}</td><td class="num">{{ j.age }}</td></tr>
+{% for j in jobs %}
+<tr class="{% if j.bad %}is-bad {% endif %}{% if j.selected %}is-selected{% endif %}"><td class="mono"><a href="/jobs?job={{ j.id }}">{{ j.kind }}</a></td><td class="mono t-xs"><a href="/jobs?job={{ j.id }}">{{ j.id }}</a></td><td>{% call ui::status(j.status_class, j.status_label) %}</td><td>{% if j.has_pct %}<progress class="meter-ctl thin" value="{{ j.pct }}" max="100">{{ j.pct }}%</progress><span class="t-xs t-3">{{ j.note }}</span>{% else %}<span class="dim t-xs">{{ j.note }}</span>{% endif %}</td><td class="num">{{ j.attempt }}</td><td class="num">{{ j.age }}</td></tr>
 {% endfor %}
 </tbody>
 </table>
 </div>
-<div class="panel-f">Concurrency limits: 4 IA downloads, 1 git mirror per source, 2 scrubs. A job that exhausts its attempts moves to Failed and stays until retried or cancelled.</div>
+<div class="panel-f">{% if jobs.is_empty() %}No jobs match this filter.{% else %}A job that exhausts its attempts moves to failed and stays until it is retried or cancelled.{% endif %}{% if let Some(cursor) = next_cursor %} <a href="/jobs?cursor={{ cursor }}">Older jobs</a>{% endif %}</div>
 </section>
+
+<section class="panel" aria-labelledby="h-kinds">
+<div class="panel-h"><h2 id="h-kinds"><svg class="i"><use href="#i-pause"/></svg>Kind controls</h2><span class="t-xs t-3">pause sets concurrency to zero; resume sets it to one</span></div>
+<div class="panel-b stack-sm">
+{% for k in kinds %}
+<div class="spread list-row"><span class="mono">{{ k }}</span><span class="row"><form method="post" action="/admin/jobs/kinds/{{ k }}/pause"><input type="hidden" name="next" value="/jobs"><button class="btn btn-sm" type="submit">Pause</button></form><form method="post" action="/admin/jobs/kinds/{{ k }}/resume"><input type="hidden" name="next" value="/jobs"><button class="btn btn-sm" type="submit">Resume</button></form></span></div>
+{% endfor %}
+{% if kinds.is_empty() %}<p class="t-2">No job kinds have run yet.</p>{% endif %}
+</div>
+</section>
+
+{% if let Some(j) = selected %}
 <section id="job" class="stack">
-<h2 class="section-title"><span class="row-3">preview_render <span class="mono t-xs t-3">01JD9H4M7C</span></span>{% call ui::status("bad", "failed, will retry") %}</h2>
+<h2 class="section-title"><span class="row-3">{{ j.kind }} <span class="mono t-xs t-3">{{ j.id }}</span></span>{% call ui::status(j.status_class, j.status_label) %}</h2>
 <div class="cols-aside">
 <div class="stack">
 <section class="panel">
-<div class="panel-h"><h2><svg class="i"><use href="#i-file-text"/></svg>Payload</h2><span class="t-xs t-3">immutable, hashed at enqueue</span></div>
-<div class="panel-b"><pre class="code">{
-  "kind": "preview_render",
-  "item": "01JD6F1B3X",
-  "blob": "blake3:9c02a1f4…7de7",
-  "derivative": "text",
-  "origin": "upload",
-  "limits": { "timeout_s": 10, "max_pages": 400 },
-  "enqueued_by": "ingest::upload"
-}</pre></div>
+<div class="panel-h"><h2><svg class="i"><use href="#i-file-text"/></svg>Payload</h2><span class="t-xs t-3">stored with the job row</span></div>
+<div class="panel-b"><pre class="code">{{ j.payload }}</pre></div>
 </section>
 <section class="panel">
-<div class="panel-h"><h2><svg class="i"><use href="#i-history"/></svg>Attempts</h2><span class="t-xs t-3">3 of 5 used</span></div>
+<div class="panel-h"><h2><svg class="i"><use href="#i-history"/></svg>Timings and attempts</h2><span class="t-xs t-3">{{ j.attempt }} attempts used</span></div>
 <div class="panel-b stack">
-<div class="tbl-wrap"><table class="tbl compact nowrap">
-<thead><tr><th class="num">#</th><th>Started</th><th class="num">Duration</th><th>Wait before</th><th>Result</th></tr></thead>
-<tbody>
-{% for a in state.attempts %}
-<tr><td class="num">{{ a.n }}</td><td class="mono">{{ a.started }}</td><td class="num">{{ a.duration }}</td><td>{{ a.wait }}</td><td>{% call ui::status(a.status_class, a.status_label) %}</td></tr>
-{% endfor %}
-</tbody>
-</table></div>
+<div class="tbl-wrap"><table class="tbl compact nowrap"><tbody>
+{% for t in j.timings %}<tr><td>{{ t.label }}</td><td class="mono">{{ t.value }}</td></tr>{% endfor %}
+</tbody></table></div>
+{% if let Some(error) = j.error %}<div class="alert s-bad-box"><svg class="i"><use href="#i-alert"/></svg><div class="grow"><b class="fw-5">Last error</b> <span class="t-2">{{ error }}</span></div></div>{% endif %}
 </div>
 </section>
 <section class="panel">
-<div class="panel-h"><h2><svg class="i"><use href="#i-file-text"/></svg>Job log</h2><span class="t-xs t-3">kept 90 days</span></div>
-<div class="panel-b"><div class="log"><div class="logline"><span class="ts">13:52:34.118</span><span class="lv">INFO</span><span class="mod">jobs</span><span class="msg">claimed preview_render 01JD9H4M7C attempt 3</span></div><div class="logline"><span class="ts">13:52:34.140</span><span class="lv">INFO</span><span class="mod">preview::pdf</span><span class="msg">pdftotext -layout on 212 MiB input, 48 pages</span></div><div class="logline warn"><span class="ts">13:52:44.141</span><span class="lv">WARN</span><span class="mod">preview::pdf</span><span class="msg">pdftotext timed out after 10 s, killed</span></div><div class="logline err"><span class="ts">13:52:44.143</span><span class="lv">ERROR</span><span class="mod">jobs</span><span class="msg">attempt 3 of 5 failed; next attempt 14:14:34</span></div></div></div>
-<div class="panel-f">Attempt 3 only. <a href="/admin/logs">Open the full log</a></div>
+<div class="panel-h"><h2><svg class="i"><use href="#i-activity"/></svg>Progress</h2></div>
+<div class="panel-b"><pre class="code">{{ j.progress }}</pre></div>
 </section>
 </div>
 <aside class="stack">
 <section class="panel">
 <div class="panel-h"><h2><svg class="i"><use href="#i-zap"/></svg>Actions</h2></div>
 <div class="panel-b stack">
-<div class="row-wrap"><a class="btn btn-primary" href="#"><svg class="i"><use href="#i-refresh"/></svg>Retry now</a><a class="btn btn-danger" href="#"><svg class="i"><use href="#i-x"/></svg>Cancel job</a></div>
-<p class="hint">Retry runs the same payload and counts as attempt 4. Steps that already wrote their output are skipped. Cancel keeps the log and the attempts.</p>
-<div class="row-wrap"><span class="btn btn-sm" aria-disabled="true">Skip this derivative</span><span class="hint">Needs the curator role on the item</span></div>
-</div>
-</section>
-<section class="panel">
-<div class="panel-h"><h2><svg class="i"><use href="#i-activity"/></svg>Progress</h2>{% call ui::status("none", "idle") %}</div>
-<div class="panel-b stack">
-<div>
-<div class="spread"><span>Pages extracted</span><span class="t-num">0 / 48</span></div>
-<progress class="meter-ctl thin mt-1" value="0" max="100">0%</progress>
-</div>
-<div>
-<div class="spread"><span>Thumbnails</span><span class="t-num">0 / 1</span></div>
-<progress class="meter-ctl thin mt-1" value="0" max="100">0%</progress>
-</div>
-<p class="hint">Progress resets with each attempt. The next attempt starts at 14:14:34.</p>
-</div>
-</section>
-<section class="panel">
-<div class="panel-h"><h2><svg class="i"><use href="#i-network"/></svg>Progress events</h2>{% call ui::status("ok", "connected") %}</div>
-<div class="panel-b stack">
-<div class="tbl-wrap"><table class="tbl compact">
-<tbody>
-{% for e in state.progress_events %}
-<tr><td class="mono">{{ e.time }}</td><td><span class="mono">{{ e.kind }}</span><span class="sub">{{ e.sub }}</span></td></tr>
-{% endfor %}
-</tbody>
-</table></div>
-<p class="hint"><span class="mono">GET /api/v1/jobs/01JD9H4M7C/events</span> as <span class="mono">text/event-stream</span>. A dropped connection resumes from <span class="mono">Last-Event-ID</span>; events replay from the job log.</p>
+{% if j.retry_allowed %}<form method="post" action="/admin/jobs/{{ j.id }}/retry"><input type="hidden" name="next" value="{{ j.next }}"><button class="btn btn-primary" type="submit"><svg class="i"><use href="#i-refresh"/></svg>Retry now</button></form>{% endif %}
+{% if j.cancel_allowed %}<form method="post" action="/admin/jobs/{{ j.id }}/cancel"><input type="hidden" name="next" value="{{ j.next }}"><button class="btn btn-danger" type="submit"><svg class="i"><use href="#i-x"/></svg>Cancel job</button></form>{% endif %}
+{% if !j.retry_allowed && !j.cancel_allowed %}<p class="hint">This job is {{ j.status_label }}; no action is available.</p>{% endif %}
+<p class="hint">Retry clears the attempt counter and requeues the same payload. Cancel keeps the row and its error for the audit trail.</p>
 </div>
 </section>
 </aside>
 </div>
 </section>
+{% endif %}
 </div>
 </div>
 {% endblock %}

@@ -8,6 +8,7 @@ members = [
     "crates/preview",
     "crates/app",
     "crates/ui",
+    "crates/admin",
     "crates/testing",
 ]
 resolver = "3"

@@ -10,30 +10,32 @@
 <div class="page-head mb-0">
   <div>
     <h1 class="t-title">Overview</h1>
-    <p class="lede t-sm">squareeyes · localwayback 0.1.0 · up 18 days 4 hours · SQLite 2.4 GiB · instance <span class="mono">01JD4ZQ8M2</span></p>
+    <p class="lede t-sm">{{ service_line }}</p>
   </div>
   <div class="row">
-    <a class="btn" href="#"><svg class="i"><use href="#i-shield"/></svg>Run scrub</a>
-    <a class="btn" href="#"><svg class="i"><use href="#i-pause"/></svg>Pause ingest</a>
+    <form method="post" action="/admin/integrity/scrub"><input type="hidden" name="next" value="/admin"><button class="btn" type="submit"><svg class="i"><use href="#i-shield"/></svg>Run scrub</button></form>
+    <form method="post" action="/admin/integrity/doctor"><input type="hidden" name="next" value="/admin"><button class="btn" type="submit"><svg class="i"><use href="#i-scan"/></svg>Doctor</button></form>
   </div>
 </div>
 
+{% if !alerts.is_empty() %}
 <section aria-label="Alerts" class="stack-sm">
-{% for a in state.alerts %}
+{% for a in alerts %}
   <div class="alert {{ a.box_class }}"><svg class="i"><use href="#i-alert"/></svg>
-    <div class="grow"><b class="fw-5">{{ a.title }}</b> <span class="t-2">{{ a.body }}</span></div>{% if a.action != "" %}<a class="btn btn-sm" href="{{ a.href }}">{{ a.action }}</a>{% endif %}</div>
+    <div class="grow"><b class="fw-5">{{ a.title }}</b> <span class="t-2">{{ a.body }}</span></div><a class="btn btn-sm" href="{{ a.href }}">{{ a.action }}</a></div>
 {% endfor %}
 </section>
+{% endif %}
 
 <section aria-label="Key figures" class="grid-4">
-{% for s in state.overview_stats %}
+{% for s in stats %}
   <div class="stat"><div class="lbl">{{ s.label }}</div><div class="fig t-fig">{{ s.fig }}</div><div class="delta">{{ s.delta }}</div></div>
 {% endfor %}
 </section>
 
 <section class="panel" id="tiers" aria-labelledby="h-tiers">
-  <div class="panel-h"><h2 id="h-tiers"><svg class="i"><use href="#i-layers"/></svg>Storage tiers</h2><span class="t-xs t-3">hot, then warm, then cold. Reads prefer the lowest priority number that holds a present replica.</span></div>
-{% for t in state.tiers %}
+  <div class="panel-h"><h2 id="h-tiers"><svg class="i"><use href="#i-layers"/></svg>Storage tiers</h2><span class="t-xs t-3">Reads prefer the lowest priority number that holds a present replica.</span></div>
+{% for t in tiers %}
   <div class="tier-row">
     <div><div class="nm">{{ t.name }}</div><div class="t-xs t-3 mt-1">{{ t.sub }}</div><div class="mt-2">{% call ui::status(t.status_class, t.status_label) %}</div></div>
     <div>
@@ -42,84 +44,72 @@
       <div class="meter-shell mt-2"><progress class="meter-ctl{% if t.warn %} warn{% endif %}" value="{{ t.pct }}" max="100">{{ t.pct }}%</progress>{% if t.low > 0 %}<span class="tick tick-{{ t.low }}"></span>{% endif %}<span class="tick tick-{{ t.high }}"></span></div>
       <div class="meter-scale"><span class="l">0</span>{% if t.low > 0 %}<span class="pos-{{ t.low }}">low {{ t.low }}</span>{% endif %}<span class="pos-{{ t.high }}">high {{ t.high }}</span><span class="r">100</span></div>
 {% else %}
-      <progress class="meter-ctl mt-2" value="{{ t.pct }}" max="100">{{ t.pct }}%</progress>
       <div class="t-xs t-3 mt-2">{{ t.bar_note }}</div>
 {% endif %}
     </div>
     <div class="replica-grid">{% for p in t.stats %}<span>{{ p.k }}</span><b>{{ p.v }}</b>{% endfor %}</div>
   </div>
 {% endfor %}
+{% if tiers.is_empty() %}<div class="panel-b t-2">No tiers are registered. Run the server once to apply the configured tier list.</div>{% endif %}
 </section>
 
 <section class="panel" aria-labelledby="h-jobs">
   <div class="panel-h">
     <h2 id="h-jobs"><svg class="i"><use href="#i-list"/></svg>Job queue</h2>
-    <div class="row-wrap"><a class="chip is-on" href="/jobs">All <span class="mono">22</span></a><a class="chip" href="/jobs">Running <span class="mono">6</span></a><a class="chip" href="/jobs">Waiting <span class="mono">14</span></a><a class="chip" href="/jobs">Failed <span class="mono">2</span></a></div>
+    <div class="row-wrap"><a class="chip is-on" href="/jobs">All <span class="mono">{{ job_counts.all }}</span></a><a class="chip" href="/jobs?status=running">Running <span class="mono">{{ job_counts.running }}</span></a><a class="chip" href="/jobs?status=queued">Waiting <span class="mono">{{ job_counts.waiting }}</span></a><a class="chip" href="/jobs?status=failed">Failed <span class="mono">{{ job_counts.failed }}</span></a></div>
   </div>
   <div class="tbl-wrap">
   <table class="tbl tall">
-    <thead><tr><th>Job</th><th>Target</th><th>Origin</th><th>State</th><th class="w-prog">Progress</th><th class="num">Attempt</th><th class="num">Age</th></tr></thead>
+    <thead><tr><th>Job</th><th>Id</th><th>State</th><th class="w-prog">Progress</th><th class="num">Attempt</th><th class="num">Age</th></tr></thead>
     <tbody>
-{% for j in state.overview_jobs %}
-      <tr{% if j.bad %} class="is-bad"{% endif %}><td class="mono">{{ j.kind }}</td><td>{{ j.target }}<span class="sub">{{ j.sub }}</span></td><td>{% if j.origin_kind != "" %}{% call ui::origin(j.origin_kind, j.origin_label) %}{% else %}<span class="dim">not applicable</span>{% endif %}</td><td>{% call ui::status(j.status_class, j.status_label) %}</td><td>{% if j.has_pct %}<progress class="meter-ctl thin" value="{{ j.pct }}" max="100">{{ j.pct }}%</progress><span class="t-xs t-3">{{ j.note }}</span>{% else %}<span class="dim t-xs">{{ j.note }}</span>{% endif %}</td><td class="num">{{ j.attempt }}</td><td class="num">{{ j.age }}</td></tr>
+{% for j in jobs %}
+      <tr{% if j.bad %} class="is-bad"{% endif %}><td class="mono"><a href="/jobs?job={{ j.id }}">{{ j.kind }}</a></td><td class="mono t-xs">{{ j.id }}</td><td>{% call ui::status(j.status_class, j.status_label) %}</td><td>{% if j.has_pct %}<progress class="meter-ctl thin" value="{{ j.pct }}" max="100">{{ j.pct }}%</progress><span class="t-xs t-3">{{ j.note }}</span>{% else %}<span class="dim t-xs">{{ j.note }}</span>{% endif %}</td><td class="num">{{ j.attempt }}</td><td class="num">{{ j.age }}</td></tr>
 {% endfor %}
     </tbody>
   </table>
   </div>
-  <div class="panel-f spread"><span>Showing 8 of 22 jobs. Concurrency limits: 4 IA downloads, 1 git mirror per source, 2 scrubs.</span><a href="/jobs">Open job queue</a></div>
+  <div class="panel-f spread"><span>{{ job_counts.all }} jobs in the queue.</span><a href="/jobs">Open job queue</a></div>
 </section>
 
 <div class="cols-aside aside-380">
 
-<section class="panel" aria-labelledby="h-crawl">
-  <div class="panel-h"><h2 id="h-crawl"><svg class="i"><use href="#i-network"/></svg>Crawl run cr_01JC4</h2><div class="row">{% call ui::status("run", "running") %}<a class="btn btn-sm" href="#"><svg class="i"><use href="#i-pause"/></svg>Pause</a><a class="btn btn-sm btn-danger" href="#">Cancel run</a></div></div>
-  <div class="panel-b stack">
-    <div class="spread"><div><div class="t-sm t-2">Seed</div><div class="t-h">pixelpete.example.org, prefix match, depth 6</div></div><div class="ta-r"><div class="t-sm t-2">Fetching now</div><div class="mono t-xs">/dead/tapes/1977/cornell-d2.html</div></div></div>
-    <div class="grid-3">
-      <div><div class="spread t-sm"><span>Pages</span><span class="mono t-xs">1,284 / 2,000</span></div><progress class="meter-ctl thin mt-1" value="64" max="100">64%</progress></div>
-      <div><div class="spread t-sm"><span>Bytes</span><span class="mono t-xs">412 MiB / 5 GiB</span></div><progress class="meter-ctl thin mt-1" value="8" max="100">8%</progress></div>
-      <div><div class="spread t-sm"><span>Time</span><span class="mono t-xs">18:42 / 60:00</span></div><progress class="meter-ctl thin mt-1" value="31" max="100">31%</progress></div>
-    </div>
-    <div class="t-sm t-2">Fetched 1,284: 1,201 ok, 41 redirects, 36 client errors, 2 server errors, 4 failures. 412 URLs waiting in the frontier. 17 new blobs, 1,103 duplicates of earlier captures.</div>
-    <table class="tbl compact">
-      <thead><tr><th>Host</th><th class="num">Delay</th><th class="num">Bytes today</th><th>Circuit</th></tr></thead>
-      <tbody>
-        <tr><td class="mono">pixelpete.example.org</td><td class="num">1.0 s</td><td class="num">388 MiB</td><td>{% call ui::status("ok", "closed") %}</td></tr>
-        <tr><td class="mono">cdn.pixelpete.example.org</td><td class="num">1.0 s</td><td class="num">24 MiB</td><td>{% call ui::status("ok", "closed") %}</td></tr>
-        <tr><td class="mono">fonts.example.net</td><td class="num">4.0 s</td><td class="num">0 MiB</td><td>{% call ui::status("warn", "open, 18 min left") %}</td></tr>
-      </tbody>
-    </table>
-  </div>
-</section>
-
 <section class="panel" aria-labelledby="h-origin">
-  <div class="panel-h"><h2 id="h-origin"><svg class="i"><use href="#i-layers"/></svg>Origin coverage</h2><span class="t-xs t-3">bytes</span></div>
+  <div class="panel-h"><h2 id="h-origin"><svg class="i"><use href="#i-layers"/></svg>Origin coverage</h2><span class="t-xs t-3">items / bytes</span></div>
   <div class="panel-b stack-sm">
-    <div class="bar-stack" role="img" aria-label="Bytes by origin">{% for c in state.coverage %}<i class="o-{{ c.kind }} {{ c.bar }}"></i>{% endfor %}</div>
+    <div class="bar-stack" role="img" aria-label="Bytes by origin">{% for c in origins %}<i class="o-{{ c.css }} {{ c.bar }}"></i>{% endfor %}</div>
     <table class="tbl mt-3"><tbody>
-{% for c in state.coverage %}
-      <tr><td class="pl-0">{% call ui::origin(c.kind, c.label) %}</td><td class="num">{{ c.items }}</td><td class="num">{{ c.bytes }}</td></tr>
+{% for c in origins %}
+      <tr><td class="pl-0">{% call ui::origin(c.css, c.label) %}</td><td class="num">{{ c.items }}</td><td class="num">{{ c.bytes }}</td></tr>
 {% endfor %}
     </tbody></table>
+{% if origins.is_empty() %}<p class="t-2">No items yet.</p>{% endif %}
   </div>
-  <div class="panel-f">No items with an unmapped origin.</div>
+  <div class="panel-f">Every item records its origin at ingest; the value is never rewritten.</div>
+</section>
+
+<section class="panel" aria-labelledby="h-placeholder">
+  <div class="panel-h"><h2 id="h-placeholder"><svg class="i"><use href="#i-network"/></svg>Crawler and ingest</h2></div>
+  <div class="panel-b stack">
+    <p class="t-2">Crawler activity, throttling and ingest throughput are not implemented yet (Phase 5). No figures are shown here.</p>
+    <a class="btn btn-sm" href="/admin/crawl">Open crawler</a>
+  </div>
 </section>
 
 </div>
 
 <section class="panel" id="fixity" aria-labelledby="h-fix">
-  <div class="panel-h"><h2 id="h-fix"><svg class="i"><use href="#i-shield"/></svg>Fixity and verification failures <span class="mono t-xs t-3">5</span></h2><a class="btn btn-sm" href="#">Verify all now</a></div>
+  <div class="panel-h"><h2 id="h-fix"><svg class="i"><use href="#i-shield"/></svg>Replica problems</h2><a class="btn btn-sm" href="/admin/integrity">Open integrity</a></div>
   <div class="tbl-wrap">
   <table class="tbl tall">
-    <thead><tr><th>Item</th><th>Origin</th><th>Where</th><th>Problem</th><th>Found</th><th>Action</th></tr></thead>
+    <thead><tr><th>Blob</th><th>Tier</th><th>State</th><th>Problem</th><th>Updated</th></tr></thead>
     <tbody>
-{% for f in state.fixity %}
-      <tr{% if loop.index == 1 %} class="is-bad"{% endif %}><td><a href="#">{{ f.item }}</a><span class="sub">{{ f.sub }}</span></td><td>{% call ui::origin(f.origin_kind, f.origin_label) %}</td><td class="mono t-xs">{{ f.place }}</td><td>{% call ui::status(f.problem_class, f.problem_label) %}<span class="sub">{{ f.problem_sub }}</span></td><td class="t-xs"><span class="nw">{{ f.found }}</span></td><td><a class="btn btn-sm" href="#">{{ f.action_label }}</a></td></tr>
+{% for p in problems %}
+      <tr class="is-bad"><td><a class="mono" href="/admin/blobs/{{ p.blob }}">{{ p.short }}</a></td><td>{{ p.tier }}</td><td>{% call ui::status(p.state_class, p.state_label) %}</td><td class="t-xs">{{ p.error }}</td><td class="t-xs">{{ p.updated }}</td></tr>
 {% endfor %}
     </tbody>
   </table>
   </div>
-  <div class="panel-f">Upstream mismatches quarantine the blob and are never repaired automatically. Replica problems heal from a healthy replica.</div>
+  <div class="panel-f">{% if problems.is_empty() %}No corrupt or missing replicas are recorded.{% else %}Repairs copy from a verified replica; upstream mismatches stay quarantined.{% endif %}</div>
 </section>
 
 </div>

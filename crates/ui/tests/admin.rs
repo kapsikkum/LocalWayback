@@ -1,14 +1,25 @@
-//! Admin shard tests: every route renders with chrome, escaping works, the CSP
-//! is safe and every internal link points at something real.
+//! Admin console tests: real data, real mutations, honest placeholders, CSP.
+
+use std::sync::Arc;
+use std::time::Duration;
 
 use axum::Router;
 use axum::body::{Body, to_bytes};
-use axum::http::{Request, StatusCode, header};
+use axum::http::{HeaderMap, Request, StatusCode, header};
+use localwayback_app::AppState;
+use localwayback_core::config::{Config, DatabaseConfig};
+use localwayback_core::db;
+use localwayback_core::jobs::JobQueue;
+use localwayback_core::repos::blobs::{self, NewBlob};
+use localwayback_core::repos::items::{self, NewItem};
+use localwayback_core::repos::replicas;
+use localwayback_ingest::IngestService;
+use localwayback_storage::StorageRouter;
 use localwayback_ui::admin::{router, static_router};
+use sha2::Digest;
+use tempfile::TempDir;
 use tower::ServiceExt;
 
-/// Routes this shard owns. `/admin/blobs/latest` is the alias the subnav uses;
-/// any other blob hash is dynamic and checked separately.
 const ROUTES: &[&str] = &[
     "/admin",
     "/admin/users",
@@ -16,6 +27,7 @@ const ROUTES: &[&str] = &[
     "/admin/backups",
     "/admin/config",
     "/admin/logs",
+    "/admin/blobs",
     "/admin/blobs/latest",
     "/admin/crawl",
     "/admin/integrity",
@@ -25,8 +37,6 @@ const ROUTES: &[&str] = &[
     "/preferences",
 ];
 
-/// Internal links that belong to sibling shards or the core router. They must
-/// exist in the final app; the shard only needs to spell them consistently.
 const CORE_HREFS: &[&str] = &[
     "/",
     "/web",
@@ -39,18 +49,76 @@ const CORE_HREFS: &[&str] = &[
     "/static/shard.css",
 ];
 
-fn app() -> Router {
-    router().merge(static_router())
+struct Env {
+    _dir: TempDir,
+    state: Arc<AppState>,
+    queue: Arc<JobQueue>,
 }
 
-async fn get(uri: &str) -> (StatusCode, String, axum::http::HeaderMap) {
-    let response = app()
-        .oneshot(
-            Request::builder()
-                .uri(uri)
-                .body(Body::empty())
-                .expect("request builds"),
-        )
+async fn env() -> Env {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut config = Config {
+        database: DatabaseConfig {
+            url: format!("sqlite://{}", dir.path().join("ui.db").display()),
+            max_connections: 4,
+        },
+        ..Config::default()
+    };
+    config.storage.data_dir = dir.path().join("data");
+    config.storage.tiers[0].root = Some(dir.path().join("hot"));
+    config.validate().expect("config");
+    std::fs::create_dir_all(&config.storage.data_dir).expect("data dir");
+
+    let pool = db::connect(&config.database).await.expect("connect");
+    db::migrate(&pool).await.expect("migrate");
+    db::ensure_instance_meta(&pool).await.expect("meta");
+    let queue = Arc::new(JobQueue::new(
+        pool.clone(),
+        "ui-test",
+        Duration::from_secs(60),
+    ));
+    let router = Arc::new(
+        StorageRouter::new(&config.storage, pool.clone(), Some(queue.clone()))
+            .await
+            .expect("router"),
+    );
+    let data_dir = config.storage.data_dir.clone();
+    let ingest = IngestService::new(
+        pool.clone(),
+        router.clone(),
+        &data_dir,
+        config.uploads.clone(),
+    )
+    .expect("ingest");
+    let state = AppState::new(
+        pool,
+        router,
+        ingest,
+        Arc::new(config),
+        data_dir,
+        false,
+        Some(queue.clone()),
+        None,
+    );
+    Env {
+        _dir: dir,
+        state,
+        queue,
+    }
+}
+
+fn app(state: Arc<AppState>) -> Router {
+    router(state).merge(static_router())
+}
+
+async fn get_with(app: &Router, uri: &str, headers: HeaderMap) -> (StatusCode, String, HeaderMap) {
+    let mut builder = Request::builder().uri(uri);
+    for (name, value) in headers.iter() {
+        builder = builder.header(name, value);
+    }
+    let response = app
+        .clone()
+        .oneshot(builder.body(Body::empty()).expect("request"))
         .await
         .expect("router responds");
     let status = response.status();
@@ -65,10 +133,72 @@ async fn get(uri: &str) -> (StatusCode, String, axum::http::HeaderMap) {
     )
 }
 
+async fn get(app: &Router, uri: &str) -> (StatusCode, String, HeaderMap) {
+    get_with(app, uri, HeaderMap::new()).await
+}
+
+async fn post_form(app: &Router, uri: &str, body: &str) -> (StatusCode, HeaderMap) {
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(uri)
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Body::from(body.to_string()))
+                .expect("request"),
+        )
+        .await
+        .expect("router responds");
+    (response.status(), response.headers().clone())
+}
+
+async fn seed_item(env: &Env, data: &[u8], title: &str) -> String {
+    let hash = blake3::hash(data).to_hex().to_string();
+    let sha256 = hex::encode(sha2::Sha256::digest(data));
+    let now = localwayback_core::ids::now_ms();
+    blobs::upsert(
+        &env.state.pool,
+        &NewBlob {
+            blake3_hex: hash.clone(),
+            sha256_hex: sha256,
+            size_bytes: data.len() as u64,
+            mime: Some("text/plain".to_string()),
+            media_kind: "text".to_string(),
+            format_id: None,
+        },
+        now,
+    )
+    .await
+    .expect("blob");
+    replicas::upsert_present(
+        &env.state.pool,
+        &hash,
+        "hot",
+        &format!("blobs/test/{hash}"),
+        data.len() as u64,
+        now,
+    )
+    .await
+    .expect("replica");
+    let item = NewItem {
+        primary_blob_hash: Some(hash.clone()),
+        size_bytes: Some(data.len() as i64),
+        media_kind: Some("text".to_string()),
+        mime: Some("text/plain".to_string()),
+        ..NewItem::new(title, "upload", "upload")
+    };
+    items::insert(&env.state.pool, &item).await.expect("item");
+    hash
+}
+
 #[tokio::test]
 async fn every_admin_route_renders_with_chrome() {
+    let env = env().await;
+    seed_item(&env, b"seed", "Seed item").await;
+    let app = app(env.state.clone());
     for route in ROUTES {
-        let (status, body, headers) = get(route).await;
+        let (status, body, headers) = get(&app, route).await;
         assert_eq!(status, StatusCode::OK, "{route} should be 200");
         assert!(body.len() > 1_000, "{route} has real content");
         assert!(body.contains("<!doctype html>"), "{route} is a document");
@@ -101,8 +231,11 @@ async fn every_admin_route_renders_with_chrome() {
 
 #[tokio::test]
 async fn no_inline_script_or_style_anywhere() {
+    let env = env().await;
+    seed_item(&env, b"seed", "Seed item").await;
+    let app = app(env.state.clone());
     for route in ROUTES {
-        let (_, body, _) = get(route).await;
+        let (_, body, _) = get(&app, route).await;
         assert!(
             !body.contains("style="),
             "{route} must not use a style attribute"
@@ -119,22 +252,32 @@ async fn no_inline_script_or_style_anywhere() {
 }
 
 #[tokio::test]
-async fn fixture_script_tag_is_escaped() {
-    let (status, body, _) = get("/admin/audit").await;
+async fn audit_rows_are_escaped() {
+    let env = env().await;
+    localwayback_core::repos::audit::append(
+        &env.state.pool,
+        "tester",
+        "item.origin.corrected",
+        Some("item"),
+        Some("01ABC"),
+        Some("<script>alert('review')</script>"),
+        Some("10.0.0.1"),
+    )
+    .await
+    .expect("audit");
+    let app = app(env.state.clone());
+    let (status, body, _) = get(&app, "/admin/audit").await;
     assert_eq!(status, StatusCode::OK);
-    assert!(
-        body.contains("&#60;script&#62;"),
-        "fixture markup must be escaped"
-    );
-    assert!(
-        !body.contains("<script>alert"),
-        "fixture markup must never be injected as HTML"
-    );
+    assert!(body.contains("tester"));
+    assert!(body.contains("&#60;script&#62;") || body.contains("&lt;script&gt;"));
+    assert!(!body.contains("<script>alert"));
 }
 
 #[tokio::test]
 async fn unknown_blob_hash_is_404_with_chrome() {
-    let (status, body, _) = get("/admin/blobs/deadbeef").await;
+    let env = env().await;
+    let app = app(env.state.clone());
+    let (status, body, _) = get(&app, "/admin/blobs/deadbeef").await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert!(body.contains("data-theme=\"light\""));
     assert!(body.contains("Skip to content"));
@@ -143,36 +286,132 @@ async fn unknown_blob_hash_is_404_with_chrome() {
 }
 
 #[tokio::test]
-async fn blob_prefix_resolves() {
-    let (status, body, _) = get("/admin/blobs/9c02a1f4").await;
+async fn blob_page_uses_real_identity_and_tier_names() {
+    let env = env().await;
+    let hash = seed_item(&env, b"hello blob", "hello.txt").await;
+    let app = app(env.state.clone());
+    let (status, body, _) = get(&app, &format!("/admin/blobs/{}", &hash[..8])).await;
     assert_eq!(status, StatusCode::OK);
-    assert!(body.contains("9c02a1…7de7"));
+    assert!(body.contains(&hash), "full BLAKE3 identity is shown");
+    assert!(body.contains("10 B"), "real byte size is shown");
+    assert!(body.contains("hot"), "real tier name is shown");
+    assert!(body.contains("hello.txt"), "real referencing item is shown");
+    assert!(!body.contains("nightowl"), "no fixture blob leaks in");
+    assert!(!body.contains("9c02a1…7de7"), "no fixture hash leaks in");
+    assert!(!body.contains("2.1 GiB"), "no fixture size leaks in");
 }
 
 #[tokio::test]
-async fn theme_query_overrides_server_theme() {
-    let (_, dark, _) = get("/admin?theme=dark").await;
+async fn overview_counts_real_items_and_bytes() {
+    let env = env().await;
+    seed_item(&env, b"aaaaaaaaaa", "One").await;
+    seed_item(&env, b"bbbbbbbbbbbbbbbbbbbb", "Two").await;
+    seed_item(&env, b"cccccccccccccccccccccccccccccc", "Three").await;
+    let app = app(env.state.clone());
+    let (status, body, _) = get(&app, "/admin").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains("Items"));
+    assert!(body.contains(">3<"), "item count is real");
+    assert!(body.contains("60 B"), "byte total is real and non-zero");
+    assert!(!body.contains("48,213"), "no fixture item count");
+}
+
+#[tokio::test]
+async fn job_detail_retry_and_cancel_forms_work() {
+    let env = env().await;
+    let id = env
+        .queue
+        .enqueue("preview_render", &serde_json::json!({"item": "01ABC"}), 0)
+        .await
+        .expect("enqueue");
+    env.queue
+        .fail(&id, "pdftotext timed out")
+        .await
+        .expect("fail");
+    let app = app(env.state.clone());
+
+    let (status, body, _) = get(&app, &format!("/jobs?job={id}")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains("preview_render"));
+    assert!(body.contains(&id));
+    assert!(body.contains("pdftotext timed out"));
+    assert!(body.contains(&format!("/admin/jobs/{id}/retry")));
+
+    let (status, headers) = post_form(
+        &app,
+        &format!("/admin/jobs/{id}/retry"),
+        &format!("next=%2Fjobs%3Fjob%3D{id}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert_eq!(
+        headers.get(header::LOCATION).and_then(|v| v.to_str().ok()),
+        Some(format!("/jobs?job={id}").as_str())
+    );
+    let row = env.queue.get(&id).await.expect("get").expect("job");
+    assert_eq!(row.status, "queued");
+
+    let second = env
+        .queue
+        .enqueue("preview_render", &serde_json::json!({"item": "01DEF"}), 0)
+        .await
+        .expect("enqueue");
+    let (status, _) = post_form(
+        &app,
+        &format!("/admin/jobs/{second}/cancel"),
+        &format!("next=%2Fjobs%3Fjob%3D{second}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    let row = env.queue.get(&second).await.expect("get").expect("job");
+    assert_eq!(row.status, "cancelled");
+
+    let (status, body, _) = get(&app, "/admin/audit?action=job.*").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains("job.retry"));
+    assert!(body.contains("job.cancel"));
+}
+
+#[tokio::test]
+async fn theme_query_and_cookie_and_preferences_post() {
+    let env = env().await;
+    let app = app(env.state.clone());
+
+    let (_, dark, _) = get(&app, "/admin?theme=dark").await;
     assert!(dark.contains("data-theme=\"dark\""));
     assert!(dark.contains("Switch to light theme"));
 
-    let (_, light, _) = get("/admin?theme=light").await;
+    let (_, light, _) = get(&app, "/admin?theme=light").await;
     assert!(light.contains("data-theme=\"light\""));
     assert!(light.contains("Switch to dark theme"));
-}
 
-#[tokio::test]
-async fn preferences_offer_light_dark_system() {
-    let (status, body, _) = get("/preferences").await;
+    let (status, body, _) = get(&app, "/preferences").await;
     assert_eq!(status, StatusCode::OK);
     assert!(body.contains("value=\"light\""));
     assert!(body.contains("value=\"dark\""));
     assert!(body.contains("value=\"system\""));
+
+    let (status, headers) = post_form(&app, "/preferences", "theme=dark").await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    let cookie = headers
+        .get(header::SET_COOKIE)
+        .and_then(|value| value.to_str().ok())
+        .expect("theme cookie is set by the server");
+    assert!(cookie.contains("lw_theme=dark"), "{cookie}");
+
+    let mut cookies = HeaderMap::new();
+    cookies.insert(header::COOKIE, "lw_theme=dark".parse().expect("cookie"));
+    let (_, with_cookie, _) = get_with(&app, "/admin", cookies).await;
+    assert!(with_cookie.contains("data-theme=\"dark\""));
 }
 
 #[tokio::test]
 async fn every_internal_href_is_routable() {
+    let env = env().await;
+    seed_item(&env, b"seed", "Seed item").await;
+    let app = app(env.state.clone());
     for route in ROUTES {
-        let (_, body, _) = get(route).await;
+        let (_, body, _) = get(&app, route).await;
         for href in hrefs(&body) {
             if !href.starts_with('/') {
                 continue;
@@ -181,6 +420,8 @@ async fn every_internal_href_is_routable() {
             let known = ROUTES.contains(&path)
                 || CORE_HREFS.contains(&path)
                 || path.starts_with("/admin/blobs/")
+                || path.starts_with("/admin/jobs/")
+                || path.starts_with("/items/")
                 || path.starts_with("/git/")
                 || path.starts_with("/web/")
                 || path.starts_with("/torrents/");
@@ -191,7 +432,9 @@ async fn every_internal_href_is_routable() {
 
 #[tokio::test]
 async fn stylesheets_are_served_and_the_design_system_is_untouched() {
-    let (status, body, headers) = get("/static/design-system.css").await;
+    let env = env().await;
+    let app = app(env.state.clone());
+    let (status, body, headers) = get(&app, "/static/design-system.css").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
         headers
@@ -207,7 +450,7 @@ async fn stylesheets_are_served_and_the_design_system_is_untouched() {
     );
     assert!(body.len() > 20_000, "stylesheets look truncated");
 
-    let (status, shard, _) = get("/static/shard.css").await;
+    let (status, shard, _) = get(&app, "/static/shard.css").await;
     assert_eq!(status, StatusCode::OK);
     assert!(shard.contains(".meter-ctl"));
     assert!(

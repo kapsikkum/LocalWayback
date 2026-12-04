@@ -1,8 +1,8 @@
 //! LocalWayback server-rendered archive UI.
 //!
 //! Reader screens are driven by the real repositories through the shared
-//! `AppState`. Admin and content screens still render fixture data and are
-//! isolated in `admin.rs` / `content.rs` until their backends land.
+//! `AppState`. Admin screens use `localwayback-admin`; content screens still
+//! render fixture data and are isolated in `content.rs` until their backends land.
 
 pub mod admin;
 pub mod content;
@@ -24,7 +24,7 @@ pub use routes::fallback;
 pub fn router(state: Arc<AppState>) -> Router {
     routes::router()
         .with_state(state.clone())
-        .merge(admin::router())
+        .merge(admin::router(state.clone()))
         .merge(content::router())
         .merge(upload::router().with_state(state.clone()))
         .route("/static/{*path}", get(web::assets::serve))

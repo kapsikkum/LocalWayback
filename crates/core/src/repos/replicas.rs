@@ -2,10 +2,12 @@
 
 use sqlx::{SqliteConnection, SqlitePool};
 
+use serde::Serialize;
+
 use crate::domain::ReplicaState;
 use crate::error::Result;
 
-#[derive(Debug, Clone, sqlx::FromRow)]
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
 pub struct ReplicaRecord {
     pub blob_hash: String,
     pub tier: String,

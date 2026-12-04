@@ -7,154 +7,82 @@
 <div class="stack-lg">
 <div class="page-head">
 <div>
-<h1 class="t-title">Blob <span class="mono">{{ blob.short }}</span></h1>
-<p class="lede">One BLAKE3 identity, two hashes, three replicas. Every read routes by tier priority; every write verifies before the replica is marked present.</p>
+<h1 class="t-title">Blob <span class="mono">{{ short }}</span></h1>
+<p class="lede">One BLAKE3 identity, one SHA-256 digest, {{ replicas.len() }} replica(s). Reads route by tier priority; writes verify before a replica is marked present.</p>
 </div>
-<div class="row"><a class="btn" href="#"><svg class="i"><use href="#i-shield"/></svg>Verify now</a><a class="btn btn-danger" href="#"><svg class="i"><use href="#i-x"/></svg>Delete (two-phase)</a></div>
+<div class="row"><form method="post" action="/admin/blobs/{{ hash }}/verify"><input type="hidden" name="next" value="{{ next }}"><button class="btn" type="submit"><svg class="i"><use href="#i-shield"/></svg>Verify now</button></form></div>
 </div>
 <div class="grid-3">
-<div class="stat">
-<div class="lbl">size</div>
-<div class="fig t-fig">{{ blob.size_human }}</div>
-<div class="delta">one file, no parity shards</div>
-</div>
-<div class="stat">
-<div class="lbl">referenced by</div>
-<div class="fig t-fig">{{ blob.items.len() }} items</div>
-<div class="delta">IA item + torrent</div>
-</div>
-<div class="stat">
-<div class="lbl">replicas</div>
-<div class="fig t-fig">{{ blob.replicas.len() }} / 3 present</div>
-<div class="delta">last verified 2 h ago</div>
-</div>
+<div class="stat"><div class="lbl">size</div><div class="fig t-fig">{{ size }}</div><div class="delta">{{ size_bytes }}</div></div>
+<div class="stat"><div class="lbl">referenced by</div><div class="fig t-fig">{{ items.len() }} item(s)</div><div class="delta">same bytes, separate metadata</div></div>
+<div class="stat"><div class="lbl">present replicas</div><div class="fig t-fig">{{ present }}</div><div class="delta">last read {{ last_read }}</div></div>
 </div>
 <div class="cols-aside">
 <div class="stack">
 <section class="panel">
-<div class="panel-h">
-<h2><svg class="i"><use href="#i-database"/></svg>Identity</h2>
-</div>
+<div class="panel-h"><h2><svg class="i"><use href="#i-database"/></svg>Identity</h2></div>
 <div class="panel-b stack">
 <dl class="kv wide">
-<dt>blake3</dt>
-<dd>{% call ui::hash(blob.hash) %}</dd>
-<dt>sha256</dt>
-<dd>{% call ui::hash(blob.sha256) %}</dd>
-<dt>size</dt>
-<dd>{{ blob.size_bytes }}</dd>
-<dt>mime</dt>
-<dd><span class="mono">{{ blob.mime }}</span> <span class="t-xs t-3">sniffed: {{ blob.sniff }}</span></dd>
-<dt>media kind</dt>
-<dd>{{ blob.kind }}</dd>
-<dt>created</dt>
-<dd>{{ blob.created }}</dd>
-<dt>last read</dt>
-<dd>{{ blob.last_read }}</dd>
+<dt>blake3</dt><dd>{% call ui::hash(hash) %}</dd>
+<dt>sha256</dt><dd>{% call ui::hash(sha256) %}</dd>
+<dt>size</dt><dd>{{ size_bytes }}</dd>
+<dt>mime</dt><dd><span class="mono">{{ mime }}</span></dd>
+<dt>media kind</dt><dd>{{ kind }}</dd>
+<dt>created</dt><dd>{{ created }}</dd>
+<dt>last read</dt><dd>{{ last_read }}</dd>
 </dl>
 </div>
 </section>
 <section class="panel">
-<div class="panel-h">
-<h2><svg class="i"><use href="#i-layers"/></svg>Replicas</h2>
-</div>
+<div class="panel-h"><h2><svg class="i"><use href="#i-layers"/></svg>Replicas</h2></div>
 <div class="panel-b stack">
 <div class="tbl-wrap">
 <table class="tbl">
-<thead>
-<tr>
-<th>Tier</th>
-<th>Key</th>
-<th>State</th>
-<th>Verified</th>
-<th class="num">Bytes</th>
-<th></th>
-</tr>
-</thead>
+<thead><tr><th>Tier</th><th>Key</th><th>State</th><th>Verified</th><th class="num">Bytes</th></tr></thead>
 <tbody>
-{% for r in blob.replicas %}
-<tr>
-<td>{% call ui::tier(r.tier, r.icon) %}</td>
-<td><span class="mono">{{ r.key }}</span></td>
-<td>{% call ui::status(r.state_class, r.state_label) %}</td>
-<td>{{ r.verified }}</td>
-<td class="num">{{ r.bytes }}</td>
-<td><a class="btn btn-sm" href="#">Re-verify</a></td>
-</tr>
+{% for r in replicas %}
+<tr><td>{{ r.tier }}</td><td><span class="mono">{{ r.key }}</span></td><td>{% call ui::status(r.state_class, r.state_label) %}</td><td>{{ r.verified }}</td><td class="num">{{ r.bytes }}</td></tr>
 {% endfor %}
 </tbody>
 </table>
 </div>
+{% if replicas.is_empty() %}<p class="t-2">No replica rows for this blob. Run Doctor or verify the tier.</p>{% endif %}
 </div>
-<div class="panel-f">Read preference is nvme-hot → nas-warm → s3-cold. A failed read marks that replica corrupt and retries the next one.</div>
+<div class="panel-f">A failed read marks that replica corrupt and retries the next one.</div>
 </section>
 <section class="panel">
-<div class="panel-h">
-<h2><svg class="i"><use href="#i-archive"/></svg>Referencing items</h2>
-</div>
+<div class="panel-h"><h2><svg class="i"><use href="#i-archive"/></svg>Referencing items</h2></div>
 <div class="panel-b stack">
 <div class="tbl-wrap">
 <table class="tbl">
-<thead>
-<tr>
-<th>Item</th>
-<th>Origin</th>
-<th>Added</th>
-<th></th>
-</tr>
-</thead>
+<thead><tr><th>Item</th><th>Origin</th><th>Added</th><th>Origin checks</th><th></th></tr></thead>
 <tbody>
-{% for i in blob.items %}
-<tr>
-<td><a href="#">{{ i.title }}</a></td>
-<td>{% call ui::origin(i.origin_kind, i.origin_label) %}</td>
-<td>{{ i.added }}</td>
-<td><a class="btn btn-sm" href="#">Open</a></td>
-</tr>
+{% for i in items %}
+<tr><td><a href="/items/{{ i.id }}">{{ i.title }}</a><span class="sub mono">{{ i.id }}</span></td><td>{% call ui::origin(i.origin_css, i.origin_label) %}</td><td>{{ i.added }}</td><td>{% if i.checks.is_empty() %}<span class="dim t-xs">not checked</span>{% else %}{% for c in i.checks %}{% call ui::status(c.css, c.algorithm ~ " " ~ c.verdict) %}{% endfor %}{% endif %}</td><td><a class="btn btn-sm" href="/items/{{ i.id }}">Open</a></td></tr>
 {% endfor %}
 </tbody>
 </table>
 </div>
+{% if items.is_empty() %}<p class="t-2">No item references this blob yet.</p>{% endif %}
 </div>
-<div class="panel-f">Two metadata records, one set of bytes. Deleting an item does not delete a blob that another item references.</div>
+<div class="panel-f">Deleting an item does not delete a blob that another item references.</div>
 </section>
 </div>
 <aside class="stack">
 <section class="panel">
-<div class="panel-h">
-<h2><svg class="i"><use href="#i-settings"/></svg>Maintenance</h2>
-</div>
-<div class="panel-b stack"><label class="check wrap"><input type="checkbox"><span class="name">Pin blob (exclude from eviction and GC)</span></label><label class="check wrap"><input type="checkbox"><span class="name">Generate Reed–Solomon parity shards (costs CPU, ~30% extra bytes)</span></label><label class="check wrap"><input type="checkbox"><span class="name">Replicate to a specific tier</span></label>
-<div class="field mt-3"><label class="label-t">Delete requires</label><input class="input mono" placeholder="type the first 12 chars of the hash"></div>
-<p class="hint">Deletion moves every replica to <span class="mono">trash/</span> and marks them missing; a GC job purges after 14 days.</p>
-</div>
-</section>
-<section class="panel">
-<div class="panel-h">
-<h2><svg class="i"><use href="#i-file-text"/></svg>Raw peek</h2>
-</div>
-<div class="panel-b stack"><pre class="code">0000  43 44 30 30 31 01 00 00  00 00 00 00 00 00 00 00
-0010  00 00 00 00 00 00 00 00  00 00 00 00 00 00 00 00
-0020  4e 49 47 48 54 20 4f 57  4c 20 42 42 53 20 34 2e</pre>
-<p class="hint">First 4 KiB only, read from the primary replica with a bounded range request.</p>
-</div>
-</section>
-<section class="panel">
-<div class="panel-h">
-<h2><svg class="i"><use href="#i-shield"/></svg>Checks</h2>
-</div>
+<div class="panel-h"><h2><svg class="i"><use href="#i-shield"/></svg>Checks</h2></div>
 <div class="panel-b stack">
 <dl class="kv wide">
-<dt>last scrub</dt>
-<dd>2026-12-04 02:00</dd>
-<dt>result</dt>
-<dd>{% call ui::status("ok", "match") %}</dd>
-<dt>next sample</dt>
-<dd>within 3 days (2%/day)</dd>
-<dt>upstream digest</dt>
-<dd>IA md5 verified at ingest</dd>
+<dt>present</dt><dd>{{ present }}</dd>
+<dt>verify action</dt><dd>enqueues a <span class="mono">blob_verify</span> job</dd>
+<dt>upstream digest</dt><dd>recorded per item when the source publishes one</dd>
 </dl>
+<p class="hint">Verification recomputes BLAKE3 and compares it to the content-addressed name. It does not trust replica metadata.</p>
 </div>
+</section>
+<section class="panel">
+<div class="panel-h"><h2><svg class="i"><use href="#i-info"/></svg>Not implemented</h2></div>
+<div class="panel-b stack"><p class="t-2">Two-phase blob deletion, pinning from the inspector and Reed–Solomon parity controls are not implemented yet (Phase 5).</p></div>
 </section>
 </aside>
 </div>

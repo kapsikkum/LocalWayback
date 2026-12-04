@@ -17,6 +17,7 @@ futures.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
 localwayback-core = { path = "../core" }
+localwayback-admin = { path = "../admin" }
 localwayback-app = { path = "../app" }
 localwayback-ingest = { path = "../ingest" }
 localwayback-preview = { path = "../preview" }

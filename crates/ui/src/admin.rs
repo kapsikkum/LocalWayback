@@ -1,31 +1,71 @@
-//! Admin half of the server-rendered UI.
+//! Admin console for the server-rendered UI.
 //!
-//! Every screen is a plain axum handler rendering an askama template. State is
-//! fixture data (`crate::fixtures::admin::AdminState`) so this shard builds and tests on its
-//! own; the core crate swaps the fixture rows for repository queries.
+//! Overview, jobs, audit, integrity and the blob inspector read the real
+//! repositories through `localwayback-admin`. Screens whose backend lands in
+//! Phase 5 render an explicit placeholder instead of mock numbers. Mutations are
+//! plain HTML forms (POST + redirect); there is no inline script or style.
 
 use std::sync::Arc;
 
-use crate::fixtures::admin::{AdminState, Blob};
 use askama::Template;
+use axum::Form;
 use axum::Router;
-use axum::extract::{FromRequestParts, Path, Query, State};
+use axum::extract::{FromRef, FromRequestParts, Path, Query, State};
 use axum::http::{HeaderValue, StatusCode, header, request::Parts};
-use axum::response::{Html, IntoResponse, Response};
-use axum::routing::get;
+use axum::middleware;
+use axum::response::{Html, IntoResponse, Redirect, Response};
+use axum::routing::{get, post};
+use localwayback_admin::queries::{
+    self, AuditEntry, BlobDetail, DoctorRun, IntegritySummary, JobCount, JobDetail, JobSummary,
+    TierStorage,
+};
+use localwayback_admin::{AdminError, AdminState, commands};
+use localwayback_app::AppState;
+use localwayback_core::repos::items::OriginCheckRecord;
+use localwayback_core::repos::replicas::ReplicaRecord;
 use rust_embed::RustEmbed;
 use serde::Deserialize;
+use serde_json::Value;
 use time::OffsetDateTime;
 use time::macros::format_description;
 use tower_http::set_header::SetResponseHeaderLayer;
+
+use crate::view::{self, format_bytes, format_count, format_datetime};
 
 /// Content security policy for every admin response. No inline script, no
 /// inline style: theme boot lives in `/static/theme.js`.
 const CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; \
 font-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'self'; frame-ancestors 'self'";
 
-/// Admin routes. Mount this on the core server router with `.merge(...)`.
-pub fn router() -> Router {
+/// Composite state: the application handles plus the admin handles.
+#[derive(Clone)]
+struct UiAdminState {
+    app: Arc<AppState>,
+    admin: Arc<AdminState>,
+}
+
+impl FromRef<UiAdminState> for Arc<AppState> {
+    fn from_ref(state: &UiAdminState) -> Self {
+        state.app.clone()
+    }
+}
+
+impl FromRef<UiAdminState> for Arc<AdminState> {
+    fn from_ref(state: &UiAdminState) -> Self {
+        state.admin.clone()
+    }
+}
+
+/// Build the admin console router.
+pub fn router(state: Arc<AppState>) -> Router {
+    let admin = AdminState::new(
+        state.pool.clone(),
+        state.jobs.clone(),
+        Some(state.router.clone()),
+    )
+    .with_enabled(state.config.admin.enabled);
+    let shared = UiAdminState { app: state, admin };
+
     Router::new()
         .route("/admin", get(overview))
         .route("/admin/users", get(users))
@@ -33,14 +73,31 @@ pub fn router() -> Router {
         .route("/admin/backups", get(backups))
         .route("/admin/config", get(config))
         .route("/admin/logs", get(logs))
+        .route("/admin/blobs", get(blob_index))
         .route("/admin/blobs/{hash}", get(blob))
         .route("/admin/crawl", get(crawl))
         .route("/admin/integrity", get(integrity))
         .route("/admin/torrents", get(torrents))
         .route("/admin/takedowns", get(takedowns))
         .route("/jobs", get(jobs))
-        .route("/preferences", get(preferences))
-        .with_state(Arc::new(AdminState::fixtures()))
+        .route("/preferences", get(preferences).post(save_preferences))
+        .route("/admin/jobs/{id}/retry", post(retry_job))
+        .route("/admin/jobs/{id}/cancel", post(cancel_job))
+        .route("/admin/jobs/kinds/{kind}/pause", post(pause_kind))
+        .route("/admin/jobs/kinds/{kind}/resume", post(resume_kind))
+        .route("/admin/integrity/scrub", post(run_scrub))
+        .route("/admin/integrity/doctor", post(run_doctor))
+        .route(
+            "/admin/integrity/quarantine/{id}/adopt",
+            post(adopt_quarantine),
+        )
+        .route(
+            "/admin/integrity/quarantine/{id}/purge",
+            post(purge_quarantine),
+        )
+        .route("/admin/blobs/{hash}/verify", post(verify_blob))
+        .layer(middleware::from_fn_with_state(shared.clone(), gate))
+        .with_state(shared)
         .layer(SetResponseHeaderLayer::if_not_present(
             header::CONTENT_SECURITY_POLICY,
             HeaderValue::from_static(CSP),
@@ -49,6 +106,17 @@ pub fn router() -> Router {
             header::X_CONTENT_TYPE_OPTIONS,
             HeaderValue::from_static("nosniff"),
         ))
+}
+
+async fn gate(
+    State(state): State<UiAdminState>,
+    request: axum::extract::Request,
+    next: middleware::Next,
+) -> Response {
+    if !state.admin.enabled {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    next.run(request).await
 }
 
 /// Static assets this shard owns. Standalone use mounts both routers; at merge
@@ -111,231 +179,760 @@ where
     }
 }
 
-fn resolve_theme(parts: &Parts) -> &'static str {
-    if let Ok(Query(query)) = Query::<ThemeQuery>::try_from_uri(&parts.uri) {
-        match query.theme.as_deref() {
-            Some("dark") => return "dark",
-            Some("light") => return "light",
-            _ => {}
-        }
+/// The stored choice, which may be `system`.
+struct ThemeChoice(&'static str);
+
+impl<S> FromRequestParts<S> for ThemeChoice
+where
+    S: Send + Sync,
+{
+    type Rejection = std::convert::Infallible;
+
+    async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
+        Ok(Self(resolve_theme_choice(parts)))
     }
-    if let Some(cookies) = parts
+}
+
+fn query_theme(parts: &Parts) -> Option<&'static str> {
+    match Query::<ThemeQuery>::try_from_uri(&parts.uri) {
+        Ok(Query(query)) => match query.theme.as_deref() {
+            Some("dark") => Some("dark"),
+            Some("light") => Some("light"),
+            _ => None,
+        },
+        Err(_) => None,
+    }
+}
+
+fn cookie_theme(parts: &Parts) -> Option<&'static str> {
+    let cookies = parts
         .headers
         .get(header::COOKIE)
-        .and_then(|value| value.to_str().ok())
-    {
-        for cookie in cookies.split(';') {
-            match cookie.trim().strip_prefix("lw_theme=") {
-                Some("dark") => return "dark",
-                Some("light") => return "light",
-                _ => {}
-            }
+        .and_then(|value| value.to_str().ok())?;
+    for cookie in cookies.split(';') {
+        let (name, value) = cookie.trim().split_once('=')?;
+        if name != "lw_theme" {
+            continue;
         }
+        return match value {
+            "dark" => Some("dark"),
+            "light" => Some("light"),
+            "system" => Some("system"),
+            _ => None,
+        };
     }
-    "light"
+    None
+}
+
+fn resolve_theme_choice(parts: &Parts) -> &'static str {
+    if let Some(theme) = query_theme(parts) {
+        return theme;
+    }
+    cookie_theme(parts).unwrap_or("system")
+}
+
+fn resolve_theme(parts: &Parts) -> &'static str {
+    match resolve_theme_choice(parts) {
+        "dark" => "dark",
+        _ => "light",
+    }
 }
 
 // ---------- Template shapes ----------
 
-macro_rules! admin_page {
-    ($name:ident, $template:literal) => {
-        #[derive(Template)]
-        #[template(path = $template)]
-        struct $name<'a> {
-            theme: &'a str,
-            nav: &'static str,
-            active: &'static str,
-            state: &'a AdminState,
-        }
-    };
+struct PairView {
+    k: String,
+    v: String,
 }
 
-admin_page!(OverviewPage, "admin/overview.html");
-admin_page!(UsersPage, "admin/users.html");
-admin_page!(AuditPage, "admin/audit.html");
-admin_page!(BackupsPage, "admin/backups.html");
-admin_page!(ConfigPage, "admin/config.html");
-admin_page!(CrawlPage, "admin/crawl.html");
-admin_page!(IntegrityPage, "admin/integrity.html");
-admin_page!(TorrentsPage, "admin/torrents.html");
-admin_page!(TakedownsPage, "admin/takedowns.html");
-admin_page!(JobsPage, "admin/jobs.html");
+struct StatView {
+    label: String,
+    fig: String,
+    delta: String,
+}
+
+struct AlertView {
+    box_class: &'static str,
+    title: String,
+    body: String,
+    action: String,
+    href: String,
+}
+
+struct TierCardView {
+    name: String,
+    sub: String,
+    status_class: &'static str,
+    status_label: String,
+    used: String,
+    of: String,
+    pct: u8,
+    warn: bool,
+    limited: bool,
+    low: u8,
+    high: u8,
+    bar_note: String,
+    stats: Vec<PairView>,
+}
+
+struct JobRowView {
+    kind: String,
+    id: String,
+    status_class: &'static str,
+    status_label: String,
+    pct: u8,
+    has_pct: bool,
+    note: String,
+    attempt: String,
+    age: String,
+    bad: bool,
+    selected: bool,
+}
+
+struct OriginRowView {
+    label: String,
+    css: String,
+    items: String,
+    bytes: String,
+    bar: String,
+}
+
+struct ProblemView {
+    blob: String,
+    short: String,
+    tier: String,
+    state_class: &'static str,
+    state_label: String,
+    error: String,
+    updated: String,
+}
+
+struct JobCountsView {
+    all: String,
+    running: String,
+    waiting: String,
+    failed: String,
+    done: String,
+}
+
+struct JobTimingView {
+    label: String,
+    value: String,
+}
+
+struct JobDetailView {
+    id: String,
+    kind: String,
+    status_class: &'static str,
+    status_label: String,
+    payload: String,
+    progress: String,
+    error: Option<String>,
+    attempt: String,
+    timings: Vec<JobTimingView>,
+    retry_allowed: bool,
+    cancel_allowed: bool,
+    next: String,
+}
+
+struct AuditEntryView {
+    time: String,
+    actor: String,
+    action: String,
+    target: String,
+    ip: String,
+    detail: String,
+}
+
+struct DoctorView {
+    last_run: String,
+    status: String,
+    status_class: &'static str,
+    tiers: String,
+    replicas: String,
+    files: String,
+    missing: String,
+    mismatched: String,
+    adopted: String,
+    quarantined: String,
+    orphans: String,
+    errors: String,
+    details: String,
+}
+
+struct ReplicaView {
+    tier: String,
+    key: String,
+    state_class: &'static str,
+    state_label: String,
+    verified: String,
+    bytes: String,
+}
+
+struct CheckView {
+    algorithm: String,
+    verdict: String,
+    css: &'static str,
+}
+
+struct BlobItemView {
+    id: String,
+    title: String,
+    origin_label: String,
+    origin_css: String,
+    added: String,
+    checks: Vec<CheckView>,
+}
+
+struct RecentBlobView {
+    hash: String,
+    short: String,
+    size: String,
+    mime: String,
+    kind: String,
+    created: String,
+}
 
 #[derive(Template)]
-#[template(path = "admin/logs.html")]
-struct LogsPage<'a> {
-    theme: &'a str,
+#[template(path = "admin/overview.html")]
+struct OverviewPage {
+    theme: String,
     nav: &'static str,
     active: &'static str,
-    state: &'a AdminState,
-    stamp: String,
+    service_line: String,
+    alerts: Vec<AlertView>,
+    stats: Vec<StatView>,
+    tiers: Vec<TierCardView>,
+    jobs: Vec<JobRowView>,
+    job_counts: JobCountsView,
+    origins: Vec<OriginRowView>,
+    problems: Vec<ProblemView>,
+}
+
+#[derive(Template)]
+#[template(path = "admin/jobs.html")]
+struct JobsPage {
+    theme: String,
+    nav: &'static str,
+    active: &'static str,
+    status_filter: String,
+    kind_filter: String,
+    kinds: Vec<String>,
+    counts: JobCountsView,
+    jobs: Vec<JobRowView>,
+    selected: Option<JobDetailView>,
+    next_cursor: Option<String>,
+    total_label: String,
+}
+
+#[derive(Template)]
+#[template(path = "admin/audit.html")]
+struct AuditPage {
+    theme: String,
+    nav: &'static str,
+    active: &'static str,
+    actor_filter: String,
+    action_filter: String,
+    since_filter: String,
+    entries: Vec<AuditEntryView>,
+    total: String,
+    next_cursor: Option<String>,
+}
+
+#[derive(Template)]
+#[template(path = "admin/integrity.html")]
+struct IntegrityPage {
+    theme: String,
+    nav: &'static str,
+    active: &'static str,
+    stats: Vec<StatView>,
+    summary: IntegritySummaryView,
+    problems: Vec<ProblemView>,
+    quarantine: Vec<QuarantineView>,
+    trash: Vec<TrashView>,
+    doctor: Option<DoctorView>,
+    verify_sample: String,
+    retention_days: String,
+}
+
+struct IntegritySummaryView {
+    last_scrub: String,
+    last_scrub_status: String,
+    quarantine_open: String,
+    trash_pending: String,
+}
+
+struct QuarantineView {
+    id: String,
+    tier: String,
+    key: String,
+    quarantine_key: String,
+    reason: String,
+    size: String,
+    found: String,
+}
+
+struct TrashView {
+    short: String,
+    tier: String,
+    size: String,
+    expires: String,
 }
 
 #[derive(Template)]
 #[template(path = "admin/blob.html")]
-struct BlobPage<'a> {
-    theme: &'a str,
+struct BlobPage {
+    theme: String,
     nav: &'static str,
     active: &'static str,
-    blob: &'static Blob,
+    hash: String,
+    short: String,
+    sha256: String,
+    size: String,
+    size_bytes: String,
+    mime: String,
+    kind: String,
+    created: String,
+    last_read: String,
+    present: String,
+    replicas: Vec<ReplicaView>,
+    items: Vec<BlobItemView>,
+    next: String,
+}
+
+#[derive(Template)]
+#[template(path = "admin/blob_index.html")]
+struct BlobIndexPage {
+    theme: String,
+    nav: &'static str,
+    active: &'static str,
+    query: String,
+    blobs: Vec<RecentBlobView>,
+    total: String,
 }
 
 #[derive(Template)]
 #[template(path = "admin/preferences.html")]
-struct PreferencesPage<'a> {
-    theme: &'a str,
+struct PreferencesPage {
+    theme: String,
     nav: &'static str,
-    state: &'a AdminState,
+    choice: String,
+}
+
+#[derive(Template)]
+#[template(path = "admin/phase5.html")]
+struct PlaceholderPage {
+    theme: String,
+    nav: &'static str,
+    active: &'static str,
+    title: String,
+    description: String,
 }
 
 #[derive(Template)]
 #[template(path = "admin/not_found.html")]
-struct NotFoundPage<'a> {
-    theme: &'a str,
+struct NotFoundPage {
+    theme: String,
     nav: &'static str,
     active: &'static str,
-    path: &'a str,
+    path: String,
+}
+
+// ---------- Formatting helpers ----------
+
+fn now_ms() -> i64 {
+    localwayback_core::ids::now_ms()
+}
+
+fn age_label(then: i64, now: i64) -> String {
+    let delta = now.saturating_sub(then).max(0);
+    let minutes = delta / 60_000;
+    if minutes < 1 {
+        "just now".to_string()
+    } else if minutes < 60 {
+        format!("{minutes} min")
+    } else if minutes < 60 * 24 {
+        format!("{} h", minutes / 60)
+    } else {
+        format!("{} d", minutes / (60 * 24))
+    }
+}
+
+fn date_label(ms: i64) -> String {
+    if ms <= 0 {
+        "—".to_string()
+    } else {
+        format_datetime(ms)
+    }
+}
+
+fn status_view(status: &str) -> (&'static str, String) {
+    match status {
+        "queued" => ("none", "waiting".to_string()),
+        "running" => ("run", "running".to_string()),
+        "succeeded" => ("ok", "succeeded".to_string()),
+        "failed" => ("bad", "failed".to_string()),
+        "dead" => ("bad", "dead-lettered".to_string()),
+        "cancelled" => ("none", "cancelled".to_string()),
+        other => ("none", other.to_string()),
+    }
+}
+
+fn replica_status(state: &str) -> (&'static str, String) {
+    match state {
+        "present" => ("ok", "present".to_string()),
+        "corrupt" => ("bad", "corrupt".to_string()),
+        "missing" => ("warn", "missing".to_string()),
+        "evicting" => ("warn", "evicting".to_string()),
+        "verifying" => ("run", "verifying".to_string()),
+        other => ("none", other.to_string()),
+    }
+}
+
+fn short_hash(hash: &str) -> String {
+    if hash.len() <= 14 {
+        hash.to_string()
+    } else {
+        format!("{}…{}", &hash[..6], &hash[hash.len() - 4..])
+    }
+}
+
+fn progress_view(progress: Option<&Value>) -> (bool, u8, String) {
+    let Some(value) = progress else {
+        return (false, 0, "no progress reported".to_string());
+    };
+    if let Some(pct) = value.get("pct").and_then(Value::as_u64) {
+        return (
+            true,
+            u8::try_from(pct.min(100)).unwrap_or(100),
+            format!("{pct}%"),
+        );
+    }
+    let checked = value.get("checked").and_then(Value::as_u64);
+    let total = value.get("total").and_then(Value::as_u64);
+    if let (Some(checked), Some(total)) = (checked, total)
+        && total > 0
+    {
+        let pct = checked.saturating_mul(100) / total;
+        return (
+            true,
+            u8::try_from(pct.min(100)).unwrap_or(100),
+            format!("{checked} of {total}"),
+        );
+    }
+    let text = serde_json::to_string(value).unwrap_or_else(|_| "progress unavailable".to_string());
+    let trimmed = if text.chars().count() > 90 {
+        text.chars().take(90).collect::<String>() + "…"
+    } else {
+        text
+    };
+    (false, 0, trimmed)
+}
+
+fn job_row(job: &JobSummary, now: i64, selected: bool) -> JobRowView {
+    let (status_class, status_label) = status_view(&job.status);
+    let (has_pct, pct, note) = progress_view(job.progress.as_ref());
+    JobRowView {
+        kind: job.kind.clone(),
+        id: job.id.clone(),
+        status_class,
+        status_label,
+        pct,
+        has_pct,
+        note,
+        attempt: format!("{} / {}", job.attempts, job.max_attempts),
+        age: age_label(job.created_at, now),
+        bad: matches!(job.status.as_str(), "failed" | "dead"),
+        selected,
+    }
+}
+
+fn counts_view(counts: &[JobCount]) -> JobCountsView {
+    let get = |status: &str| {
+        counts
+            .iter()
+            .find(|count| count.status == status)
+            .map(|count| count.count)
+            .unwrap_or(0)
+    };
+    let all: i64 = counts.iter().map(|count| count.count).sum();
+    JobCountsView {
+        all: format_count(all),
+        running: format_count(get("running")),
+        waiting: format_count(get("queued")),
+        failed: format_count(get("failed").saturating_add(get("dead"))),
+        done: format_count(get("succeeded")),
+    }
+}
+
+fn stat(label: &str, fig: String, delta: String) -> StatView {
+    StatView {
+        label: label.to_string(),
+        fig,
+        delta,
+    }
+}
+
+fn origin_row(stat: &queries::OriginStat, total: i64) -> OriginRowView {
+    let pct = if total > 0 {
+        stat.count.saturating_mul(100) / total
+    } else {
+        0
+    };
+    let width = pct.clamp(0, 100);
+    OriginRowView {
+        label: view::origin_label(&stat.origin),
+        css: view::origin_css(&stat.origin),
+        items: format_count(stat.count),
+        bytes: format_bytes(stat.bytes),
+        bar: format!("w-{width}"),
+    }
+}
+
+fn tier_card(tier: &TierStorage) -> TierCardView {
+    let pct = tier
+        .max_bytes
+        .filter(|max| *max > 0)
+        .map(|max| {
+            u8::try_from((tier.used_bytes.saturating_mul(100) / max).clamp(0, 100)).unwrap_or(100)
+        })
+        .unwrap_or(0);
+    let high = tier.high_watermark_pct.unwrap_or(0);
+    let low = tier.low_watermark_pct.unwrap_or(0);
+    let warn = high > 0 && i64::from(pct) >= high;
+    let (status_class, status_label) = if warn {
+        ("warn", "above high watermark".to_string())
+    } else if tier
+        .replica_states
+        .iter()
+        .any(|state| state.state == "corrupt")
+    {
+        let corrupt = tier
+            .replica_states
+            .iter()
+            .find(|state| state.state == "corrupt")
+            .map(|state| state.count)
+            .unwrap_or(0);
+        ("bad", format!("{corrupt} corrupt replica(s)"))
+    } else if tier.last_probe.as_ref().is_some_and(|probe| !probe.healthy) {
+        ("bad", "last probe failed".to_string())
+    } else {
+        ("ok", "healthy".to_string())
+    };
+
+    let mut stats = Vec::new();
+    for state in &tier.replica_states {
+        stats.push(PairView {
+            k: state.state.clone(),
+            v: format_count(state.count),
+        });
+    }
+    if let Some(probe) = &tier.last_probe {
+        stats.push(PairView {
+            k: "last probe".to_string(),
+            v: date_label(probe.checked_at),
+        });
+    }
+
+    TierCardView {
+        name: tier.name.clone(),
+        sub: format!(
+            "{} · {} · priority {}",
+            tier.role, tier.backend_type, tier.priority
+        ),
+        status_class,
+        status_label,
+        used: format_bytes(tier.used_bytes),
+        of: tier
+            .max_bytes
+            .map(|max| format!("of {}", format_bytes(max)))
+            .unwrap_or_else(|| "no size limit".to_string()),
+        pct,
+        warn,
+        limited: tier.max_bytes.is_some(),
+        low: u8::try_from(low.clamp(0, 100)).unwrap_or(0),
+        high: u8::try_from(high.clamp(0, 100)).unwrap_or(0),
+        bar_note: tier
+            .max_bytes
+            .map(|_| format!("{pct}% of configured maximum"))
+            .unwrap_or_else(|| "no maximum; watermarks do not apply".to_string()),
+        stats,
+    }
+}
+
+fn problem_view(row: &queries::ProblemReplica) -> ProblemView {
+    let (state_class, state_label) = replica_status(&row.state);
+    ProblemView {
+        blob: row.blob_hash.clone(),
+        short: short_hash(&row.blob_hash),
+        tier: row.tier.clone(),
+        state_class,
+        state_label,
+        error: row
+            .last_error
+            .clone()
+            .unwrap_or_else(|| "no error recorded".to_string()),
+        updated: date_label(row.updated_at),
+    }
+}
+
+fn audit_entry_view(entry: &AuditEntry) -> AuditEntryView {
+    let target = match (&entry.target_type, &entry.target_id) {
+        (Some(kind), Some(id)) => format!("{kind} {id}"),
+        (Some(kind), None) => kind.clone(),
+        (None, Some(id)) => id.clone(),
+        (None, None) => "—".to_string(),
+    };
+    AuditEntryView {
+        time: date_label(entry.created_at),
+        actor: entry.actor.clone(),
+        action: entry.action.clone(),
+        target,
+        ip: entry.ip.clone().unwrap_or_else(|| "—".to_string()),
+        detail: entry.detail_json.clone().unwrap_or_default(),
+    }
+}
+
+fn replica_view(row: &ReplicaRecord) -> ReplicaView {
+    let (state_class, state_label) = replica_status(&row.state);
+    ReplicaView {
+        tier: row.tier.clone(),
+        key: row.backend_key.clone(),
+        state_class,
+        state_label,
+        verified: row
+            .verified_at
+            .map(date_label)
+            .unwrap_or_else(|| "never".to_string()),
+        bytes: row
+            .bytes_on_disk
+            .map(format_bytes)
+            .unwrap_or_else(|| "unknown".to_string()),
+    }
+}
+
+fn check_view(check: &OriginCheckRecord) -> CheckView {
+    let css = match check.verdict.as_str() {
+        "verified" | "match" => "ok",
+        "mismatch" => "bad",
+        _ => "none",
+    };
+    CheckView {
+        algorithm: check.algorithm.clone(),
+        verdict: check.verdict.clone(),
+        css,
+    }
+}
+
+fn blob_page(theme: String, detail: BlobDetail) -> BlobPage {
+    let hash = detail.blob.blake3_hex.clone();
+    let mut items = Vec::with_capacity(detail.items.len());
+    for reference in &detail.items {
+        items.push(BlobItemView {
+            id: reference.item.id.clone(),
+            title: reference.item.title.clone(),
+            origin_label: view::origin_label(&reference.item.origin),
+            origin_css: view::origin_css(&reference.item.origin),
+            added: date_label(reference.item.created_at),
+            checks: reference
+                .origin_checks
+                .iter()
+                .map(check_view)
+                .collect::<Vec<_>>(),
+        });
+    }
+    BlobPage {
+        theme,
+        nav: "admin",
+        active: "blob",
+        short: short_hash(&hash),
+        next: format!("/admin/blobs/{hash}"),
+        hash,
+        sha256: detail.blob.sha256_hex.clone(),
+        size: format_bytes(detail.blob.size_bytes),
+        size_bytes: format!("{} bytes", detail.blob.size_bytes),
+        mime: detail
+            .blob
+            .mime
+            .clone()
+            .unwrap_or_else(|| "application/octet-stream".to_string()),
+        kind: detail.blob.media_kind.clone(),
+        created: date_label(detail.blob.created_at),
+        last_read: detail
+            .blob
+            .last_accessed_at
+            .map(date_label)
+            .unwrap_or_else(|| "never".to_string()),
+        present: format!("{} / {}", detail.present_replicas, detail.replicas.len()),
+        replicas: detail.replicas.iter().map(replica_view).collect(),
+        items,
+    }
+}
+
+fn doctor_view(run: &DoctorRun) -> DoctorView {
+    let (status_class, status) = match (&run.finished_at, run.errors) {
+        (None, _) => ("run", "running".to_string()),
+        (Some(_), errors) if errors > 0 => ("warn", "finished with errors".to_string()),
+        (Some(_), _) => ("ok", "finished".to_string()),
+    };
+    DoctorView {
+        last_run: date_label(run.started_at),
+        status,
+        status_class,
+        tiers: format_count(run.tier_count),
+        replicas: format_count(run.db_replicas),
+        files: format_count(run.storage_files),
+        missing: format_count(run.missing_in_storage),
+        mismatched: format_count(run.mismatched),
+        adopted: format_count(run.adopted),
+        quarantined: format_count(run.quarantined),
+        orphans: format_count(run.orphans),
+        errors: format_count(run.errors),
+        details: run.details_json.clone().unwrap_or_default(),
+    }
+}
+
+fn summary_view(summary: &IntegritySummary) -> IntegritySummaryView {
+    let last_scrub = summary
+        .last_scrub
+        .as_ref()
+        .map(|job| date_label(job.created_at))
+        .unwrap_or_else(|| "never".to_string());
+    let last_scrub_status = summary
+        .last_scrub
+        .as_ref()
+        .map(|job| job.status.clone())
+        .unwrap_or_else(|| "no scrub job yet".to_string());
+    IntegritySummaryView {
+        last_scrub,
+        last_scrub_status,
+        quarantine_open: format_count(summary.quarantine_open),
+        trash_pending: format_count(summary.trash_pending),
+    }
 }
 
 // ---------- Handlers ----------
 
-async fn overview(State(state): State<Arc<AdminState>>, Theme(theme): Theme) -> Response {
-    render(&OverviewPage {
-        theme,
-        nav: "admin",
-        active: "overview",
-        state: state.as_ref(),
-    })
-}
-
-async fn users(State(state): State<Arc<AdminState>>, Theme(theme): Theme) -> Response {
-    render(&UsersPage {
-        theme,
-        nav: "admin",
-        active: "users",
-        state: state.as_ref(),
-    })
-}
-
-async fn audit(State(state): State<Arc<AdminState>>, Theme(theme): Theme) -> Response {
-    render(&AuditPage {
-        theme,
-        nav: "admin",
-        active: "audit",
-        state: state.as_ref(),
-    })
-}
-
-async fn backups(State(state): State<Arc<AdminState>>, Theme(theme): Theme) -> Response {
-    render(&BackupsPage {
-        theme,
-        nav: "admin",
-        active: "backups",
-        state: state.as_ref(),
-    })
-}
-
-async fn config(State(state): State<Arc<AdminState>>, Theme(theme): Theme) -> Response {
-    render(&ConfigPage {
-        theme,
-        nav: "admin",
-        active: "config",
-        state: state.as_ref(),
-    })
-}
-
-async fn logs(State(state): State<Arc<AdminState>>, Theme(theme): Theme) -> Response {
-    render(&LogsPage {
-        theme,
-        nav: "admin",
-        active: "logs",
-        state: state.as_ref(),
-        stamp: stamp(),
-    })
-}
-
-async fn blob(
-    State(state): State<Arc<AdminState>>,
-    Theme(theme): Theme,
-    Path(hash): Path<String>,
-) -> Response {
-    match state.find_blob(&hash) {
-        Some(found) => render(&BlobPage {
-            theme,
-            nav: "admin",
-            active: "blob",
-            blob: found,
-        }),
-        None => not_found(theme, format!("/admin/blobs/{hash}")),
-    }
-}
-
-async fn crawl(State(state): State<Arc<AdminState>>, Theme(theme): Theme) -> Response {
-    render(&CrawlPage {
-        theme,
-        nav: "admin",
-        active: "crawl",
-        state: state.as_ref(),
-    })
-}
-
-async fn integrity(State(state): State<Arc<AdminState>>, Theme(theme): Theme) -> Response {
-    render(&IntegrityPage {
-        theme,
-        nav: "admin",
-        active: "integrity",
-        state: state.as_ref(),
-    })
-}
-
-async fn torrents(State(state): State<Arc<AdminState>>, Theme(theme): Theme) -> Response {
-    render(&TorrentsPage {
-        theme,
-        nav: "admin",
-        active: "torrents",
-        state: state.as_ref(),
-    })
-}
-
-async fn takedowns(State(state): State<Arc<AdminState>>, Theme(theme): Theme) -> Response {
-    render(&TakedownsPage {
-        theme,
-        nav: "admin",
-        active: "takedowns",
-        state: state.as_ref(),
-    })
-}
-
-async fn jobs(State(state): State<Arc<AdminState>>, Theme(theme): Theme) -> Response {
-    render(&JobsPage {
-        theme,
-        nav: "admin",
-        active: "jobs",
-        state: state.as_ref(),
-    })
-}
-
-async fn preferences(State(state): State<Arc<AdminState>>, Theme(theme): Theme) -> Response {
-    render(&PreferencesPage {
-        theme,
-        nav: "admin",
-        state: state.as_ref(),
-    })
-}
-
 fn render<T: Template>(page: &T) -> Response {
     match page.render() {
         Ok(body) => Html(body).into_response(),
-        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        Err(err) => {
+            tracing::error!(error = %err, "admin template rendering failed");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "the admin console could not render this page\n",
+            )
+                .into_response()
+        }
     }
 }
 
 fn not_found(theme: &str, path: String) -> Response {
     match (NotFoundPage {
-        theme,
+        theme: theme.to_string(),
         nav: "admin",
         active: "overview",
-        path: &path,
+        path,
     })
     .render()
     {
@@ -344,6 +941,674 @@ fn not_found(theme: &str, path: String) -> Response {
     }
 }
 
+fn error_response(err: AdminError) -> Response {
+    let status = err.status();
+    if status == StatusCode::INTERNAL_SERVER_ERROR {
+        tracing::error!(error = %err, "admin command failed");
+    }
+    (status, format!("{err}\n")).into_response()
+}
+
+fn redirect_to(next: Option<String>, fallback: &str) -> Response {
+    let target = next
+        .filter(|value| value.starts_with('/') && !value.starts_with("//"))
+        .unwrap_or_else(|| fallback.to_string());
+    Redirect::to(&target).into_response()
+}
+
+async fn overview(
+    State(admin): State<Arc<AdminState>>,
+    State(app): State<Arc<AppState>>,
+    Theme(theme): Theme,
+) -> Response {
+    let result: Result<_, AdminError> = async {
+        let stats = queries::stats(&admin).await?;
+        let integrity = queries::integrity_summary(&admin.pool).await?;
+        let jobs = queries::list_jobs(&admin.pool, &Default::default(), None, 8).await?;
+        let counts = queries::job_counts(&admin.pool).await?;
+        let waiting = queries::waiting_jobs(&admin.pool).await?;
+        let problems = queries::problem_replicas(&admin.pool, 6).await?;
+        let db_bytes = queries::database_bytes(&admin.pool).await?;
+        let instance = queries::instance_id(&admin.pool).await?;
+        Ok((
+            stats, integrity, jobs, counts, waiting, problems, db_bytes, instance,
+        ))
+    }
+    .await;
+    let (stats, integrity, jobs, counts, waiting, problems, db_bytes, instance) = match result {
+        Ok(values) => values,
+        Err(err) => return error_response(err),
+    };
+    let now = now_ms();
+    let service_line = format!(
+        "version {} · up {} · SQLite {} · {} tier(s) · instance {}",
+        env!("CARGO_PKG_VERSION"),
+        age_label(app.started_at_ms, now),
+        format_bytes(db_bytes),
+        app.tier_count(),
+        instance.unwrap_or_else(|| "unset".to_string()),
+    );
+
+    let mut alerts = Vec::new();
+    if integrity.corrupt.saturating_add(integrity.missing) > 0 {
+        alerts.push(AlertView {
+            box_class: "s-bad-box",
+            title: format!(
+                "{} replica failure(s) need review.",
+                integrity.corrupt.saturating_add(integrity.missing)
+            ),
+            body: format!(
+                "{} corrupt, {} missing. Repairs copy from a verified replica.",
+                integrity.corrupt, integrity.missing
+            ),
+            action: "Review".to_string(),
+            href: "/admin/integrity".to_string(),
+        });
+    }
+    if integrity.quarantine_open > 0 {
+        alerts.push(AlertView {
+            box_class: "s-warn-box",
+            title: format!(
+                "{} quarantined object(s) await a decision.",
+                integrity.quarantine_open
+            ),
+            body: "Adopt after hashing or purge permanently. Nothing in quarantine is served."
+                .to_string(),
+            action: "Open".to_string(),
+            href: "/admin/integrity".to_string(),
+        });
+    }
+    for tier in &stats.tiers {
+        if let Some(max) = tier.max_bytes.filter(|max| *max > 0) {
+            let pct = tier.used_bytes.saturating_mul(100) / max;
+            if tier.high_watermark_pct.is_some_and(|high| pct >= high) {
+                alerts.push(AlertView {
+                    box_class: "s-warn-box",
+                    title: format!("{} is above its high watermark.", tier.name),
+                    body: format!(
+                        "{} used of {} ({}%). Eviction targets the low watermark.",
+                        format_bytes(tier.used_bytes),
+                        format_bytes(max),
+                        pct
+                    ),
+                    action: "Inspect".to_string(),
+                    href: "/admin/integrity".to_string(),
+                });
+            }
+        }
+    }
+
+    let stat_cards = vec![
+        stat(
+            "Items",
+            format_count(stats.items),
+            format!("{} distinct blobs", format_count(stats.blobs)),
+        ),
+        stat(
+            "Unique bytes stored",
+            format_bytes(stats.bytes),
+            format!("{} by items", format_bytes(stats.bytes)),
+        ),
+        stat(
+            "Jobs waiting",
+            format_count(waiting),
+            format!(
+                "{} running, {} failed",
+                counts
+                    .iter()
+                    .find(|count| count.status == "running")
+                    .map(|count| count.count)
+                    .unwrap_or(0),
+                counts
+                    .iter()
+                    .find(|count| count.status == "failed")
+                    .map(|count| count.count)
+                    .unwrap_or(0)
+            ),
+        ),
+        stat(
+            "Replica problems",
+            format_count(integrity.corrupt.saturating_add(integrity.missing)),
+            format!("{} in quarantine", format_count(integrity.quarantine_open)),
+        ),
+    ];
+
+    render(&OverviewPage {
+        theme: theme.to_string(),
+        nav: "admin",
+        active: "overview",
+        service_line,
+        alerts,
+        stats: stat_cards,
+        tiers: stats.tiers.iter().map(tier_card).collect(),
+        jobs: jobs
+            .jobs
+            .iter()
+            .map(|job| job_row(job, now, false))
+            .collect(),
+        job_counts: counts_view(&counts),
+        origins: stats
+            .items_by_origin
+            .iter()
+            .map(|origin| origin_row(origin, stats.items))
+            .collect(),
+        problems: problems.iter().map(problem_view).collect(),
+    })
+}
+
+async fn users(Theme(theme): Theme) -> Response {
+    placeholder(
+        theme,
+        "users",
+        "Users and quotas",
+        "User CRUD, roles, quotas, API tokens and per-collection visibility are not \
+         implemented yet (Phase 5). No account data is shown because no admin user \
+         backend exists.",
+    )
+}
+
+async fn backups(Theme(theme): Theme) -> Response {
+    placeholder(
+        theme,
+        "backups",
+        "Backups",
+        "Snapshot scheduling, retention, restore drills and export presets are not \
+         implemented yet (Phase 5). No backup figures are shown.",
+    )
+}
+
+async fn config(Theme(theme): Theme) -> Response {
+    placeholder(
+        theme,
+        "config",
+        "Config and observability",
+        "The runtime config editor, Prometheus page and notification settings are not \
+         implemented yet (Phase 5). The validated config is still loaded from the file \
+         and environment at startup.",
+    )
+}
+
+async fn logs(Theme(theme): Theme) -> Response {
+    placeholder(
+        theme,
+        "logs",
+        "Logs",
+        "The in-memory ring buffer and log download endpoint are not implemented yet \
+         (Phase 5). Process logs still go to the configured tracing subscriber.",
+    )
+}
+
+async fn crawl(Theme(theme): Theme) -> Response {
+    placeholder(
+        theme,
+        "crawl",
+        "Crawler",
+        "Crawl seeds, schedules, live runs and host state are not implemented yet \
+         (Phase 5). No crawl figures are shown.",
+    )
+}
+
+async fn torrents(Theme(theme): Theme) -> Response {
+    placeholder(
+        theme,
+        "torrents",
+        "Torrents and DHT",
+        "The torrent index, DHT panel, blocklist and bandwidth controls are not \
+         implemented yet (Phase 5). No torrent figures are shown.",
+    )
+}
+
+async fn takedowns(Theme(theme): Theme) -> Response {
+    placeholder(
+        theme,
+        "takedowns",
+        "Takedowns",
+        "The take-down request queue and tombstone workflow are not implemented yet \
+         (Phase 5). No takedown records are shown.",
+    )
+}
+
+fn placeholder(
+    theme: &'static str,
+    active: &'static str,
+    title: &str,
+    description: &str,
+) -> Response {
+    render(&PlaceholderPage {
+        theme: theme.to_string(),
+        nav: "admin",
+        active,
+        title: title.to_string(),
+        description: description.to_string(),
+    })
+}
+
+#[derive(Deserialize)]
+struct JobsQuery {
+    status: Option<String>,
+    kind: Option<String>,
+    cursor: Option<String>,
+    job: Option<String>,
+}
+
+async fn jobs(
+    State(admin): State<Arc<AdminState>>,
+    Theme(theme): Theme,
+    Query(query): Query<JobsQuery>,
+) -> Response {
+    let status = query.status.unwrap_or_default();
+    let kind = query.kind.unwrap_or_default();
+    let filter = queries::JobFilter {
+        status: (!status.is_empty()).then(|| status.clone()),
+        kind: (!kind.is_empty()).then(|| kind.clone()),
+    };
+    let result: Result<_, AdminError> = async {
+        let page = queries::list_jobs(&admin.pool, &filter, query.cursor.as_deref(), 50).await?;
+        let counts = queries::job_counts(&admin.pool).await?;
+        let kinds = queries::job_kinds(&admin.pool).await?;
+        let selected = match query.job.as_deref().filter(|id| !id.is_empty()) {
+            Some(id) => Some(queries::job_detail(&admin.pool, id).await?),
+            None => None,
+        };
+        Ok((page, counts, kinds, selected))
+    }
+    .await;
+    let (page, counts, kinds, selected) = match result {
+        Ok(values) => values,
+        Err(AdminError::NotFound(detail)) => {
+            return not_found(theme, format!("/jobs?{detail}"));
+        }
+        Err(err) => return error_response(err),
+    };
+    let now = now_ms();
+    let selected_id = selected.as_ref().map(|detail| detail.job.id.clone());
+    let total_label = format_count(counts.iter().map(|count| count.count).sum::<i64>());
+    render(&JobsPage {
+        theme: theme.to_string(),
+        nav: "admin",
+        active: "jobs",
+        status_filter: status,
+        kind_filter: kind,
+        kinds,
+        counts: counts_view(&counts),
+        jobs: page
+            .jobs
+            .iter()
+            .map(|job| {
+                job_row(
+                    job,
+                    now,
+                    selected_id.as_deref().is_some_and(|id| id == job.id),
+                )
+            })
+            .collect(),
+        selected: selected.as_ref().map(job_detail_view),
+        next_cursor: page.next_cursor,
+        total_label,
+    })
+}
+
+fn job_detail_view(detail: &JobDetail) -> JobDetailView {
+    let (status_class, status_label) = status_view(&detail.job.status);
+    let payload = serde_json::to_string_pretty(&detail.payload)
+        .unwrap_or_else(|_| detail.raw_payload.clone());
+    let progress = detail
+        .progress
+        .as_ref()
+        .and_then(|value| serde_json::to_string_pretty(value).ok())
+        .unwrap_or_else(|| "no progress reported".to_string());
+    let timings = vec![
+        JobTimingView {
+            label: "created".to_string(),
+            value: date_label(detail.timings.created_at),
+        },
+        JobTimingView {
+            label: "updated".to_string(),
+            value: date_label(detail.timings.updated_at),
+        },
+        JobTimingView {
+            label: "run after".to_string(),
+            value: date_label(detail.timings.run_after),
+        },
+        JobTimingView {
+            label: "locked at".to_string(),
+            value: detail
+                .timings
+                .locked_at
+                .map(date_label)
+                .unwrap_or_else(|| "—".to_string()),
+        },
+        JobTimingView {
+            label: "lease until".to_string(),
+            value: detail
+                .timings
+                .in_flight_until
+                .map(date_label)
+                .unwrap_or_else(|| "—".to_string()),
+        },
+    ];
+    JobDetailView {
+        id: detail.job.id.clone(),
+        kind: detail.job.kind.clone(),
+        status_class,
+        status_label,
+        payload,
+        progress,
+        error: detail.job.last_error.clone(),
+        attempt: format!("{} of {}", detail.job.attempts, detail.job.max_attempts),
+        timings,
+        retry_allowed: matches!(detail.job.status.as_str(), "failed" | "dead" | "cancelled"),
+        cancel_allowed: matches!(detail.job.status.as_str(), "queued" | "running"),
+        next: format!("/jobs?job={}", detail.job.id),
+    }
+}
+
+#[derive(Deserialize)]
+struct AuditQuery {
+    actor: Option<String>,
+    action: Option<String>,
+    since: Option<String>,
+    cursor: Option<String>,
+}
+
+async fn audit(
+    State(admin): State<Arc<AdminState>>,
+    Theme(theme): Theme,
+    Query(query): Query<AuditQuery>,
+) -> Response {
+    let filter = queries::AuditFilter {
+        actor: query.actor.clone(),
+        action: query.action.clone(),
+        since: query.since.clone(),
+    };
+    let page = match queries::audit_log(&admin.pool, &filter, query.cursor.as_deref(), 100).await {
+        Ok(page) => page,
+        Err(AdminError::Invalid(detail)) => return error_response(AdminError::Invalid(detail)),
+        Err(err) => return error_response(err),
+    };
+    render(&AuditPage {
+        theme: theme.to_string(),
+        nav: "admin",
+        active: "audit",
+        actor_filter: query.actor.unwrap_or_default(),
+        action_filter: query.action.unwrap_or_default(),
+        since_filter: query.since.unwrap_or_default(),
+        entries: page.entries.iter().map(audit_entry_view).collect(),
+        total: format_count(page.total),
+        next_cursor: page.next_cursor,
+    })
+}
+
+async fn integrity(
+    State(admin): State<Arc<AdminState>>,
+    State(app): State<Arc<AppState>>,
+    Theme(theme): Theme,
+) -> Response {
+    let result: Result<_, AdminError> = async {
+        let summary = queries::integrity_summary(&admin.pool).await?;
+        let problems = queries::problem_replicas(&admin.pool, 50).await?;
+        let quarantine = queries::quarantined(&admin.pool, 100).await?;
+        let trash = queries::trash_entries(&admin.pool, 100).await?;
+        Ok((summary, problems, quarantine, trash))
+    }
+    .await;
+    let (summary, problems, quarantine, trash) = match result {
+        Ok(values) => values,
+        Err(err) => return error_response(err),
+    };
+    let stats = vec![
+        stat(
+            "present replicas",
+            summary.present.to_string(),
+            format!("{} corrupt", summary.corrupt),
+        ),
+        stat(
+            "missing replicas",
+            summary.missing.to_string(),
+            "files absent during reconcile".to_string(),
+        ),
+        stat(
+            "quarantine open",
+            summary.quarantine_open.to_string(),
+            "holding area, never served".to_string(),
+        ),
+        stat(
+            "orphans (last doctor)",
+            summary.orphan_count.to_string(),
+            "files not in the database".to_string(),
+        ),
+    ];
+    let doctor = summary.last_doctor.as_ref().map(doctor_view);
+    render(&IntegrityPage {
+        theme: theme.to_string(),
+        nav: "admin",
+        active: "integrity",
+        stats,
+        summary: summary_view(&summary),
+        problems: problems.iter().map(problem_view).collect(),
+        quarantine: quarantine
+            .iter()
+            .map(|entry| QuarantineView {
+                id: entry.id.clone(),
+                tier: entry.tier.clone(),
+                key: entry.backend_key.clone(),
+                quarantine_key: entry.quarantine_key.clone(),
+                reason: entry.reason.clone(),
+                size: entry
+                    .size_bytes
+                    .map(format_bytes)
+                    .unwrap_or_else(|| "unknown".to_string()),
+                found: date_label(entry.created_at),
+            })
+            .collect(),
+        trash: trash
+            .iter()
+            .map(|entry| TrashView {
+                short: short_hash(&entry.blob_hash),
+                tier: entry.tier.clone(),
+                size: entry
+                    .size_bytes
+                    .map(format_bytes)
+                    .unwrap_or_else(|| "unknown".to_string()),
+                expires: date_label(entry.expires_at),
+            })
+            .collect(),
+        doctor,
+        verify_sample: app.config.storage.verify_sample_pct_per_day.to_string(),
+        retention_days: app.config.storage.trash_retention_days.to_string(),
+    })
+}
+
+#[derive(Deserialize)]
+struct BlobIndexQuery {
+    hash: Option<String>,
+}
+
+async fn blob_index(
+    State(admin): State<Arc<AdminState>>,
+    Theme(theme): Theme,
+    Query(query): Query<BlobIndexQuery>,
+) -> Response {
+    if let Some(hash) = query.hash.as_deref().filter(|hash| !hash.trim().is_empty()) {
+        return blob(State(admin), Theme(theme), Path(hash.to_string())).await;
+    }
+    let result: Result<_, AdminError> = async {
+        let blobs = queries::recent_blobs(&admin.pool, 20).await?;
+        let total = localwayback_core::repos::blobs::count(&admin.pool).await?;
+        Ok((blobs, total))
+    }
+    .await;
+    let (blobs, total) = match result {
+        Ok(values) => values,
+        Err(err) => return error_response(err),
+    };
+    render(&BlobIndexPage {
+        theme: theme.to_string(),
+        nav: "admin",
+        active: "blob",
+        query: query.hash.unwrap_or_default(),
+        blobs: blobs
+            .iter()
+            .map(|blob| RecentBlobView {
+                hash: blob.blake3_hex.clone(),
+                short: short_hash(&blob.blake3_hex),
+                size: format_bytes(blob.size_bytes),
+                mime: blob
+                    .mime
+                    .clone()
+                    .unwrap_or_else(|| "application/octet-stream".to_string()),
+                kind: blob.media_kind.clone(),
+                created: date_label(blob.created_at),
+            })
+            .collect(),
+        total: format_count(total),
+    })
+}
+
+async fn blob(
+    State(admin): State<Arc<AdminState>>,
+    Theme(theme): Theme,
+    Path(hash): Path<String>,
+) -> Response {
+    match queries::blob_detail(&admin.pool, &hash).await {
+        Ok(detail) => render(&blob_page(theme.to_string(), detail)),
+        Err(AdminError::NotFound(_)) => not_found(theme, format!("/admin/blobs/{hash}")),
+        Err(err) => error_response(err),
+    }
+}
+
+async fn preferences(Theme(theme): Theme, ThemeChoice(choice): ThemeChoice) -> Response {
+    render(&PreferencesPage {
+        theme: theme.to_string(),
+        nav: "admin",
+        choice: choice.to_string(),
+    })
+}
+
+#[derive(Deserialize)]
+struct PreferencesForm {
+    theme: Option<String>,
+}
+
+async fn save_preferences(Form(form): Form<PreferencesForm>) -> Response {
+    let choice = match form.theme.as_deref() {
+        Some("dark") => "dark",
+        Some("light") => "light",
+        _ => "system",
+    };
+    let mut response = Redirect::to("/preferences").into_response();
+    let cookie = format!("lw_theme={choice}; Path=/; Max-Age=31536000; SameSite=Lax");
+    match HeaderValue::from_str(&cookie) {
+        Ok(value) => {
+            response.headers_mut().insert(header::SET_COOKIE, value);
+        }
+        Err(err) => {
+            tracing::error!(error = %err, "could not build theme cookie");
+        }
+    }
+    response
+}
+
+#[derive(Deserialize)]
+struct ActionForm {
+    next: Option<String>,
+}
+
+async fn retry_job(
+    State(admin): State<Arc<AdminState>>,
+    Path(id): Path<String>,
+    Form(form): Form<ActionForm>,
+) -> Response {
+    match commands::retry_job(&admin, &id).await {
+        Ok(_) => redirect_to(form.next, &format!("/jobs?job={id}")),
+        Err(err) => error_response(err),
+    }
+}
+
+async fn cancel_job(
+    State(admin): State<Arc<AdminState>>,
+    Path(id): Path<String>,
+    Form(form): Form<ActionForm>,
+) -> Response {
+    match commands::cancel_job(&admin, &id).await {
+        Ok(_) => redirect_to(form.next, &format!("/jobs?job={id}")),
+        Err(err) => error_response(err),
+    }
+}
+
+async fn pause_kind(
+    State(admin): State<Arc<AdminState>>,
+    Path(kind): Path<String>,
+    Form(form): Form<ActionForm>,
+) -> Response {
+    match commands::pause_kind(&admin, &kind).await {
+        Ok(_) => redirect_to(form.next, "/jobs"),
+        Err(err) => error_response(err),
+    }
+}
+
+async fn resume_kind(
+    State(admin): State<Arc<AdminState>>,
+    Path(kind): Path<String>,
+    Form(form): Form<ActionForm>,
+) -> Response {
+    match commands::resume_kind(&admin, &kind).await {
+        Ok(_) => redirect_to(form.next, "/jobs"),
+        Err(err) => error_response(err),
+    }
+}
+
+async fn run_scrub(State(admin): State<Arc<AdminState>>, Form(form): Form<ActionForm>) -> Response {
+    match commands::enqueue_scrub(&admin, None, None, None).await {
+        Ok(_) => redirect_to(form.next, "/admin/integrity"),
+        Err(err) => error_response(err),
+    }
+}
+
+async fn run_doctor(
+    State(admin): State<Arc<AdminState>>,
+    Form(form): Form<ActionForm>,
+) -> Response {
+    match commands::enqueue_doctor(&admin).await {
+        Ok(_) => redirect_to(form.next, "/admin/integrity"),
+        Err(err) => error_response(err),
+    }
+}
+
+async fn adopt_quarantine(
+    State(admin): State<Arc<AdminState>>,
+    Path(id): Path<String>,
+    Form(form): Form<ActionForm>,
+) -> Response {
+    match commands::adopt_quarantine(&admin, &id).await {
+        Ok(_) => redirect_to(form.next, "/admin/integrity"),
+        Err(err) => error_response(err),
+    }
+}
+
+async fn purge_quarantine(
+    State(admin): State<Arc<AdminState>>,
+    Path(id): Path<String>,
+    Form(form): Form<ActionForm>,
+) -> Response {
+    match commands::purge_quarantine(&admin, &id).await {
+        Ok(_) => redirect_to(form.next, "/admin/integrity"),
+        Err(err) => error_response(err),
+    }
+}
+
+async fn verify_blob(
+    State(admin): State<Arc<AdminState>>,
+    Path(hash): Path<String>,
+    Form(form): Form<ActionForm>,
+) -> Response {
+    match commands::enqueue_blob_verify(&admin, &hash).await {
+        Ok(_) => redirect_to(form.next, &format!("/admin/blobs/{hash}")),
+        Err(err) => error_response(err),
+    }
+}
+
+#[allow(dead_code)]
 fn stamp() -> String {
     const FORMAT: &[time::format_description::FormatItem<'static>] =
         format_description!("[hour]:[minute]:[second]");

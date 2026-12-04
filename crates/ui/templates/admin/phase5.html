@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{% import "partials/ui.html" as ui %}
+{% block title %}{{ title }} · LocalWayback{% endblock %}
+{% block content %}
+<div class="cols-side">
+{% include "admin/_subnav.html" %}
+<div class="stack-lg">
+<div class="page-head">
+<div>
+<h1 class="t-title">{{ title }}</h1>
+<p class="lede">{{ description }}</p>
+</div>
+</div>
+<section class="panel">
+<div class="panel-h"><h2><svg class="i"><use href="#i-info"/></svg>Not implemented yet (Phase 5)</h2></div>
+<div class="panel-b stack">
+<p class="t-2">This admin screen has no backend in the current build. It renders no mock figures, no fake rows and no dead actions.</p>
+<p class="t-2">The wireframe for this surface stays in <span class="mono">PLAN.md</span>; the endpoint, repository queries and audit coverage arrive with its phase.</p>
+<a class="btn" href="/admin">Back to overview</a>
+</div>
+</section>
+</div>
+</div>
+{% endblock %}

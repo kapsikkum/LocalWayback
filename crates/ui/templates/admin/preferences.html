@@ -6,70 +6,49 @@
 <div class="page-head">
 <div>
 <h1 class="t-title">Preferences</h1>
-<p class="lede">Settings for <b>mara</b>, curator. Theme is kept in this browser; everything else follows your account to any device.</p>
+<p class="lede">The theme is stored in the <span class="mono">lw_theme</span> cookie by the server, so it survives reloads without JavaScript. Light and dark are explicit; System follows the operating system when scripting is available.</p>
 </div>
-<div class="row"><a class="btn" href="#">Discard changes</a><span class="btn btn-primary" aria-disabled="true">Save changes</span></div>
+<div class="row"><a class="btn" href="/">Back to browse</a></div>
 </div>
 <div class="cols-aside">
 <div class="stack-lg">
 <section class="panel">
 <div class="panel-h"><h2><svg class="i"><use href="#i-eye"/></svg>Appearance</h2></div>
 <div class="panel-b stack">
+<form method="post" action="/preferences">
 <fieldset>
 <legend class="label-t mb-4">Theme</legend>
-<div class="grid-3"><label class="check choice"><input type="radio" name="theme" value="light"><span class="name"><b>Light</b><span class="hint">Warm paper, the default for dense tables read in daylight.</span></span></label><label class="check choice"><input type="radio" name="theme" value="dark"><span class="name"><b>Dark</b><span class="hint">Reading room at night. Archived pages keep their own colours.</span></span></label><label class="check choice"><input type="radio" name="theme" value="system" checked><span class="name"><b>System</b><span class="hint">Follow the operating system and change with it.</span></span></label></div>
-<p class="hint mt-3">The sun and moon button in the header switches between light and dark. Choose System here to follow the operating system again.</p>
+<div class="grid-3">
+<label class="check choice"><input type="radio" name="theme" value="light"{% if choice == "light" %} checked{% endif %}><span class="name"><b>Light</b><span class="hint">Warm paper, the default for dense tables read in daylight.</span></span></label>
+<label class="check choice"><input type="radio" name="theme" value="dark"{% if choice == "dark" %} checked{% endif %}><span class="name"><b>Dark</b><span class="hint">Reading room at night. Archived pages keep their own colours.</span></span></label>
+<label class="check choice"><input type="radio" name="theme" value="system"{% if choice == "system" %} checked{% endif %}><span class="name"><b>System</b><span class="hint">Follow the operating system and change with it.</span></span></label>
+</div>
+<p class="hint mt-3">Saving writes <span class="mono">lw_theme</span> with a one-year lifetime. The sun and moon button also updates it when JavaScript is enabled.</p>
 </fieldset>
 <hr class="hr">
-<fieldset>
-<legend class="label-t mb-4">Density</legend>
-<div class="grid-2"><label class="check choice"><input type="radio" name="density" value="comfortable" checked><span class="name"><b>Comfortable</b><span class="hint">36 px table rows, 32 px controls.</span></span></label><label class="check choice"><input type="radio" name="density" value="compact"><span class="name"><b>Compact</b><span class="hint">28 px table rows. More rows on screen, same type size.</span></span></label></div>
-</fieldset>
+<div class="row"><button class="btn btn-primary" type="submit">Save theme</button></div>
+</form>
 </div>
 </section>
 <section class="panel">
-<div class="panel-h"><h2><svg class="i"><use href="#i-folder"/></svg>Defaults</h2></div>
+<div class="panel-h"><h2><svg class="i"><use href="#i-folder"/></svg>Other preferences</h2></div>
 <div class="panel-b stack">
-<div class="grid-2">
-<div class="field"><label for="p-coll">Default collection for uploads</label><select class="select" id="p-coll"><option>Small web</option><option>Zines and small press</option><option>Live Music Archive</option><option>None, ask each time</option></select><span class="hint">Used by Upload and by the folder importer.</span></div>
-<div class="field"><label for="p-page">Results per page</label><select class="select" id="p-page"><option>25</option><option selected>50</option><option>100</option></select><span class="hint">Applies to search, tags and collections.</span></div>
+<p class="t-2">Density, default collection, results per page, saved searches and account settings are not implemented yet (Phase 5). Nothing is stored for them.</p>
 </div>
-</div>
-</section>
-<section class="panel" id="saved">
-<div class="panel-h"><h2><svg class="i"><use href="#i-search"/></svg>Saved searches</h2><a class="t-xs" href="/search">New from search</a></div>
-<div class="panel-b stack">
-<div class="tbl-wrap"><table class="tbl tall">
-<thead><tr><th>Name</th><th>Query</th><th>Feed</th><th></th></tr></thead>
-<tbody>
-{% for s in state.saved_searches %}
-<tr><td><a href="/search">{{ s.name }}</a><span class="sub">{{ s.sub }}</span></td><td><div class="row-wrap">{% for c in s.chips %}<span class="chip"><span class="ns">{{ c.k }}</span>{{ c.v }}</span> {% endfor %}</div></td><td>{% if s.rss %}{% call ui::status("ok", "RSS on") %}{% else %}{% call ui::status("none", "off") %}{% endif %}</td><td class="num"><a class="btn btn-sm" href="/search">Run</a> <a class="btn btn-sm btn-ghost" href="#">Edit</a></td></tr>
-{% endfor %}
-</tbody>
-</table></div>
-</div>
-<div class="panel-f">A saved search with RSS on publishes only items you can see; the feed URL contains a read-only token you can revoke.</div>
 </section>
 </div>
 <aside class="stack">
 <section class="panel">
 <div class="panel-h"><h2><svg class="i"><use href="#i-user"/></svg>Account</h2></div>
-<div class="panel-b">
-<dl class="kv">
-<dt>user</dt><dd>mara</dd>
-<dt>role</dt><dd>curator</dd>
-<dt>quota</dt><dd>312 of 500 GiB</dd>
-<dt>sign-in</dt><dd>password and TOTP</dd>
-</dl>
+<div class="panel-b stack">
+<p class="t-2">Authentication is not enabled in this build. Mutations are audited as actor <span class="mono">admin</span>.</p>
 </div>
 </section>
-<section class="panel" id="tokens">
+<section class="panel">
 <div class="panel-h"><h2><svg class="i"><use href="#i-lock"/></svg>API tokens</h2></div>
 <div class="panel-b stack">
-<p class="t-2">You have 1 active token: <span class="mono">mara-cli</span>, scopes <span class="mono">items:read</span> and <span class="mono">search</span>, last used yesterday.</p>
-<a class="btn" href="/admin/users"><svg class="i"><use href="#i-external"/></svg>Manage API tokens</a>
+<p class="t-2">Token management is not implemented yet (Phase 5).</p>
 </div>
-<div class="panel-f">Token values are shown once at creation and stored only as hashes.</div>
 </section>
 </aside>
 </div>

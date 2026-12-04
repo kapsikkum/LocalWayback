@@ -69,3 +69,26 @@ pub async fn count_open(pool: &SqlitePool) -> Result<i64> {
             .await?;
     Ok(count)
 }
+
+pub async fn get(pool: &SqlitePool, id: &str) -> Result<Option<QuarantineRecord>> {
+    let sql = format!("SELECT {QUARANTINE_COLUMNS} FROM quarantine WHERE id = ?");
+    let row = sqlx::query_as::<_, QuarantineRecord>(&sql)
+        .bind(id)
+        .fetch_optional(pool)
+        .await?;
+    Ok(row)
+}
+
+/// Close a quarantine entry. `action` is `adopt` or `purge`.
+pub async fn resolve(pool: &SqlitePool, id: &str, action: &str, now: i64) -> Result<bool> {
+    let result = sqlx::query(
+        "UPDATE quarantine SET resolved_at = ?, action = ?
+         WHERE id = ? AND resolved_at IS NULL",
+    )
+    .bind(now)
+    .bind(action)
+    .bind(id)
+    .execute(pool)
+    .await?;
+    Ok(result.rows_affected() == 1)
+}

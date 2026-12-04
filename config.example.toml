@@ -79,6 +79,13 @@ format = "pretty"   # pretty | json
 # logged at startup). Phase 3 mounts real session/token middleware here.
 enabled = false
 
+[admin]
+# The admin console and `/api/v1/admin` are enabled by default for local,
+# single-operator use. While `auth.enabled = false`, every admin mutation is
+# audited as actor "admin"; the server logs a warning at startup.
+enabled = true
+
+
 [uploads]
 chunk_size_bytes = 4_194_304     # suggested chunk size returned to clients
 max_chunk_bytes = 8_388_608      # hard per-PATCH limit (must fit request_body_limit_bytes)

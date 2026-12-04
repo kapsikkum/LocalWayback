@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
 use clap::{Parser, Subcommand};
+use localwayback_admin::register_admin_jobs;
 use localwayback_app::jobs::{PreviewPurger, register_preview_jobs};
 use localwayback_app::preview::build_preview_service;
 use localwayback_core::config::Config;
@@ -321,6 +322,7 @@ async fn serve(config_path: Option<&Path>, bind_override: Option<String>) -> Res
 
     let mut registry = JobRegistry::new();
     register_storage_jobs(&mut registry, router.clone());
+    register_admin_jobs(&mut registry, router.clone());
     register_ingest_jobs(&mut registry, ingest.clone());
     if let Some(previews) = &previews {
         registry.insert(BlobGcHandler::with_purger(

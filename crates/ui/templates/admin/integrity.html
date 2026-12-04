@@ -8,158 +8,99 @@
 <div class="page-head">
 <div>
 <h1 class="t-title">Integrity</h1>
-<p class="lede">Fixity failures, quarantine, orphans and the doctor report. Repairs always copy from a verified replica; nothing is repaired from a single unverified source.</p>
+<p class="lede">Fixity failures, quarantine, trash and the doctor report. Repairs always copy from a verified replica; nothing is repaired from a single unverified source.</p>
 </div>
-<div class="row"><a class="btn" href="#"><svg class="i"><use href="#i-shield"/></svg>Run scrub now</a><a class="btn" href="#"><svg class="i"><use href="#i-scan"/></svg>Doctor</a></div>
+<div class="row">
+<form method="post" action="/admin/integrity/scrub"><input type="hidden" name="next" value="/admin/integrity"><button class="btn" type="submit"><svg class="i"><use href="#i-shield"/></svg>Run scrub now</button></form>
+<form method="post" action="/admin/integrity/doctor"><input type="hidden" name="next" value="/admin/integrity"><button class="btn" type="submit"><svg class="i"><use href="#i-scan"/></svg>Doctor</button></form>
+</div>
 </div>
 <div class="grid-4">
-<div class="stat">
-<div class="lbl">blobs verified 24h</div>
-<div class="fig t-fig">1,204</div>
-<div class="delta">2% sample</div>
-</div>
-<div class="stat">
-<div class="lbl">replica failures</div>
-<div class="fig t-fig">3</div>
-<div class="delta">healed 2 / 3</div>
-</div>
-<div class="stat">
-<div class="lbl">upstream mismatches</div>
-<div class="fig t-fig">1</div>
-<div class="delta">quarantined</div>
-</div>
-<div class="stat">
-<div class="lbl">orphan files</div>
-<div class="fig t-fig">18</div>
-<div class="delta">awaiting review</div>
-</div>
+{% for s in stats %}
+<div class="stat"><div class="lbl">{{ s.label }}</div><div class="fig t-fig">{{ s.fig }}</div><div class="delta">{{ s.delta }}</div></div>
+{% endfor %}
 </div>
 <section class="panel">
-<div class="panel-h">
-<h2><svg class="i"><use href="#i-alert"/></svg>Fixity failures</h2>
-</div>
-<div class="panel-b stack">
+<div class="panel-h"><h2><svg class="i"><use href="#i-alert"/></svg>Replica failures</h2></div>
 <div class="tbl-wrap">
 <table class="tbl">
-<thead>
-<tr>
-<th>Blob / item</th>
-<th>Problem</th>
-<th>Replicas</th>
-<th>Action taken</th>
-<th></th>
-</tr>
-</thead>
+<thead><tr><th>Blob</th><th>Tier</th><th>State</th><th>Problem</th><th>Updated</th><th></th></tr></thead>
 <tbody>
-{% for f in state.integrity_failures %}
-<tr>
-<td><a href="/admin/blobs/latest">{{ f.target }}</a><span class="sub">{{ f.sub }}</span></td>
-<td>{{ f.problem }}</td>
-<td>{{ f.replicas }}</td>
-<td>{{ f.action }}</td>
-<td><a class="btn btn-sm" href="#">Inspect</a></td>
-</tr>
+{% for f in problems %}
+<tr><td><a class="mono" href="/admin/blobs/{{ f.blob }}">{{ f.short }}</a></td><td>{{ f.tier }}</td><td>{% call ui::status(f.state_class, f.state_label) %}</td><td class="t-xs">{{ f.error }}</td><td class="t-xs">{{ f.updated }}</td><td><a class="btn btn-sm" href="/admin/blobs/{{ f.blob }}">Inspect</a></td></tr>
 {% endfor %}
 </tbody>
 </table>
 </div>
-</div>
-<div class="panel-f">Upstream mismatches are never auto-repaired. A replica problem with two healthy copies is healed automatically.</div>
+<div class="panel-f">{% if problems.is_empty() %}No corrupt or missing replicas are recorded.{% else %}Upstream mismatches are never auto-repaired. A replica problem with two healthy copies is healed automatically.{% endif %}</div>
 </section>
 <div class="cols-aside">
 <div class="stack">
 <section class="panel">
-<div class="panel-h">
-<h2><svg class="i"><use href="#i-shield"/></svg>Quarantine</h2>
-</div>
+<div class="panel-h"><h2><svg class="i"><use href="#i-shield"/></svg>Quarantine <span class="mono t-xs t-3">{{ summary.quarantine_open }}</span></h2></div>
 <div class="panel-b stack">
-{% for q in state.quarantine %}
+{% for q in quarantine %}
 <div class="spread list-row">
 <div>
-<div class="mono t-sm">{{ q.hash }}</div>
-<div class="t-xs t-3">{{ q.reason }}</div>
+<div class="mono t-sm">{{ q.key }}</div>
+<div class="t-xs t-3">{{ q.tier }} · {{ q.size }} · {{ q.reason }}</div>
+<div class="t-xs t-3">holding key <span class="mono">{{ q.quarantine_key }}</span> · found {{ q.found }}</div>
 </div>
-<div class="row"><a class="btn btn-sm" href="#">{{ q.action }}</a>{% if loop.index == 1 %}<a class="btn btn-sm" href="#">Adopt local</a>{% endif %}</div>
+<div class="row"><form method="post" action="/admin/integrity/quarantine/{{ q.id }}/adopt"><input type="hidden" name="next" value="/admin/integrity"><button class="btn btn-sm" type="submit">Adopt</button></form><form method="post" action="/admin/integrity/quarantine/{{ q.id }}/purge"><input type="hidden" name="next" value="/admin/integrity"><button class="btn btn-sm btn-danger" type="submit">Purge</button></form></div>
 </div>
 {% endfor %}
+{% if quarantine.is_empty() %}<p class="t-2">Quarantine is empty.</p>{% endif %}
 </div>
-<div class="panel-f">Quarantine is a holding area, never served. Each entry keeps its provenance so an operator can decide with evidence.</div>
+<div class="panel-f">Adopt hashes the holding object, moves it into the content-addressed path and records it. Purge deletes it permanently. Both are audited.</div>
 </section>
 <section class="panel">
-<div class="panel-h">
-<h2><svg class="i"><use href="#i-file"/></svg>Orphans</h2>
-</div>
+<div class="panel-h"><h2><svg class="i"><use href="#i-archive"/></svg>Trash</h2><span class="mono t-xs t-3">{{ summary.trash_pending }}</span></div>
 <div class="panel-b stack">
-<div class="tbl-wrap">
-<table class="tbl">
-<thead>
-<tr>
-<th>Path</th>
-<th class="num">Size</th>
-<th>Likely cause</th>
-<th></th>
-</tr>
-</thead>
-<tbody>
-{% for o in state.orphans %}
-<tr>
-<td><span class="mono">{{ o.path }}</span></td>
-<td class="num">{{ o.size }}</td>
-<td>{{ o.cause }}</td>
-<td><a class="btn btn-sm" href="#">{{ o.action }}</a></td>
-</tr>
+<div class="tbl-wrap"><table class="tbl compact"><thead><tr><th>Blob</th><th>Tier</th><th class="num">Size</th><th>Expires</th></tr></thead><tbody>
+{% for t in trash %}
+<tr><td class="mono">{{ t.short }}</td><td>{{ t.tier }}</td><td class="num">{{ t.size }}</td><td class="t-xs">{{ t.expires }}</td></tr>
 {% endfor %}
-</tbody>
-</table>
+</tbody></table></div>
+{% if trash.is_empty() %}<p class="t-2">No evicted replicas are waiting in trash.</p>{% endif %}
 </div>
-</div>
-<div class="panel-f">Doctor compares each tier's listing to the database. Orphans are never deleted automatically.</div>
+<div class="panel-f">Trash is purged by the <span class="mono">blob_gc</span> job after {{ retention_days }} days.</div>
 </section>
 </div>
 <aside class="stack">
 <section class="panel">
-<div class="panel-h">
-<h2><svg class="i"><use href="#i-scan"/></svg>Doctor report</h2>
-</div>
+<div class="panel-h"><h2><svg class="i"><use href="#i-scan"/></svg>Doctor report</h2><span class="t-xs t-3">{% if doctor.is_some() %}last run{% else %}never run{% endif %}</span></div>
 <div class="panel-b stack">
+{% if let Some(d) = doctor %}
 <dl class="kv">
-<dt>database</dt>
-<dd>{% call ui::status("ok", "ok") %}</dd>
-<dt>migrations</dt>
-<dd>17 applied, none pending</dd>
-<dt>replicas</dt>
-<dd>21,902 present · 3 missing</dd>
-<dt>fts</dt>
-<dd>consistent · 7,300 rows</dd>
-<dt>temp files</dt>
-<dd>2 stale upload chunks</dd>
-<dt>stuck jobs</dt>
-<dd>0</dd>
-<dt>last run</dt>
-<dd>2026-12-04 09:12</dd>
+<dt>started</dt><dd>{{ d.last_run }}</dd>
+<dt>status</dt><dd>{% call ui::status(d.status_class, d.status) %}</dd>
+<dt>tiers</dt><dd>{{ d.tiers }}</dd>
+<dt>db replicas</dt><dd>{{ d.replicas }}</dd>
+<dt>storage files</dt><dd>{{ d.files }}</dd>
+<dt>missing in storage</dt><dd>{{ d.missing }}</dd>
+<dt>mismatched</dt><dd>{{ d.mismatched }}</dd>
+<dt>adopted</dt><dd>{{ d.adopted }}</dd>
+<dt>quarantined</dt><dd>{{ d.quarantined }}</dd>
+<dt>orphans</dt><dd>{{ d.orphans }}</dd>
+<dt>errors</dt><dd>{{ d.errors }}</dd>
 </dl>
+<details><summary class="t-xs t-3">Per-tier detail</summary><pre class="code">{{ d.details }}</pre></details>
+{% else %}
+<p class="t-2">No doctor run has been recorded. Press Doctor to reconcile every tier and store a report.</p>
+{% endif %}
 </div>
-<div class="panel-f"><a href="#">Download full report</a></div>
 </section>
 <section class="panel">
-<div class="panel-h">
-<h2><svg class="i"><use href="#i-clock"/></svg>Scrub schedule</h2>
-</div>
+<div class="panel-h"><h2><svg class="i"><use href="#i-clock"/></svg>Scrub and retention</h2></div>
 <div class="panel-b stack">
 <dl class="kv">
-<dt>sample</dt>
-<dd>2% per day</dd>
-<dt>full walk</dt>
-<dd>quarterly</dd>
-<dt>next full</dt>
-<dd>2027-01-15</dd>
-<dt>parity</dt>
-<dd>2 blobs with shards</dd>
-<dt>heal from</dt>
-<dd>verified replica only</dd>
+<dt>sample</dt><dd>{{ verify_sample }}% per day</dd>
+<dt>last scrub</dt><dd>{{ summary.last_scrub }} · {{ summary.last_scrub_status }}</dd>
+<dt>trash retention</dt><dd>{{ retention_days }} days</dd>
+<dt>heal from</dt><dd>verified replica only</dd>
 </dl>
 </div>
-<div class="panel-f">Scrubbing reads bytes; it does not trust metadata. Throttled to avoid saturating cold storage.</div>
+<div class="panel-f">Scrubbing reads bytes; it does not trust metadata.</div>
 </section>
 </aside>
 </div>
