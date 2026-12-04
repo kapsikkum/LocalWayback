@@ -51,7 +51,6 @@ pub async fn search(
             let (namespace, tag_value) = tags::split_tag(value);
             (namespace.to_string(), tag_value.to_string())
         }),
-        ..Default::default()
     };
     let page = search::search(
         &state.pool,

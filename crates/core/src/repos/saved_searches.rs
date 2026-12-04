@@ -435,7 +435,6 @@ pub async fn resolve(pool: &SqlitePool, record: &SavedSearchRecord) -> Result<Re
             media_kind: filters.media_kind.clone(),
             collection_id,
             tag,
-            ..Default::default()
         },
         sort,
     })

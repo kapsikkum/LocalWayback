@@ -9,7 +9,6 @@ use sqlx::{QueryBuilder, Sqlite, SqlitePool};
 
 use crate::access::Access;
 use crate::error::{CoreError, Result};
-use crate::ids::now_ms;
 use crate::repos::items::{ITEM_COLUMNS_I, ItemRecord};
 
 /// Page of search results. Search uses offset pagination because ranking is not
@@ -41,8 +40,6 @@ pub struct SearchFilter {
     pub media_kind: Option<String>,
     pub collection_id: Option<String>,
     pub tag: Option<(String, String)>,
-    /// Restrict to items a feed may expose (public and not under embargo).
-    pub visible_only: bool,
 }
 
 /// Result ordering for search and feeds.
@@ -137,17 +134,6 @@ fn apply_filters(query: &mut QueryBuilder<'_, Sqlite>, filter: &SearchFilter) {
             .push_bind(value.clone())
             .push(")");
     }
-    if filter.visible_only {
-        // TODO(visibility): replace with the shared item visibility helper once
-        // it lands. Until then the rule is the one the schema documents:
-        // public visibility and no active embargo.
-        query
-            .push(
-                " AND i.visibility = 'public' AND (i.embargo_until IS NULL OR i.embargo_until <= ",
-            )
-            .push_bind(now_ms())
-            .push(")");
-    }
 }
 
 pub async fn search(
@@ -228,9 +214,7 @@ pub async fn visible_for_feed(
     sort: SearchSort,
     limit: i64,
 ) -> Result<SearchPage> {
-    let mut filter = filter.clone();
-    filter.visible_only = true;
-    search_with_sort(pool, raw_query, &filter, sort, limit, 0, Access::PUBLIC).await
+    search_with_sort(pool, raw_query, filter, sort, limit, 0, Access::PUBLIC).await
 }
 
 pub async fn facets(pool: &SqlitePool, raw_query: &str, access: Access) -> Result<Facets> {
