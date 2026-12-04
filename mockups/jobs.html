@@ -1,0 +1,301 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Jobs · LocalWayback</title>
+<link rel="stylesheet" href="design-system.css">
+<meta name="theme-color" content="">
+<script>
+(function () {
+  var d = document.documentElement, key = 'lw_theme';
+  function stored() { try { var v = localStorage.getItem(key); return v === 'light' || v === 'dark' || v === 'system' ? v : null; } catch (e) { return null; } }
+  function resolve(c) { return c === 'light' || c === 'dark' ? c : (window.matchMedia && matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'); }
+  function paint(t) {
+    d.setAttribute('data-theme', t);
+    var m = document.querySelector('meta[name="theme-color"]');
+    if (m) m.setAttribute('content', getComputedStyle(d).getPropertyValue('--paper-1').trim());
+  }
+  var override = (location.search.match(/[?&]theme=(light|dark)/) || [])[1];
+  var choice = stored() || 'system';
+  paint(override || resolve(choice));
+  window.lwTheme = {
+    choice: function () { return override ? override : choice; },
+    set: function (c) { choice = c; override = null; try { localStorage.setItem(key, c); } catch (e) {} paint(resolve(c)); },
+    resolve: resolve
+  };
+  if (window.matchMedia) matchMedia('(prefers-color-scheme: dark)').addEventListener('change', function () { if (!override && choice === 'system') paint(resolve('system')); });
+})();
+</script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false"><defs>
+<symbol id="i-card" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="12" cy="16" r="1.5"/><path d="M7 8h10M7 11.5h6"/></symbol>
+<symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></symbol>
+<symbol id="i-folder" viewBox="0 0 24 24"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></symbol>
+<symbol id="i-tag" viewBox="0 0 24 24"><path d="M12.586 2.586A2 2 0 0 0 11.172 2H4a2 2 0 0 0-2 2v7.172a2 2 0 0 0 .586 1.414l8.704 8.704a2.426 2.426 0 0 0 3.42 0l6.58-6.58a2.426 2.426 0 0 0 0-3.42z"/><circle cx="7.5" cy="7.5" r=".5" fill="currentColor"/></symbol>
+<symbol id="i-file-text" viewBox="0 0 24 24"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M10 9H8"/><path d="M16 13H8"/><path d="M16 17H8"/></symbol>
+<symbol id="i-file" viewBox="0 0 24 24"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/></symbol>
+<symbol id="i-upload" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" x2="12" y1="3" y2="15"/></symbol>
+<symbol id="i-download" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/></symbol>
+<symbol id="i-git-branch" viewBox="0 0 24 24"><line x1="6" x2="6" y1="3" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/></symbol>
+<symbol id="i-git-commit" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><line x1="3" x2="9" y1="12" y2="12"/><line x1="15" x2="21" y1="12" y2="12"/></symbol>
+<symbol id="i-git-pr" viewBox="0 0 24 24"><circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M13 6h3a2 2 0 0 1 2 2v7"/><line x1="6" x2="6" y1="9" y2="21"/></symbol>
+<symbol id="i-git-merge" viewBox="0 0 24 24"><circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M6 21V9a9 9 0 0 0 9 9"/></symbol>
+<symbol id="i-issue" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="1"/></symbol>
+<symbol id="i-issue-closed" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/></symbol>
+<symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/></symbol>
+<symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></symbol>
+<symbol id="i-hard-drive" viewBox="0 0 24 24"><line x1="22" x2="2" y1="12" y2="12"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/><line x1="6" x2="6.01" y1="16" y2="16"/><line x1="10" x2="10.01" y1="16" y2="16"/></symbol>
+<symbol id="i-cloud" viewBox="0 0 24 24"><path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/></symbol>
+<symbol id="i-server" viewBox="0 0 24 24"><rect width="20" height="8" x="2" y="2" rx="2"/><rect width="20" height="8" x="2" y="14" rx="2"/><line x1="6" x2="6.01" y1="6" y2="6"/><line x1="6" x2="6.01" y1="18" y2="18"/></symbol>
+<symbol id="i-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></symbol>
+<symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></symbol>
+<symbol id="i-minus" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol>
+<symbol id="i-alert" viewBox="0 0 24 24"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/></symbol>
+<symbol id="i-shield" viewBox="0 0 24 24"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/></symbol>
+<symbol id="i-external" viewBox="0 0 24 24"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></symbol>
+<symbol id="i-chev-r" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></symbol>
+<symbol id="i-chev-l" viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></symbol>
+<symbol id="i-chev-d" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+<symbol id="i-link" viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></symbol>
+<symbol id="i-clip" viewBox="0 0 24 24"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></symbol>
+<symbol id="i-layers" viewBox="0 0 24 24"><path d="m12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z"/><path d="m22 17.65-9.17 4.16a2 2 0 0 1-1.66 0L2 17.65"/><path d="m22 12.65-9.17 4.16a2 2 0 0 1-1.66 0L2 12.65"/></symbol>
+<symbol id="i-calendar" viewBox="0 0 24 24"><path d="M8 2v4"/><path d="M16 2v4"/><rect width="18" height="18" x="3" y="4" rx="2"/><path d="M3 10h18"/></symbol>
+<symbol id="i-play" viewBox="0 0 24 24"><polygon points="6 3 20 12 6 21 6 3"/></symbol>
+<symbol id="i-pause" viewBox="0 0 24 24"><rect x="14" y="4" width="4" height="16" rx="1"/><rect x="6" y="4" width="4" height="16" rx="1"/></symbol>
+<symbol id="i-refresh" viewBox="0 0 24 24"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></symbol>
+<symbol id="i-database" viewBox="0 0 24 24"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5V19A9 3 0 0 0 21 19V5"/><path d="M3 12A9 3 0 0 0 21 12"/></symbol>
+<symbol id="i-archive" viewBox="0 0 24 24"><rect width="20" height="5" x="2" y="3" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/></symbol>
+<symbol id="i-filter" viewBox="0 0 24 24"><polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"/></symbol>
+<symbol id="i-copy" viewBox="0 0 24 24"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></symbol>
+<symbol id="i-image" viewBox="0 0 24 24"><rect width="18" height="18" x="3" y="3" rx="2" ry="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/></symbol>
+<symbol id="i-music" viewBox="0 0 24 24"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></symbol>
+<symbol id="i-book" viewBox="0 0 24 24"><path d="M12 7v14"/><path d="M3 18a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h5a4 4 0 0 1 4 4 4 4 0 0 1 4-4h5a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1h-6a3 3 0 0 0-3 3 3 3 0 0 0-3-3z"/></symbol>
+<symbol id="i-lock" viewBox="0 0 24 24"><rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></symbol>
+<symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></symbol>
+<symbol id="i-history" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/></symbol>
+<symbol id="i-list" viewBox="0 0 24 24"><line x1="8" x2="21" y1="6" y2="6"/><line x1="8" x2="21" y1="12" y2="12"/><line x1="8" x2="21" y1="18" y2="18"/><line x1="3" x2="3.01" y1="6" y2="6"/><line x1="3" x2="3.01" y1="12" y2="12"/><line x1="3" x2="3.01" y1="18" y2="18"/></symbol>
+<symbol id="i-dash" viewBox="0 0 24 24"><rect width="7" height="9" x="3" y="3" rx="1"/><rect width="7" height="5" x="14" y="3" rx="1"/><rect width="7" height="9" x="14" y="12" rx="1"/><rect width="7" height="5" x="3" y="16" rx="1"/></symbol>
+<symbol id="i-comment" viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></symbol>
+<symbol id="i-activity" viewBox="0 0 24 24"><path d="M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2"/></symbol>
+<symbol id="i-network" viewBox="0 0 24 24"><rect x="16" y="16" width="6" height="6" rx="1"/><rect x="2" y="16" width="6" height="6" rx="1"/><rect x="9" y="2" width="6" height="6" rx="1"/><path d="M5 16v-3a1 1 0 0 1 1-1h12a1 1 0 0 1 1 1v3"/><path d="M12 12V8"/></symbol>
+<symbol id="i-plus" viewBox="0 0 24 24"><path d="M5 12h14"/><path d="M12 5v14"/></symbol>
+<symbol id="i-arrow-r" viewBox="0 0 24 24"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></symbol>
+<symbol id="i-pin" viewBox="0 0 24 24"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></symbol>
+<symbol id="i-star" viewBox="0 0 24 24"><path d="M11.525 2.295a.53.53 0 0 1 .95 0l2.31 4.679a2.123 2.123 0 0 0 1.595 1.16l5.166.756a.53.53 0 0 1 .294.904l-3.736 3.638a2.123 2.123 0 0 0-.611 1.878l.882 5.14a.53.53 0 0 1-.771.56l-4.618-2.428a2.122 2.122 0 0 0-1.973 0L6.396 21.01a.53.53 0 0 1-.77-.56l.881-5.139a2.122 2.122 0 0 0-.611-1.879L2.16 9.795a.53.53 0 0 1 .294-.906l5.165-.755a2.122 2.122 0 0 0 1.597-1.16z"/></symbol>
+<symbol id="i-more" viewBox="0 0 24 24"><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/></symbol>
+<symbol id="i-users" viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></symbol>
+<symbol id="i-settings" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></symbol>
+<symbol id="i-scan" viewBox="0 0 24 24"><path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/><path d="M7 12h10"/></symbol>
+<symbol id="i-tag-ns" viewBox="0 0 24 24"><path d="M4 9h16"/><path d="M4 15h16"/><path d="M10 3 8 21"/><path d="M16 3l-2 18"/></symbol>
+<symbol id="i-edit" viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.376 3.622a1 1 0 0 1 3.002 3.002L7.368 18.635a2 2 0 0 1-.855.506l-2.872.838a.5.5 0 0 1-.62-.62l.838-2.872a2 2 0 0 1 .506-.854z"/></symbol>
+<symbol id="i-milestone" viewBox="0 0 24 24"><path d="M12 13v8"/><path d="M12 3v3"/><path d="M4 6a1 1 0 0 0-1 1v5a1 1 0 0 0 1 1h13a2 2 0 0 0 1.152-.365l3.424-2.317a1 1 0 0 0 0-1.635l-3.424-2.318A2 2 0 0 0 17 6z"/></symbol>
+<symbol id="i-user" viewBox="0 0 24 24"><path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></symbol>
+<symbol id="i-zap" viewBox="0 0 24 24"><path d="M4 14a1 1 0 0 1-.78-1.63l9.9-10.2a.5.5 0 0 1 .86.46l-1.92 6.02A1 1 0 0 0 13 10h7a1 1 0 0 1 .78 1.63l-9.9 10.2a.5.5 0 0 1-.86-.46l1.92-6.02A1 1 0 0 0 11 14z"/></symbol>
+<symbol id="i-eye" viewBox="0 0 24 24"><path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0"/><circle cx="12" cy="12" r="3"/></symbol>
+<symbol id="th-zine" viewBox="0 0 160 120" preserveAspectRatio="xMidYMid slice">
+<rect width="160" height="120" fill="#d6d0c0"/>
+<g transform="rotate(-2 80 60)">
+<rect x="46" y="8" width="70" height="106" fill="#f4f0e4" stroke="#b5ae9b"/>
+<rect x="46" y="8" width="70" height="106" fill="none" stroke="#fff" stroke-opacity=".6" transform="translate(2 2)"/>
+<rect x="52" y="14" width="58" height="38" class="played"/>
+<text x="57" y="31" font-family="Georgia,serif" font-size="13" fill="#f4f0e4">Static</text>
+<text x="57" y="46" font-family="Georgia,serif" font-size="13" fill="#f4f0e4">Bloom</text>
+<g class="played"><circle cx="60" cy="66" r="6"/><circle cx="76" cy="66" r="5"/><circle cx="90" cy="66" r="4"/><circle cx="102" cy="66" r="3"/>
+<circle cx="60" cy="82" r="4"/><circle cx="76" cy="82" r="3.2"/><circle cx="90" cy="82" r="2.4"/><circle cx="102" cy="82" r="1.6"/></g>
+<text x="52" y="104" font-family="Georgia,serif" font-size="9" fill="#585046">no. 7, spring 1996</text>
+</g>
+</symbol>
+
+<symbol id="th-audio" viewBox="0 0 160 120" preserveAspectRatio="xMidYMid slice">
+<rect width="160" height="120" fill="#cdbf94"/>
+<rect x="14" y="14" width="132" height="92" fill="#e9dfbd" stroke="#8a7d55"/>
+<rect x="14" y="14" width="132" height="22" fill="#2b2a27"/>
+<text x="22" y="29" font-family="Georgia,serif" font-size="11" fill="#e9dfbd">Grateful Dead</text>
+<text x="22" y="52" font-family="Georgia,serif" font-size="10" fill="#2b2a27">Barton Hall, Ithaca NY</text>
+<text x="22" y="64" font-family="Georgia,serif" font-size="10" fill="#2b2a27">5/8/77</text>
+<g fill="#2b2a27"><rect x="22" y="80" width="3" height="10"/><rect x="28" y="76" width="3" height="18"/><rect x="34" y="72" width="3" height="26"/><rect x="40" y="78" width="3" height="14"/><rect x="46" y="70" width="3" height="30"/><rect x="52" y="74" width="3" height="22"/><rect x="58" y="80" width="3" height="10"/><rect x="64" y="68" width="3" height="34"/><rect x="70" y="73" width="3" height="24"/><rect x="76" y="77" width="3" height="16"/><rect x="82" y="71" width="3" height="28"/><rect x="88" y="79" width="3" height="12"/><rect x="94" y="74" width="3" height="22"/><rect x="100" y="69" width="3" height="32"/><rect x="106" y="76" width="3" height="18"/><rect x="112" y="80" width="3" height="10"/><rect x="118" y="75" width="3" height="20"/><rect x="124" y="79" width="3" height="12"/><rect x="130" y="82" width="3" height="6"/></g>
+</symbol>
+
+<symbol id="th-web" viewBox="0 0 160 120" preserveAspectRatio="xMidYMid slice">
+<rect width="160" height="120" fill="#c0c0c0"/>
+<rect x="8" y="8" width="144" height="104" fill="#e8e8e8" stroke="#808080"/>
+<rect x="14" y="14" width="132" height="16" fill="#000080"/>
+<text x="20" y="26" font-family="Times New Roman,serif" font-size="10" fill="#fff">Pixel Pete's Homepage</text>
+<g fill="#0000ee"><rect x="16" y="40" width="46" height="3"/><rect x="16" y="48" width="38" height="3"/><rect x="16" y="56" width="52" height="3"/><rect x="16" y="64" width="34" height="3"/></g>
+<g fill="#555"><rect x="78" y="40" width="62" height="2"/><rect x="78" y="46" width="58" height="2"/><rect x="78" y="52" width="64" height="2"/><rect x="78" y="58" width="50" height="2"/><rect x="78" y="64" width="60" height="2"/></g>
+<g><rect x="16" y="80" width="128" height="8" fill="#f0c800"/><path d="M16 80l8 8M32 80l8 8M48 80l8 8M64 80l8 8M80 80l8 8M96 80l8 8M112 80l8 8M128 80l8 8" stroke="#000" stroke-width="3"/></g>
+<rect x="16" y="94" width="40" height="10" fill="#000"/><text x="20" y="102" font-family="monospace" font-size="8" fill="#0f0">004471</text>
+</symbol>
+
+<symbol id="th-git" viewBox="0 0 160 120" preserveAspectRatio="xMidYMid slice">
+<rect width="160" height="120" fill="#f4f0e4"/>
+<rect x="0" y="0" width="160" height="16" fill="#e3ded1"/>
+<circle cx="9" cy="8" r="2.5" fill="#b5ae9b"/><circle cx="18" cy="8" r="2.5" fill="#b5ae9b"/><circle cx="27" cy="8" r="2.5" fill="#b5ae9b"/>
+<g font-family="monospace" font-size="7">
+<text x="10" y="32" fill="#9a3b17">def</text><text x="26" y="32" class="played">impose(pages, n):</text>
+<text x="18" y="44" fill="#6d6559">sheets = ceil(n / 4)</text>
+<text x="18" y="56" fill="#9a3b17">for</text><text x="34" y="56" class="played">s in range(sheets):</text>
+<text x="26" y="68" class="played">front = [n - 2*s, 2*s + 1]</text>
+<text x="26" y="80" class="played">back = [2*s + 2, n - 2*s - 1]</text>
+<text x="18" y="92" fill="#9a3b17">return</text><text x="46" y="92" class="played">layout</text>
+</g>
+</symbol>
+
+<symbol id="th-photo" viewBox="0 0 160 120" preserveAspectRatio="xMidYMid slice">
+<rect width="160" height="120" fill="#d6d0c0"/>
+<rect x="14" y="10" width="132" height="100" fill="#f7f4ec" stroke="#b5ae9b"/>
+<rect x="22" y="18" width="116" height="72" fill="#c3cfd0"/>
+<circle cx="104" cy="40" r="9" fill="#e9dfc0"/>
+<path d="M22 90V66l24-14 22 12 26-18 44 20v24z" fill="#7d8a66"/>
+<path d="M22 90V76l30-10 30 8 24-6 32 10v12z" fill="#55623f"/>
+<rect x="22" y="98" width="50" height="3" fill="#b5ae9b"/>
+</symbol>
+
+<symbol id="th-doc" viewBox="0 0 160 120" preserveAspectRatio="xMidYMid slice">
+<rect width="160" height="120" fill="#d6d0c0"/>
+<rect x="22" y="6" width="116" height="110" fill="#ede7d4" stroke="#b5ae9b"/>
+<text x="30" y="24" font-family="Georgia,serif" font-size="12" class="played">The Ithaca Times</text>
+<rect x="30" y="29" width="100" height="1.5" class="played"/>
+<g fill="#8a8272"><rect x="30" y="38" width="46" height="2"/><rect x="30" y="44" width="46" height="2"/><rect x="30" y="50" width="42" height="2"/><rect x="30" y="56" width="46" height="2"/><rect x="30" y="62" width="40" height="2"/><rect x="30" y="68" width="46" height="2"/><rect x="30" y="74" width="44" height="2"/><rect x="30" y="80" width="46" height="2"/><rect x="30" y="86" width="38" height="2"/>
+<rect x="84" y="38" width="46" height="26" fill="#a39b88"/><rect x="84" y="70" width="46" height="2"/><rect x="84" y="76" width="44" height="2"/><rect x="84" y="82" width="46" height="2"/><rect x="84" y="88" width="40" height="2"/><rect x="30" y="96" width="100" height="2"/><rect x="30" y="102" width="96" height="2"/></g>
+</symbol>
+
+<symbol id="th-warc" viewBox="0 0 160 120" preserveAspectRatio="xMidYMid slice">
+<rect width="160" height="120" fill="#d6d0c0"/>
+<rect x="24" y="20" width="112" height="82" fill="#3a4030" stroke="#262b1f"/>
+<rect x="24" y="20" width="112" height="14" fill="#55601a"/>
+<text x="32" y="31" font-family="monospace" font-size="9" fill="#f1f1da">deadlists-2004.warc.gz</text>
+<g fill="#aeb87a"><rect x="32" y="42" width="80" height="4"/><rect x="32" y="50" width="96" height="4"/><rect x="32" y="58" width="64" height="4"/><rect x="32" y="66" width="88" height="4"/><rect x="32" y="74" width="72" height="4"/><rect x="32" y="82" width="92" height="4"/><rect x="32" y="90" width="48" height="4"/></g>
+</symbol>
+
+<symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></symbol><symbol id="i-moon" viewBox="0 0 24 24"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9"/></symbol></defs></svg>
+<header class="site-head"><div class="site-head-in"><a class="brand" href="index.html"><svg class="i mark-glyph"><use href="#i-card"/></svg>LocalWayback</a><nav class="site-nav" aria-label="Main"><a href="index.html" aria-current=\"page\"><svg class="i"><use href="#i-archive"/></svg><span>Browse</span></a><a href="wayback.html"><svg class="i"><use href="#i-globe"/></svg><span>Web</span></a><a href="git-repo.html"><svg class="i"><use href="#i-git-branch"/></svg><span>Git</span></a><a href="torrents.html"><svg class="i"><use href="#i-network"/></svg><span>Torrents</span></a><a href="ingest.html"><svg class="i"><use href="#i-upload"/></svg><span>Ingest</span></a><a href="admin.html" aria-current=\"page\"><svg class="i"><use href="#i-dash"/></svg><span>Admin</span></a></nav><div class="head-right"><form class="input-wrap head-search" action="search.html" role="search"><svg class="i"><use href="#i-search"/></svg><input class="input" type="search" name="q" placeholder="Search" aria-label="Search the archive"><span class="kbd">/</span></form><button type="button" class="btn btn-ghost theme-toggle" data-theme-toggle aria-label="Switch to dark theme" title="Switch to dark theme"><svg class="i icon-moon" aria-hidden="true"><use href="#i-moon"/></svg><svg class="i icon-sun" aria-hidden="true"><use href="#i-sun"/></svg></button><a class="head-user" href="preferences.html" title="Preferences"><span class="avatar" aria-hidden="true">M</span><span class="who">mara, curator</span></a></div></div></header>
+
+<main id="main" class="page">
+<div class="cols-side">
+<nav class="subnav" aria-label="Admin sections">
+<div class="grp">System</div>
+<a href="admin.html"><svg class="i"><use href="#i-dash"/></svg>Overview</a>
+<a href="admin-blob.html"><svg class="i"><use href="#i-database"/></svg>Blob inspector</a>
+<a href="admin-integrity.html"><svg class="i"><use href="#i-shield"/></svg>Integrity<span class="badge">5</span></a>
+<a href="jobs.html" aria-current="page"><svg class="i"><use href="#i-list"/></svg>Jobs<span class="badge muted">14</span></a>
+<div class="grp">Sources</div>
+<a href="ingest.html"><svg class="i"><use href="#i-download"/></svg>Ingest</a>
+<a href="admin-crawl.html"><svg class="i"><use href="#i-network"/></svg>Crawler</a>
+<a href="wayback.html"><svg class="i"><use href="#i-globe"/></svg>Wayback</a>
+<a href="git-sources.html"><svg class="i"><use href="#i-git-branch"/></svg>Git sources</a>
+<a href="admin-torrents.html"><svg class="i"><use href="#i-activity"/></svg>Torrents and DHT</a>
+<div class="grp">Operations</div>
+<a href="admin-users.html"><svg class="i"><use href="#i-users"/></svg>Users and quotas</a>
+<a href="admin-takedowns.html"><svg class="i"><use href="#i-lock"/></svg>Takedowns</a>
+<a href="admin-audit.html"><svg class="i"><use href="#i-history"/></svg>Audit log</a>
+<a href="admin-backups.html"><svg class="i"><use href="#i-archive"/></svg>Backups</a>
+<a href="admin-config.html"><svg class="i"><use href="#i-settings"/></svg>Config</a>
+<a href="admin-logs.html"><svg class="i"><use href="#i-file-text"/></svg>Logs</a>
+</nav>
+<div class="stack-lg">
+<div class="page-head">
+<div>
+<h1 class="t-title">Jobs</h1>
+<p class="lede">Every unit of background work is a row in the queue: ingest, crawl, replicate, scrub, preview. A failed job keeps its payload, its attempts and its log until you decide what happens next.</p>
+</div>
+<div class="row"><a class="btn" href="#"><svg class="i"><use href="#i-pause"/></svg>Pause queue</a><a class="btn" href="admin-logs.html"><svg class="i"><use href="#i-file-text"/></svg>Logs</a></div>
+</div>
+<section class="panel">
+<div class="panel-h"><h2><svg class="i"><use href="#i-filter"/></svg>Filter</h2><span class="t-xs t-3">22 jobs, 10 shown</span></div>
+<div class="panel-b stack">
+<div class="row-wrap"><a class="chip is-on" href="#">All <span class="mono">22</span></a><a class="chip" href="#">Running <span class="mono">6</span></a><a class="chip" href="#">Waiting <span class="mono">14</span></a><a class="chip" href="#">Failed <span class="mono">2</span></a><a class="chip" href="#">Done, 24 h <span class="mono">311</span></a></div>
+<div class="grid-3">
+<div class="field"><label for="f-kind">Kind</label><select class="select" id="f-kind"><option>All kinds</option><option>ia_item_ingest</option><option>crawl_run</option><option>preview_render</option></select></div>
+<div class="field"><label for="f-origin">Origin</label><select class="select" id="f-origin"><option>Any origin</option><option>IA · item</option><option>crawl</option><option>upload</option></select></div>
+<div class="field"><label for="f-q">Target or job id</label><input class="input" id="f-q" placeholder="01JD9H4M7C"></div>
+</div>
+</div>
+</section>
+<section class="panel">
+<div class="panel-h"><h2 id="h-queue"><svg class="i"><use href="#i-list"/></svg>Queue</h2><span class="t-xs t-3">oldest first within a state</span></div>
+<div class="tbl-wrap">
+<table class="tbl tall">
+<thead><tr><th>Job</th><th>Target</th><th>Origin</th><th>State</th><th class="w-prog">Progress</th><th class="num">Attempt</th><th class="num">Age</th></tr></thead>
+<tbody><tr><td><a class="mono" href="#job">ia_item_ingest</a><span class="sub mono">01JD9K2P4A</span></td><td>gratefuldead1977-05-08<span class="sub">22 files, 1.38 GiB</span></td><td><span class="origin o-ia-item" data-tip="downloaded from an Internet Archive item">IA · item</span></td><td><span class="status s-run"><svg class="i"><use href="#i-play"/></svg>running</span></td><td><div class="progress"><i style="width:73%"></i></div><span class="t-xs t-3">16 of 22 files</span></td><td class="num">1 of 5</td><td class="num">4 min</td></tr><tr><td><a class="mono" href="#job">ia_cdx_ingest</a><span class="sub mono">01JD9J8W1C</span></td><td>geocities.com/SiliconValley/Lakes/3318/*<span class="sub">37 captures</span></td><td><span class="origin o-ia-wayback" data-tip="captured by the Internet Archive">IA · wayback</span></td><td><span class="status s-warn"><svg class="i"><use href="#i-clock"/></svg>throttled by IA</span></td><td><div class="progress warn"><i style="width:52%"></i></div><span class="t-xs t-3">19 of 37, next try in 4 min</span></td><td class="num">1 of 5</td><td class="num">11 min</td></tr><tr><td><a class="mono" href="#job">crawl_run</a><span class="sub mono">01JD9H7Q5T</span></td><td>pixelpete.example.org<span class="sub">seed sd_01JBX, run cr_01JC4</span></td><td><span class="origin o-crawl" data-tip="captured by the local crawler">crawl</span></td><td><span class="status s-run"><svg class="i"><use href="#i-play"/></svg>running</span></td><td><div class="progress"><i style="width:64%"></i></div><span class="t-xs t-3">1,284 of 2,000 pages</span></td><td class="num">1 of 1</td><td class="num">19 min</td></tr><tr><td><a class="mono" href="#job">torrent_fetch</a><span class="sub mono">01JD9F2K6M</span></td><td>nightowl-bbs-1997.iso<span class="sub">pieces 1,842 of 2,112</span></td><td><span class="origin o-torrent" data-tip="retrieved from a torrent swarm or web seed">torrent</span></td><td><span class="status s-run"><svg class="i"><use href="#i-play"/></svg>running</span></td><td><div class="progress"><i style="width:87%"></i></div><span class="t-xs t-3">1,842 of 2,112 pieces</span></td><td class="num">1 of 5</td><td class="num">1 h 14</td></tr><tr><td><a class="mono" href="#job">tier_replicate</a><span class="sub mono">01JD9E3R8V</span></td><td>600 blobs to s3-cold<span class="sub">batch 12 of 12</span></td><td><span class="dim">not applicable</span></td><td><span class="status s-run"><svg class="i"><use href="#i-play"/></svg>running</span></td><td><div class="progress"><i style="width:22%"></i></div><span class="t-xs t-3">132 of 600</span></td><td class="num">1 of 5</td><td class="num">1 h 02</td></tr><tr><td><a class="mono" href="#job">evict_to_watermark</a><span class="sub mono">01JD9G1N2D</span></td><td>nvme-hot, target 65%<span class="sub">112 GiB to move</span></td><td><span class="dim">not applicable</span></td><td><span class="status s-run"><svg class="i"><use href="#i-play"/></svg>running</span></td><td><div class="progress"><i style="width:34%"></i></div><span class="t-xs t-3">380 of 1,104 blobs</span></td><td class="num">1 of 1</td><td class="num">37 min</td></tr><tr><td><a class="mono" href="#job">git_repo_sync</a><span class="sub mono">01JD9M6B9X</span></td><td>github/mrk-dev/zinepress<span class="sub">nightly, stagger 02:14</span></td><td><span class="origin o-git" data-tip="mirrored from a git remote">git</span></td><td><span class="status s-none"><svg class="i"><use href="#i-clock"/></svg>waiting</span></td><td><span class="dim t-xs">not started</span></td><td class="num">0 of 5</td><td class="num">2 min</td></tr><tr><td><a class="mono" href="#job">scrub_blobs</a><span class="sub mono">01JD9M0E7S</span></td><td>nas-warm, 2% sample<span class="sub">scheduled 03:00 daily</span></td><td><span class="dim">not applicable</span></td><td><span class="status s-none"><svg class="i"><use href="#i-clock"/></svg>waiting</span></td><td><span class="dim t-xs">not started</span></td><td class="num">0 of 3</td><td class="num">8 min</td></tr><tr class="is-selected is-bad"><td><a class="mono" href="#job">preview_render</a><span class="sub mono">01JD9H4M7C</span></td><td>Static Bloom no. 7, spring 1996<span class="sub">pdftotext timed out after 10 s</span></td><td><span class="origin o-upload" data-tip="uploaded by a curator">upload</span></td><td><span class="status s-bad"><svg class="i"><use href="#i-x"/></svg>failed, will retry</span></td><td><span class="dim t-xs">retry in 12 min</span></td><td class="num">3 of 5</td><td class="num">26 min</td></tr><tr class="is-bad"><td><a class="mono" href="#job">preview_render</a><span class="sub mono">01JD9G9Z3F</span></td><td>Ithaca Times, 6 May 1977<span class="sub">pdftotext timed out after 10 s</span></td><td><span class="origin o-upload" data-tip="uploaded by a curator">upload</span></td><td><span class="status s-bad"><svg class="i"><use href="#i-x"/></svg>failed, will retry</span></td><td><span class="dim t-xs">retry in 31 min</span></td><td class="num">2 of 5</td><td class="num">41 min</td></tr></tbody>
+</table>
+</div>
+<div class="panel-f">Concurrency limits: 4 IA downloads, 1 git mirror per source, 2 scrubs. A job that exhausts its attempts moves to Failed and stays until retried or cancelled.</div>
+</section>
+<section id="job" class="stack">
+<h2 class="section-title"><span class="row-3">preview_render <span class="mono t-xs t-3">01JD9H4M7C</span></span><span class="status s-bad"><svg class="i"><use href="#i-x"/></svg>failed, will retry</span></h2>
+<div class="cols-aside">
+<div class="stack">
+<section class="panel">
+<div class="panel-h"><h2><svg class="i"><use href="#i-file-text"/></svg>Payload</h2><span class="t-xs t-3">immutable, hashed at enqueue</span></div>
+<div class="panel-b"><pre class="code">{
+  "kind": "preview_render",
+  "item": "01JD6F1B3X",
+  "blob": "blake3:9c02a1f4…7de7",
+  "derivative": "text",
+  "origin": "upload",
+  "limits": { "timeout_s": 10, "max_pages": 400 },
+  "enqueued_by": "ingest::upload"
+}</pre></div>
+</section>
+<section class="panel">
+<div class="panel-h"><h2><svg class="i"><use href="#i-history"/></svg>Attempts</h2><span class="t-xs t-3">3 of 5 used</span></div>
+<div class="panel-b stack">
+<div class="tbl-wrap"><table class="tbl compact nowrap">
+<thead><tr><th class="num">#</th><th>Started</th><th class="num">Duration</th><th>Wait before</th><th>Result</th></tr></thead>
+<tbody><tr><td class="num">1</td><td class="mono">13:36:12</td><td class="num">10.0 s</td><td>first run</td><td><span class="status s-bad"><svg class="i"><use href="#i-x"/></svg>timed out</span></td></tr><tr><td class="num">2</td><td class="mono">13:40:22</td><td class="num">10.0 s</td><td>after 4 min</td><td><span class="status s-bad"><svg class="i"><use href="#i-x"/></svg>timed out</span></td></tr><tr><td class="num">3</td><td class="mono">13:52:34</td><td class="num">10.0 s</td><td>after 12 min</td><td><span class="status s-bad"><svg class="i"><use href="#i-x"/></svg>timed out</span></td></tr><tr><td class="num">4</td><td class="mono">14:14:34</td><td class="num">—</td><td>after 22 min</td><td><span class="status s-none"><svg class="i"><use href="#i-clock"/></svg>scheduled</span></td></tr></tbody>
+</table></div>
+</div>
+</section>
+<section class="panel">
+<div class="panel-h"><h2><svg class="i"><use href="#i-file-text"/></svg>Job log</h2><span class="t-xs t-3">kept 90 days</span></div>
+<div class="panel-b"><div class="log"><div class="logline"><span class="ts">13:52:34.118</span><span class="lv">INFO</span><span class="mod">jobs</span><span class="msg">claimed preview_render 01JD9H4M7C attempt 3</span></div><div class="logline"><span class="ts">13:52:34.140</span><span class="lv">INFO</span><span class="mod">preview::pdf</span><span class="msg">pdftotext -layout on 212 MiB input, 48 pages</span></div><div class="logline warn"><span class="ts">13:52:44.141</span><span class="lv">WARN</span><span class="mod">preview::pdf</span><span class="msg">pdftotext timed out after 10 s, killed</span></div><div class="logline err"><span class="ts">13:52:44.143</span><span class="lv">ERROR</span><span class="mod">jobs</span><span class="msg">attempt 3 of 5 failed; next attempt 14:14:34</span></div></div></div>
+<div class="panel-f">Attempt 3 only. <a href="admin-logs.html">Open the full log</a></div>
+</section>
+</div>
+<aside class="stack">
+<section class="panel">
+<div class="panel-h"><h2><svg class="i"><use href="#i-zap"/></svg>Actions</h2></div>
+<div class="panel-b stack">
+<div class="row-wrap"><a class="btn btn-primary" href="#"><svg class="i"><use href="#i-refresh"/></svg>Retry now</a><a class="btn btn-danger" href="#"><svg class="i"><use href="#i-x"/></svg>Cancel job</a></div>
+<p class="hint">Retry runs the same payload and counts as attempt 4. Steps that already wrote their output are skipped. Cancel keeps the log and the attempts.</p>
+<div class="row-wrap"><span class="btn btn-sm" aria-disabled="true">Skip this derivative</span><span class="hint">Needs the curator role on the item</span></div>
+</div>
+</section>
+<section class="panel">
+<div class="panel-h"><h2><svg class="i"><use href="#i-activity"/></svg>Progress</h2><span class="status s-none"><svg class="i"><use href="#i-clock"/></svg>idle</span></div>
+<div class="panel-b stack">
+<div>
+<div class="spread"><span>Pages extracted</span><span class="t-num">0 / 48</span></div>
+<div class="progress mt-1"><i style="width:0%"></i></div>
+</div>
+<div>
+<div class="spread"><span>Thumbnails</span><span class="t-num">0 / 1</span></div>
+<div class="progress mt-1"><i style="width:0%"></i></div>
+</div>
+<p class="hint">Progress resets with each attempt. The next attempt starts at 14:14:34.</p>
+</div>
+</section>
+<section class="panel">
+<div class="panel-h"><h2><svg class="i"><use href="#i-network"/></svg>Progress events</h2><span class="status s-ok"><svg class="i"><use href="#i-check"/></svg>connected</span></div>
+<div class="panel-b stack">
+<div class="tbl-wrap"><table class="tbl compact">
+<tbody><tr><td class="mono">14:02:11</td><td><span class="mono">state</span><span class="sub">waiting_retry, attempt 3 of 5</span></td></tr><tr><td class="mono">13:52:44</td><td><span class="mono">error</span><span class="sub">pdftotext timed out after 10 s</span></td></tr><tr><td class="mono">13:52:34</td><td><span class="mono">progress</span><span class="sub">extract_text 0 of 48 pages</span></td></tr><tr><td class="mono">13:52:34</td><td><span class="mono">state</span><span class="sub">running, attempt 3 of 5</span></td></tr></tbody>
+</table></div>
+<p class="hint"><span class="mono">GET /api/v1/jobs/01JD9H4M7C/events</span> as <span class="mono">text/event-stream</span>. A dropped connection resumes from <span class="mono">Last-Event-ID</span>; events replay from the job log.</p>
+</div>
+</section>
+</aside>
+</div>
+</section>
+</div>
+</div>
+</main>
+<footer class="foot-site"><span>LocalWayback 0.1.0 mockup</span><span class="mono">instance 01JD4ZQ8M2</span><span>3 tiers healthy</span><span>Origin is set at ingest and never rewritten</span></footer>
+
+<script src="app.js" defer></script>
+</body>
+</html>
