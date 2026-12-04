@@ -79,7 +79,10 @@ pub fn build_app(state: Arc<AppState>, settings: &ServeSettings) -> Router {
             settings.request_timeout,
         ))
         .layer(TraceLayer::new_for_http())
-        .layer(middleware::from_fn(crate::auth::chrome))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            crate::auth::chrome,
+        ))
 }
 
 async fn healthz(State(state): State<Arc<AppState>>) -> Response {

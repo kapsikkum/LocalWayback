@@ -422,9 +422,14 @@ fn constant_time_eq(left: &str, right: &str) -> bool {
 
 /// Inject login/logout chrome, the admin link and CSRF fields into rendered
 /// HTML. Responses are small server-rendered pages, so buffering is cheap.
-pub async fn chrome(request: Request, next: Next) -> Response {
+pub async fn chrome(State(state): State<Arc<AppState>>, request: Request, next: Next) -> Response {
     let path = request.uri().path().to_string();
     let response = next.run(request).await;
+    let torrent_nav = if state.config.torrents.enabled {
+        "<a href=\"/torrents\"><svg class=\"i\"><use href=\"#i-network\"/></svg><span>Torrents</span></a>"
+    } else {
+        ""
+    };
     let Some(principal) = response.extensions().get::<AuthPrincipal>().cloned() else {
         return response;
     };
@@ -445,6 +450,7 @@ pub async fn chrome(request: Request, next: Next) -> Response {
         return Response::from_parts(parts, Body::from(bytes));
     };
 
+    html = html.replace("<!--torrent-nav-->", torrent_nav);
     html = html.replace("<!--auth-head-->", &auth_head_fragment(&principal));
     html = html.replace(
         "<!--auth-admin-nav-->",
