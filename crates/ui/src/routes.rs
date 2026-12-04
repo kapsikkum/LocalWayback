@@ -5,13 +5,13 @@ use std::time::Instant;
 
 use askama::Template;
 use axum::Router;
-use axum::extract::{Form, Path, Query, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::extract::{Extension, Form, Path, Query, State};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{Html, IntoResponse, Redirect, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 use localwayback_app::AppState;
-use localwayback_auth::Viewer;
-use localwayback_core::repos::{blobs, collections, items, replicas, tags};
+use localwayback_auth::{AuthPrincipal, Viewer};
+use localwayback_core::repos::{blobs, collections, items, replicas, saved_searches, tags};
 use localwayback_core::search::{self, SearchFilter};
 use localwayback_export::{ExportFormat, ExportScope, ExportService};
 use localwayback_preview::{Kind, PreviewError};
@@ -33,6 +33,9 @@ pub struct SearchQuery {
     origin: Option<String>,
     media_kind: Option<String>,
     theme: Option<String>,
+    saved: Option<String>,
+    /// Raw feed token, used only to emit autodiscovery links.
+    feed: Option<String>,
 }
 
 #[derive(Template)]
@@ -54,6 +57,17 @@ struct SearchPage {
     theme: &'static str,
     nav: &'static str,
     search: view::SearchView,
+}
+
+#[derive(Template)]
+#[template(path = "reader/saved_feed.html")]
+struct SavedFeedPage {
+    theme: &'static str,
+    nav: &'static str,
+    name: String,
+    rss_url: String,
+    atom_url: String,
+    search_href: String,
 }
 
 #[derive(Template)]
@@ -105,6 +119,10 @@ pub fn router() -> Router<Arc<AppState>> {
     Router::new()
         .route("/", get(index))
         .route("/search", get(search))
+        .route("/search/saved", post(create_saved_search))
+        .route("/search/saved/{id}/delete", post(delete_saved_search))
+        .route("/search/saved/{id}/feed", post(create_saved_feed))
+        .route("/search/saved/{id}/feed/revoke", post(revoke_saved_feed))
         .route("/items/{id}", get(item))
         .route("/collections", get(collections_page))
         .route("/collections/{slug}", get(collection_page))
@@ -236,13 +254,95 @@ fn highlight_terms(query: &str) -> Vec<String> {
         .collect()
 }
 
+fn saved_search_access(
+    auth_disabled: bool,
+    principal: Option<&AuthPrincipal>,
+    record: &saved_searches::SavedSearchRecord,
+) -> bool {
+    if auth_disabled {
+        return true;
+    }
+    principal.is_some_and(|principal| {
+        principal.authenticated
+            && (principal.is_admin()
+                || (principal.user_id.is_some()
+                    && principal.user_id.as_deref() == record.user_id.as_deref()))
+    })
+}
+
+fn filter_summary(filters: &saved_searches::SavedSearchFilters) -> String {
+    let mut parts = Vec::new();
+    if let Some(origin) = &filters.origin {
+        parts.push(format!("origin: {origin}"));
+    }
+    if let Some(kind) = &filters.media_kind {
+        parts.push(format!("kind: {kind}"));
+    }
+    if let Some(collection) = &filters.collection {
+        parts.push(format!("collection: {collection}"));
+    }
+    if let Some(tag) = &filters.tag {
+        parts.push(format!("tag: {tag}"));
+    }
+    if parts.is_empty() {
+        "no filters".to_string()
+    } else {
+        parts.join(" · ")
+    }
+}
+
 async fn search(
     State(state): State<Arc<AppState>>,
     Viewer(access): Viewer,
     headers: HeaderMap,
+    principal: Option<Extension<AuthPrincipal>>,
     Query(query): Query<SearchQuery>,
 ) -> Response {
-    let raw_query = query.q.unwrap_or_default();
+    let principal = principal.map(|Extension(principal)| principal);
+    let auth_disabled = !state.auth.enabled();
+    let signed_in = auth_disabled || principal.as_ref().is_some_and(|p| p.authenticated);
+
+    let mut saved_record = None;
+    if let Some(id) = query.saved.as_deref().filter(|value| !value.is_empty()) {
+        match saved_searches::get(&state.pool, id).await {
+            Ok(Some(record)) if saved_search_access(auth_disabled, principal.as_ref(), &record) => {
+                saved_record = Some(record);
+            }
+            Ok(_) => {}
+            Err(err) => return internal(err),
+        }
+    }
+
+    let mut filter = SearchFilter::default();
+    let mut sort = search::SearchSort::Relevance;
+    let mut saved_id = None;
+    let mut saved_name = None;
+
+    if let Some(record) = &saved_record {
+        match saved_searches::resolve(&state.pool, record).await {
+            Ok(resolved) => {
+                filter = resolved.filter;
+                sort = resolved.sort;
+            }
+            Err(localwayback_core::CoreError::NotFound(_)) => {}
+            Err(err) => return internal(err),
+        }
+        let _ = saved_searches::touch_run(&state.pool, &record.id).await;
+        saved_id = Some(record.id.clone());
+        saved_name = Some(record.name.clone());
+    } else {
+        filter = SearchFilter {
+            origin: query.origin.clone().filter(|value| !value.is_empty()),
+            media_kind: query.media_kind.clone().filter(|value| !value.is_empty()),
+            ..Default::default()
+        };
+    }
+
+    let raw_query = saved_record
+        .as_ref()
+        .map(|record| record.query.clone())
+        .or(query.q)
+        .unwrap_or_default();
     let trimmed = raw_query.trim();
     let limit = query.limit.unwrap_or(20).clamp(1, 100);
     let offset = query.offset.unwrap_or(0).max(0);
@@ -252,17 +352,25 @@ async fn search(
         limit,
         offset,
         page: offset / limit + 1,
+        signed_in,
+        can_save: signed_in && !trimmed.is_empty(),
+        saved_id,
+        saved_name,
         ..Default::default()
     };
 
     if !trimmed.is_empty() {
         let started = Instant::now();
-        let filter = SearchFilter {
-            origin: query.origin.clone().filter(|value| !value.is_empty()),
-            media_kind: query.media_kind.clone().filter(|value| !value.is_empty()),
-            ..Default::default()
-        };
-        let page = match search::search(&state.pool, trimmed, &filter, limit, offset, access).await
+        let page = match search::search_with_sort(
+            &state.pool,
+            trimmed,
+            &filter,
+            sort,
+            limit,
+            offset,
+            access,
+        )
+        .await
         {
             Ok(page) => page,
             Err(localwayback_core::CoreError::InvalidInput(_)) => search::SearchPage {
@@ -361,11 +469,180 @@ async fn search(
             .collect();
     }
 
+    if signed_in {
+        let owner = if auth_disabled {
+            None
+        } else {
+            principal.as_ref().and_then(|p| p.user_id.clone())
+        };
+        match saved_searches::list(&state.pool, owner.as_deref(), auth_disabled).await {
+            Ok(rows) => {
+                search_view.saved = rows
+                    .iter()
+                    .map(|row| {
+                        let filters: saved_searches::SavedSearchFilters =
+                            serde_json::from_str(&row.filters_json).unwrap_or_default();
+                        view::SavedSearchView {
+                            id: row.id.clone(),
+                            name: row.name.clone(),
+                            query: row.query.clone(),
+                            filter_summary: filter_summary(&filters),
+                            run_href: format!("/search?saved={}", row.id),
+                            has_feed: row.has_feed_token,
+                        }
+                    })
+                    .collect();
+            }
+            Err(err) => return internal(err),
+        }
+    }
+
+    if let Some(token) = query.feed.as_deref().filter(|value| {
+        !value.is_empty()
+            && value.len() <= 128
+            && value
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    }) {
+        match saved_searches::resolve_feed_token(&state.pool, token).await {
+            Ok(Some(record)) if saved_search_access(auth_disabled, principal.as_ref(), &record) => {
+                let base = state.config.server.base_url.trim_end_matches('/');
+                search_view.feed_rss = Some(format!("{base}/feeds/search/{token}.xml"));
+                search_view.feed_atom = Some(format!("{base}/feeds/search/{token}.atom"));
+            }
+            Ok(_) => {}
+            Err(err) => return internal(err),
+        }
+    }
+
     render(SearchPage {
         theme: theme::resolve(&headers, query.theme.as_deref()),
         nav: "browse",
         search: search_view,
     })
+}
+
+#[derive(Deserialize)]
+struct SavedSearchForm {
+    name: String,
+    q: String,
+    origin: Option<String>,
+    media_kind: Option<String>,
+}
+
+async fn create_saved_search(
+    State(state): State<Arc<AppState>>,
+    principal: Option<Extension<AuthPrincipal>>,
+    Form(form): Form<SavedSearchForm>,
+) -> Response {
+    let principal = principal.map(|Extension(principal)| principal);
+    let auth_disabled = !state.auth.enabled();
+    let owner = if auth_disabled {
+        None
+    } else {
+        match principal.as_ref().and_then(|p| p.user_id.clone()) {
+            Some(owner) if principal.as_ref().is_some_and(|p| p.authenticated) => Some(owner),
+            _ => return Redirect::to("/login?next=/search").into_response(),
+        }
+    };
+    let new = saved_searches::NewSavedSearch {
+        name: form.name,
+        query: form.q,
+        filters: saved_searches::SavedSearchFilters {
+            origin: form.origin.filter(|value| !value.is_empty()),
+            media_kind: form.media_kind.filter(|value| !value.is_empty()),
+            ..Default::default()
+        },
+        sort: "relevance".to_string(),
+    };
+    match saved_searches::create(&state.pool, owner.as_deref(), &new).await {
+        Ok(record) => Redirect::to(&format!("/search?saved={}", record.id)).into_response(),
+        Err(localwayback_core::CoreError::InvalidInput(message)) => crate::auth::render_error(
+            &HeaderMap::new(),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "Saved search rejected",
+            message,
+        ),
+        Err(err) => internal(err),
+    }
+}
+
+async fn delete_saved_search(
+    State(state): State<Arc<AppState>>,
+    principal: Option<Extension<AuthPrincipal>>,
+    Path(id): Path<String>,
+) -> Response {
+    let principal = principal.map(|Extension(principal)| principal);
+    let auth_disabled = !state.auth.enabled();
+    let record = match saved_searches::get(&state.pool, &id).await {
+        Ok(Some(record)) if saved_search_access(auth_disabled, principal.as_ref(), &record) => {
+            record
+        }
+        Ok(_) => return Redirect::to("/search").into_response(),
+        Err(err) => return internal(err),
+    };
+    if let Err(err) = saved_searches::delete(&state.pool, &record.id).await {
+        return internal(err);
+    }
+    Redirect::to("/search").into_response()
+}
+
+async fn create_saved_feed(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    principal: Option<Extension<AuthPrincipal>>,
+    Path(id): Path<String>,
+) -> Response {
+    let principal = principal.map(|Extension(principal)| principal);
+    let auth_disabled = !state.auth.enabled();
+    let record = match saved_searches::get(&state.pool, &id).await {
+        Ok(Some(record)) if saved_search_access(auth_disabled, principal.as_ref(), &record) => {
+            record
+        }
+        Ok(_) => return Redirect::to("/search").into_response(),
+        Err(err) => return internal(err),
+    };
+    let token = match saved_searches::mint_feed_token(&state.pool, &record.id).await {
+        Ok(token) => token,
+        Err(err) => return internal(err),
+    };
+    let base = state.config.server.base_url.trim_end_matches('/');
+    let mut response = render(SavedFeedPage {
+        theme: theme::resolve(&headers, None),
+        nav: "browse",
+        name: record.name,
+        rss_url: format!("{base}/feeds/search/{token}.xml"),
+        atom_url: format!("{base}/feeds/search/{token}.atom"),
+        search_href: format!("/search?saved={}&feed={token}", record.id),
+    });
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response.headers_mut().insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
+    response
+}
+
+async fn revoke_saved_feed(
+    State(state): State<Arc<AppState>>,
+    principal: Option<Extension<AuthPrincipal>>,
+    Path(id): Path<String>,
+) -> Response {
+    let principal = principal.map(|Extension(principal)| principal);
+    let auth_disabled = !state.auth.enabled();
+    let record = match saved_searches::get(&state.pool, &id).await {
+        Ok(Some(record)) if saved_search_access(auth_disabled, principal.as_ref(), &record) => {
+            record
+        }
+        Ok(_) => return Redirect::to("/search").into_response(),
+        Err(err) => return internal(err),
+    };
+    if let Err(err) = saved_searches::revoke_feed_token(&state.pool, &record.id).await {
+        return internal(err);
+    }
+    Redirect::to(&format!("/search?saved={}", record.id)).into_response()
 }
 
 async fn item(

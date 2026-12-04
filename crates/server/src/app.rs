@@ -78,7 +78,23 @@ pub fn build_app(state: Arc<AppState>, settings: &ServeSettings) -> Router {
             StatusCode::REQUEST_TIMEOUT,
             settings.request_timeout,
         ))
-        .layer(TraceLayer::new_for_http())
+        .layer(TraceLayer::new_for_http().make_span_with(
+            |request: &axum::http::Request<axum::body::Body>| {
+                // Feed URLs carry a bearer secret. Keep it out of request logs.
+                let path = request.uri().path();
+                let uri = if path.starts_with("/feeds/search/") {
+                    "/feeds/search/[redacted]"
+                } else {
+                    path
+                };
+                tracing::debug_span!(
+                    "http.request",
+                    method = %request.method(),
+                    uri = %uri,
+                    version = ?request.version()
+                )
+            },
+        ))
         .layer(middleware::from_fn_with_state(
             state.clone(),
             crate::auth::chrome,

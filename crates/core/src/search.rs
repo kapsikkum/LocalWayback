@@ -4,11 +4,12 @@
 //! item fields, and by `refresh_item` after tag/collection links change. It is
 //! rebuildable from canonical tables at any time (`reindex`).
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sqlx::{QueryBuilder, Sqlite, SqlitePool};
 
 use crate::access::Access;
 use crate::error::{CoreError, Result};
+use crate::ids::now_ms;
 use crate::repos::items::{ITEM_COLUMNS_I, ItemRecord};
 
 /// Page of search results. Search uses offset pagination because ranking is not
@@ -40,6 +41,49 @@ pub struct SearchFilter {
     pub media_kind: Option<String>,
     pub collection_id: Option<String>,
     pub tag: Option<(String, String)>,
+    /// Restrict to items a feed may expose (public and not under embargo).
+    pub visible_only: bool,
+}
+
+/// Result ordering for search and feeds.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SearchSort {
+    #[default]
+    Relevance,
+    Date,
+    Added,
+    Size,
+}
+
+impl SearchSort {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Relevance => "relevance",
+            Self::Date => "date",
+            Self::Added => "added",
+            Self::Size => "size",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "relevance" | "relevance_desc" | "" => Some(Self::Relevance),
+            "date" | "date_desc" => Some(Self::Date),
+            "added" | "added_desc" => Some(Self::Added),
+            "size" | "size_desc" => Some(Self::Size),
+            _ => None,
+        }
+    }
+
+    fn order_by(self) -> &'static str {
+        match self {
+            Self::Relevance => " ORDER BY bm25(items_fts), i.id DESC",
+            Self::Date => " ORDER BY i.created_at DESC, i.id DESC",
+            Self::Added => " ORDER BY i.updated_at DESC, i.id DESC",
+            Self::Size => " ORDER BY COALESCE(i.size_bytes, 0) DESC, i.id DESC",
+        }
+    }
 }
 
 /// Turn user input into a safe FTS5 query.
@@ -93,12 +137,45 @@ fn apply_filters(query: &mut QueryBuilder<'_, Sqlite>, filter: &SearchFilter) {
             .push_bind(value.clone())
             .push(")");
     }
+    if filter.visible_only {
+        // TODO(visibility): replace with the shared item visibility helper once
+        // it lands. Until then the rule is the one the schema documents:
+        // public visibility and no active embargo.
+        query
+            .push(
+                " AND i.visibility = 'public' AND (i.embargo_until IS NULL OR i.embargo_until <= ",
+            )
+            .push_bind(now_ms())
+            .push(")");
+    }
 }
 
 pub async fn search(
     pool: &SqlitePool,
     raw_query: &str,
     filter: &SearchFilter,
+    limit: i64,
+    offset: i64,
+    access: Access,
+) -> Result<SearchPage> {
+    search_with_sort(
+        pool,
+        raw_query,
+        filter,
+        SearchSort::Relevance,
+        limit,
+        offset,
+        access,
+    )
+    .await
+}
+
+/// Search with an explicit result ordering.
+pub async fn search_with_sort(
+    pool: &SqlitePool,
+    raw_query: &str,
+    filter: &SearchFilter,
+    sort: SearchSort,
     limit: i64,
     offset: i64,
     access: Access,
@@ -120,8 +197,9 @@ pub async fn search(
     query.push_bind(&query_text);
     query.push(" AND ").push(access.item_clause("i", true));
     apply_filters(&mut query, filter);
+    query.push(sort.order_by());
     query
-        .push(" ORDER BY bm25(items_fts), i.id DESC LIMIT ")
+        .push(" LIMIT ")
         .push_bind(limit)
         .push(" OFFSET ")
         .push_bind(offset);
@@ -139,6 +217,20 @@ pub async fn search(
     let total: i64 = count_query.build_query_scalar().fetch_one(pool).await?;
 
     Ok(SearchPage { items, total })
+}
+
+/// Search restricted to items a token-gated feed may expose. Feeds never have
+/// a signed-in principal, so this is always the public visibility rule.
+pub async fn visible_for_feed(
+    pool: &SqlitePool,
+    raw_query: &str,
+    filter: &SearchFilter,
+    sort: SearchSort,
+    limit: i64,
+) -> Result<SearchPage> {
+    let mut filter = filter.clone();
+    filter.visible_only = true;
+    search_with_sort(pool, raw_query, &filter, sort, limit, 0, Access::PUBLIC).await
 }
 
 pub async fn facets(pool: &SqlitePool, raw_query: &str, access: Access) -> Result<Facets> {

@@ -283,6 +283,18 @@ fn need_for(path: &str, method: &Method) -> Need {
     if path == "/preferences" && is_mutation(method) {
         return Need::Public;
     }
+    // Saved searches are per-user data: any signed-in account may manage its
+    // own rows, including read-only bearer tokens. Feeds authenticate with the
+    // token in the URL, so they never require a session.
+    if path.starts_with("/feeds/") {
+        return Need::Public;
+    }
+    if path == "/search/saved" || path.starts_with("/search/saved/") {
+        return Need::Auth;
+    }
+    if path.starts_with("/api/v1/saved-searches") {
+        return Need::Auth;
+    }
     if is_mutation(method) {
         return Need::Write;
     }

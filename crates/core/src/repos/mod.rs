@@ -11,6 +11,7 @@ pub mod ingest_tx;
 pub mod items;
 pub mod quarantine;
 pub mod replicas;
+pub mod saved_searches;
 pub mod tags;
 pub mod tiers;
 pub mod trash;

@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% block title %}Search · LocalWayback{% endblock %}
+{% block head %}{% if let Some(rss) = search.feed_rss %}<link rel="alternate" type="application/rss+xml" title="Search results" href="{{ rss }}">{% endif %}{% if let Some(atom) = search.feed_atom %}<link rel="alternate" type="application/atom+xml" title="Search results" href="{{ atom }}">{% endif %}{% endblock %}
 {% import "partials/ui.html" as ui %}
 {% block content %}
 
@@ -55,6 +56,52 @@
     <div class="input-wrap grow"><svg class="i"><use href="#i-search"/></svg><input class="input" type="search" name="q" value="{{ search.query }}" aria-label="Search query"></div>
     <button class="btn btn-primary" type="submit">Search</button>
   </form>
+
+  <section class="panel mb-3" aria-label="Saved searches">
+    <div class="panel-h"><h2><svg class="i"><use href="#i-star"/></svg>Saved searches</h2></div>
+    <div class="panel-b stack">
+      {% if search.can_save %}
+      <form method="post" action="/search/saved" class="row-wrap">
+        <input type="hidden" name="q" value="{{ search.query }}">
+        {% if let Some(origin) = search.active_origin %}<input type="hidden" name="origin" value="{{ origin }}">{% endif %}
+        {% if let Some(kind) = search.active_kind %}<input type="hidden" name="media_kind" value="{{ kind }}">{% endif %}
+        <div class="input-wrap grow"><input class="input" type="text" name="name" maxlength="120" placeholder="Name this search" aria-label="Saved search name" required></div>
+        <button class="btn btn-primary" type="submit">Save this search</button>
+      </form>
+      {% else if !search.signed_in %}
+      <p class="t-sm t-2">Log in to save searches and subscribe to an RSS or Atom feed. <a href="/login?next=/search">Log in</a></p>
+      {% else %}
+      <p class="t-sm t-2">Run a search, then name it here to keep it and subscribe to a feed.</p>
+      {% endif %}
+
+      {% if search.saved.len() > 0 %}
+      <div class="stack-sm">
+        {% for saved in search.saved %}
+        <div class="spread list-row">
+          <div>
+            <a class="fw-5" href="{{ saved.run_href }}">{{ saved.name }}</a>
+            <div class="t-xs t-3">{{ saved.query }} · {{ saved.filter_summary }}{% if saved.has_feed %} · feed active{% endif %}</div>
+          </div>
+          <div class="row">
+            <a class="btn btn-sm" href="{{ saved.run_href }}">Run</a>
+            <form method="post" action="/search/saved/{{ saved.id }}/feed"><button class="btn btn-ghost btn-sm" type="submit"><svg class="i"><use href="#i-activity"/></svg>{% if saved.has_feed %}Rotate feed link{% else %}RSS feed{% endif %}</button></form>
+            {% if saved.has_feed %}<form method="post" action="/search/saved/{{ saved.id }}/feed/revoke"><button class="btn btn-ghost btn-sm" type="submit">Revoke feed</button></form>{% endif %}
+            <form method="post" action="/search/saved/{{ saved.id }}/delete"><button class="btn btn-ghost btn-sm" type="submit">Delete</button></form>
+          </div>
+        </div>
+        {% endfor %}
+      </div>
+      {% endif %}
+
+      {% if let Some(rss) = search.feed_rss %}
+      <div class="row-wrap">
+        <span class="t-sm">Feed for this search:</span>
+        <a class="btn btn-sm" href="{{ rss }}">RSS</a>
+        {% if let Some(atom) = search.feed_atom %}<a class="btn btn-sm" href="{{ atom }}">Atom</a>{% endif %}
+      </div>
+      {% endif %}
+    </div>
+  </section>
 
   <div class="spread mb-3">
     <div>

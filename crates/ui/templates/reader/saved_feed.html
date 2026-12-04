@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+{% block title %}Feed for {{ name }} · LocalWayback{% endblock %}
+{% block content %}
+
+<div class="crumbs"><a href="/">Archive</a><svg class="i"><use href="#i-chev-r"/></svg><a href="{{ search_href }}">Search</a><svg class="i"><use href="#i-chev-r"/></svg><span>Feed</span></div>
+
+<div class="page-head">
+  <div>
+    <h1 class="t-title">Feed for “{{ name }}”</h1>
+    <p class="lede">This token is shown once. Treat the feed URL as a password: anyone who has it can read the results this account can see. Revoke it from the saved-search list to invalidate it.</p>
+  </div>
+</div>
+
+<div class="panel">
+  <div class="panel-h"><h2><svg class="i"><use href="#i-activity"/></svg>Read-only feeds</h2></div>
+  <div class="panel-b stack">
+    <div class="field">
+      <label class="label-t" for="feed-rss">RSS 2.0</label>
+      <input class="input mono" id="feed-rss" type="text" readonly value="{{ rss_url }}">
+      <span class="hint"><a href="{{ rss_url }}">Open RSS feed</a></span>
+    </div>
+    <div class="field">
+      <label class="label-t" for="feed-atom">Atom</label>
+      <input class="input mono" id="feed-atom" type="text" readonly value="{{ atom_url }}">
+      <span class="hint"><a href="{{ atom_url }}">Open Atom feed</a></span>
+    </div>
+    <div class="row-wrap">
+      <a class="btn btn-sm" href="{{ search_href }}">Back to the saved search</a>
+    </div>
+  </div>
+</div>
+
+{% endblock %}

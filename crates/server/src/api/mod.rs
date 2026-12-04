@@ -4,9 +4,11 @@ pub mod auth;
 pub mod collections;
 pub mod dht;
 pub mod exports;
+pub mod feeds;
 pub mod items;
 pub mod preview;
 pub mod raw;
+pub mod saved_searches;
 pub mod search;
 pub mod tags;
 pub mod torrents;
@@ -216,6 +218,19 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/api/v1/collections/{id}", delete(collections::delete))
         .route("/api/v1/tags", get(tags::list))
         .route("/api/v1/search", get(search::search))
+        .route(
+            "/api/v1/saved-searches",
+            get(saved_searches::list).post(saved_searches::create),
+        )
+        .route(
+            "/api/v1/saved-searches/{id}",
+            patch(saved_searches::update).delete(saved_searches::delete),
+        )
+        .route(
+            "/api/v1/saved-searches/{id}/feed-token",
+            post(saved_searches::mint_feed_token).delete(saved_searches::revoke_feed_token),
+        )
+        .route("/feeds/search/{file}", get(feeds::serve))
         .route(
             "/api/v1/torrents",
             get(torrents::list).post(torrents::upload),

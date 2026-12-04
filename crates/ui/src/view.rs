@@ -304,6 +304,16 @@ pub struct SearchHit {
 }
 
 #[derive(Debug, Clone, Default)]
+pub struct SavedSearchView {
+    pub id: String,
+    pub name: String,
+    pub query: String,
+    pub filter_summary: String,
+    pub run_href: String,
+    pub has_feed: bool,
+}
+
+#[derive(Debug, Clone, Default)]
 pub struct SearchView {
     pub query: String,
     pub total: i64,
@@ -322,6 +332,13 @@ pub struct SearchView {
     pub pages: i64,
     pub previous_offset: i64,
     pub next_offset: i64,
+    pub saved: Vec<SavedSearchView>,
+    pub can_save: bool,
+    pub signed_in: bool,
+    pub saved_id: Option<String>,
+    pub saved_name: Option<String>,
+    pub feed_rss: Option<String>,
+    pub feed_atom: Option<String>,
 }
 
 pub fn origin_css(origin: &str) -> String {
