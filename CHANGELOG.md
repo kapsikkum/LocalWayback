@@ -3,6 +3,28 @@
 All notable changes to LocalWayback are recorded here. Phases follow `PLAN.md`
 §16; the tree stays buildable at every entry.
 
+## Unreleased — Wayback replay
+
+### Added — `/web` replay
+- `GET /web/{ts}/{url}` resolves exact / nearest-≤ / nearest-> captures and
+  serves a provenance banner plus a sandboxed iframe; `/web/{ts}if_/{url}` is
+  the rewritten inner document and `/web/{ts}id_/{url}` is the unrewritten
+  debug copy.
+- HTML rewriting covers `href`/`src`/`action`/`poster`/`srcset`/`data-src`,
+  `<base href>`, inline `url(...)` and `<style>` blocks; CSS rewriting covers
+  `url(...)` and `@import`, including CSS escapes. Non-HTML/CSS is untouched.
+- Replay headers are sanitised (hop-by-hop, cookies, framing and transport
+  policies dropped), carry `Memento-Datetime`, `Link: <original>; rel="original"`
+  and `X-Archive-*`, and raw replay sets `Content-Security-Policy: sandbox`.
+- `GET /web/timegate/{url}` honours `Accept-Datetime` with a 302 and
+  `GET /web/timemap/{url}` negotiates `application/link-format`.
+- `[wayback] missing_asset` policy: `offline` (default 404), `passthrough`
+  (opt-in live proxy with a warning header) and `fallback_ia` (fetch and cache).
+  Passthrough redirects and IA fetches re-check `ensure_public_url`.
+- Tests: URL/CSS/srcset/base rewrites, WARC/HTTP parsing, cookie stripping,
+  header-injection refusal, nearest-capture direction, TimeGate/TimeMap and
+  non-HTML byte passthrough.
+
 ## Unreleased — admin operations
 
 ### Added — honest config, logs, backups and takedowns

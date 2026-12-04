@@ -22,6 +22,7 @@ localwayback-ingest = { path = "../ingest" }
 localwayback-storage = { path = "../storage" }
 md-5.workspace = true
 parking_lot.workspace = true
+percent-encoding.workspace = true
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true

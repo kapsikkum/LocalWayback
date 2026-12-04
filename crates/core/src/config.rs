@@ -91,6 +91,8 @@ pub struct Config {
     /// swarm indexing.
     #[serde(default)]
     pub torrents: TorrentsConfig,
+    #[serde(default)]
+    pub wayback: WaybackConfig,
 }
 
 impl Config {
@@ -168,6 +170,7 @@ impl Config {
         self.preview.validate()?;
         self.git.validate()?;
         self.torrents.validate()?;
+        self.wayback.validate()?;
         if !self.auth.enabled && !self.bind_addr()?.ip().is_loopback() {
             return Err(CoreError::Config(format!(
                 "auth.enabled = false is only allowed on a loopback bind; \
@@ -1108,6 +1111,82 @@ impl TorrentsConfig {
             return Err(CoreError::Config(
                 "torrents.node_bucket_size must be 1..=256".to_string(),
             ));
+        }
+        Ok(())
+    }
+}
+
+/// Missing-asset behaviour for replay.
+///
+/// The default never touches the network. `passthrough` and `fallback_ia` are
+/// explicit operator opt-ins (see `PLAN.md` §8.3).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MissingAssetPolicy {
+    /// Serve an honest "not archived" page and a 404.
+    #[default]
+    Offline,
+    /// Proxy the live URL. This is the only mode that can leak live requests.
+    Passthrough,
+    /// Fetch the capture from the Internet Archive, store it, then serve it.
+    FallbackIa,
+}
+
+/// Wayback replay settings.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct WaybackConfig {
+    pub missing_asset: MissingAssetPolicy,
+    /// HTML/CSS larger than this is streamed through the rewriter instead of
+    /// being buffered for a `<base href>` scan.
+    pub max_rewrite_bytes: u64,
+    /// Hard cap on a single replay payload read into memory.
+    pub max_payload_bytes: u64,
+    /// Optional host allowlist for `missing_asset = "passthrough"`. Empty means
+    /// any public host is allowed.
+    pub passthrough_hosts: Vec<String>,
+}
+
+impl Default for WaybackConfig {
+    fn default() -> Self {
+        Self {
+            missing_asset: MissingAssetPolicy::Offline,
+            max_rewrite_bytes: 32 * 1024 * 1024,
+            max_payload_bytes: 64 * 1024 * 1024,
+            passthrough_hosts: Vec::new(),
+        }
+    }
+}
+
+impl WaybackConfig {
+    fn validate(&self) -> Result<()> {
+        if self.max_rewrite_bytes == 0 {
+            return Err(CoreError::Config(
+                "wayback.max_rewrite_bytes must be greater than zero".to_string(),
+            ));
+        }
+        if self.max_payload_bytes == 0 {
+            return Err(CoreError::Config(
+                "wayback.max_payload_bytes must be greater than zero".to_string(),
+            ));
+        }
+        if self.max_rewrite_bytes > self.max_payload_bytes {
+            return Err(CoreError::Config(
+                "wayback.max_rewrite_bytes must not exceed wayback.max_payload_bytes".to_string(),
+            ));
+        }
+        for host in &self.passthrough_hosts {
+            if host.trim().is_empty() || host.contains('/') || host.contains('@') {
+                return Err(CoreError::Config(format!(
+                    "wayback.passthrough_hosts entry {host:?} must be a bare host name"
+                )));
+            }
+        }
+        if self.missing_asset == MissingAssetPolicy::Passthrough {
+            tracing::warn!(
+                "wayback.missing_asset = \"passthrough\": unarchived assets will be fetched \
+                 live. This is an explicit opt-in and can leak requests to third parties."
+            );
         }
         Ok(())
     }

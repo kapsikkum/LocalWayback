@@ -1,17 +1,21 @@
-//! The Wayback screens read the real `web_captures` table.
+//! The Wayback screens read the real `web_captures` table and replay real
+//! payloads from the blob store.
 
 use std::sync::Arc;
 
 use axum::body::Body;
-use axum::http::{Request, StatusCode};
+use axum::http::{HeaderMap, Request, StatusCode};
 use localwayback_app::AppState;
 use localwayback_core::config::{Config, DatabaseConfig};
 use localwayback_core::db;
+use localwayback_core::domain::Origin;
 use localwayback_ia::repo::{self, NewCapture};
-use localwayback_ingest::IngestService;
+use localwayback_ingest::{IngestRequest, IngestService};
 use localwayback_storage::StorageRouter;
 use localwayback_ui::content;
 use tower::ServiceExt;
+
+const API: &str = "/web";
 
 async fn state() -> Arc<AppState> {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -54,26 +58,99 @@ async fn state() -> Arc<AppState> {
     state
 }
 
-async fn body(router: axum::Router, uri: &str) -> (StatusCode, String) {
-    let response = router
-        .oneshot(Request::get(uri).body(Body::empty()).expect("request"))
+async fn insert_capture(
+    state: &Arc<AppState>,
+    timestamp: &str,
+    url: &str,
+    payload: Option<(&[u8], &str)>,
+) -> String {
+    let mut capture = NewCapture::new(
+        url.to_string(),
+        timestamp.to_string(),
+        "ia_cdx",
+        "ia_wayback",
+    );
+    capture.status = Some(200);
+    capture.mime = Some(payload.map_or("text/html", |(_, mime)| mime).to_string());
+    capture.digest = Some(format!("sha1:{timestamp}"));
+    let (id, _) = repo::insert_capture(&state.pool, &capture)
         .await
-        .expect("response");
+        .expect("insert");
+    let Some((bytes, mime)) = payload else {
+        return id;
+    };
+    let directory = state.data_dir.join("tmp");
+    std::fs::create_dir_all(&directory).expect("tmp");
+    let path = directory.join(format!("payload-{timestamp}.bin"));
+    std::fs::write(&path, bytes).expect("payload");
+    let request = IngestRequest {
+        filename: format!("payload-{timestamp}.bin"),
+        claimed_mime: Some(mime.to_string()),
+        title: Some(url.to_string()),
+        collection_id: None,
+        tags: Vec::new(),
+        origin: Origin::IaWayback.as_str().to_string(),
+        source_type: "ia_wayback".to_string(),
+        source_ref: Some(format!("test:{timestamp}")),
+        source_path: None,
+        placement_key: None,
+        size_hint: Some(bytes.len() as u64),
+        pinned: false,
+        actor: "test".to_string(),
+        provenance_json: None,
+    };
+    let outcome = state
+        .ingest
+        .ingest_path(&path, request)
+        .await
+        .expect("ingest");
+    repo::set_payload(
+        &state.pool,
+        &id,
+        &outcome.blob_hash,
+        outcome.size_bytes,
+        Some(mime),
+    )
+    .await
+    .expect("payload row");
+    let _ = std::fs::remove_file(path);
+    id
+}
+
+async fn request(router: axum::Router, req: Request<Body>) -> (StatusCode, HeaderMap, Vec<u8>) {
+    let response = router.oneshot(req).await.expect("response");
     let status = response.status();
-    let bytes = axum::body::to_bytes(response.into_body(), 2 * 1024 * 1024)
+    let headers = response.headers().clone();
+    let bytes = axum::body::to_bytes(response.into_body(), 8 * 1024 * 1024)
         .await
-        .expect("body");
+        .expect("body")
+        .to_vec();
+    (status, headers, bytes)
+}
+
+async fn body(router: axum::Router, uri: &str) -> (StatusCode, String) {
+    let (status, _, bytes) = request(
+        router,
+        Request::get(uri).body(Body::empty()).expect("request"),
+    )
+    .await;
     (status, String::from_utf8_lossy(&bytes).to_string())
+}
+
+fn html_capture() -> &'static [u8] {
+    b"HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n\
+      Set-Cookie: tracking=yes; Path=/\r\nX-Powered-By: test\r\n\r\n\
+      <html><head><base href=\"/assets/\"></head><body>\
+      <a href=\"next.html?x=1&amp;y=2\">next</a>\
+      <img src=\"/i.png\" srcset=\"a.png 1x, b.png 2x\">\
+      <a href=\"mailto:archivist@example.com\">mail</a>\
+      </body></html>"
 }
 
 #[tokio::test]
 async fn web_screens_read_real_captures() {
     let state = state().await;
-    for (timestamp, payload) in [
-        ("20000101000000", true),
-        ("20010101000000", true),
-        ("20020101000000", false),
-    ] {
+    for timestamp in ["20000101000000", "20010101000000", "20020101000000"] {
         let mut capture = NewCapture::new(
             "http://example.com/page".to_string(),
             timestamp.to_string(),
@@ -83,7 +160,7 @@ async fn web_screens_read_real_captures() {
         capture.status = Some(200);
         capture.mime = Some("text/html".to_string());
         capture.digest = Some(format!("sha1:{timestamp}"));
-        capture.payload_present = payload;
+        capture.payload_present = timestamp != "20020101000000";
         repo::insert_capture(&state.pool, &capture)
             .await
             .expect("insert");
@@ -100,11 +177,242 @@ async fn web_screens_read_real_captures() {
     let (status, html) = body(router.clone(), "/web/timemap/example.com%2Fpage").await;
     assert_eq!(status, StatusCode::OK);
     assert!(html.contains("3 capture(s)"), "timemap count missing");
+}
 
-    let (status, html) = body(router, "/web/20020101000000/http://example.com/page").await;
+#[tokio::test]
+async fn replay_serves_html_in_a_sandboxed_frame() {
+    let state = state().await;
+    insert_capture(
+        &state,
+        "20000101000000",
+        "http://example.com/page",
+        Some((html_capture(), "text/html")),
+    )
+    .await;
+    let router = content::router_with_state(state.clone());
+
+    let (status, headers, bytes) = request(
+        router.clone(),
+        Request::get(format!("{API}/20000101000000/http://example.com/page"))
+            .body(Body::empty())
+            .expect("request"),
+    )
+    .await;
+    let outer = String::from_utf8_lossy(&bytes);
+    assert_eq!(status, StatusCode::OK);
+    assert!(outer.contains("replay-bar"), "banner missing: {outer}");
+    assert!(
+        outer.contains("captured by the Internet Archive"),
+        "origin banner missing: {outer}"
+    );
+    assert!(
+        outer.contains("sandbox=\"allow-scripts allow-forms allow-same-origin allow-popups\""),
+        "iframe sandbox missing: {outer}"
+    );
+    assert!(
+        outer.contains("/web/20000101000000if_/http://example.com/page"),
+        "frame href missing: {outer}"
+    );
+    assert!(
+        headers.get("set-cookie").is_none(),
+        "the archived cookie must not be replayed"
+    );
+    assert!(headers.get("memento-datetime").is_some());
+
+    let (status, headers, bytes) = request(
+        router.clone(),
+        Request::get(format!("{API}/20000101000000if_/http://example.com/page"))
+            .body(Body::empty())
+            .expect("request"),
+    )
+    .await;
+    let inner = String::from_utf8_lossy(&bytes);
     assert_eq!(status, StatusCode::OK);
     assert!(
-        html.contains("Replay is not implemented yet"),
-        "the replay route must stay an honest placeholder"
+        headers
+            .get("content-security-policy")
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|value| value.contains("sandbox")),
+        "inner replay must carry a sandbox CSP"
     );
+    assert!(headers.get("set-cookie").is_none());
+    assert!(
+        inner.contains("/web/20000101000000/http://example.com/assets/next.html"),
+        "base-relative link was not rewritten: {inner}"
+    );
+    assert!(
+        inner.contains("/web/20000101000000/http://example.com/i.png"),
+        "root-relative image was not rewritten: {inner}"
+    );
+    assert!(
+        inner.contains("mailto:archivist@example.com"),
+        "mailto must be preserved: {inner}"
+    );
+
+    let (status, _, bytes) = request(
+        router,
+        Request::get(format!("{API}/20000101000000id_/http://example.com/page"))
+            .body(Body::empty())
+            .expect("request"),
+    )
+    .await;
+    let raw = String::from_utf8_lossy(&bytes);
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        raw.contains("href=\"next.html?x=1&amp;y=2\""),
+        "raw mode must not rewrite: {raw}"
+    );
+}
+
+#[tokio::test]
+async fn non_html_payloads_are_served_byte_for_byte() {
+    let state = state().await;
+    let png = b"\x89PNG\r\n\x1a\nnot-really-a-png";
+    insert_capture(
+        &state,
+        "20000101000000",
+        "http://example.com/logo.png",
+        Some((png, "image/png")),
+    )
+    .await;
+    let router = content::router_with_state(state.clone());
+    let (status, headers, bytes) = request(
+        router,
+        Request::get(format!("{API}/20000101000000/http://example.com/logo.png"))
+            .body(Body::empty())
+            .expect("request"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        headers
+            .get("content-type")
+            .and_then(|value| value.to_str().ok()),
+        Some("image/png")
+    );
+    assert_eq!(bytes, png);
+}
+
+#[tokio::test]
+async fn missing_payloads_are_an_honest_404() {
+    let state = state().await;
+    insert_capture(&state, "20000101000000", "http://example.com/gone", None).await;
+    let router = content::router_with_state(state.clone());
+    let (status, _, bytes) = request(
+        router,
+        Request::get(format!("{API}/20000101000000/http://example.com/gone"))
+            .body(Body::empty())
+            .expect("request"),
+    )
+    .await;
+    let page = String::from_utf8_lossy(&bytes);
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert!(page.contains("Payload not archived"), "{page}");
+    assert!(page.contains("offline"), "{page}");
+    assert!(!page.contains("x-archive-passthrough"), "{page}");
+}
+
+#[tokio::test]
+async fn nearest_capture_after_the_request_is_flagged() {
+    let state = state().await;
+    insert_capture(
+        &state,
+        "20010101000000",
+        "http://example.com/page",
+        Some((html_capture(), "text/html")),
+    )
+    .await;
+    let router = content::router_with_state(state.clone());
+    let (status, headers, bytes) = request(
+        router,
+        Request::get(format!("{API}/20000101000000/http://example.com/page"))
+            .body(Body::empty())
+            .expect("request"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        headers
+            .get("x-archive-nearest")
+            .and_then(|value| value.to_str().ok()),
+        Some("20010101000000")
+    );
+    assert!(
+        String::from_utf8_lossy(&bytes).contains("nearest capture after"),
+        "the banner must say the capture is a later fallback"
+    );
+}
+
+#[tokio::test]
+async fn timegate_and_timemap_negotiate_memento() {
+    let state = state().await;
+    insert_capture(
+        &state,
+        "20000101000000",
+        "http://example.com/page",
+        Some((html_capture(), "text/html")),
+    )
+    .await;
+    insert_capture(
+        &state,
+        "20010101000000",
+        "http://example.com/page",
+        Some((html_capture(), "text/html")),
+    )
+    .await;
+    let router = content::router_with_state(state.clone());
+
+    let (status, headers, _) = request(
+        router.clone(),
+        Request::get(format!("{API}/timegate/http://example.com/page"))
+            .header("accept-datetime", "Sat, 01 Jul 2000 00:00:00 GMT")
+            .body(Body::empty())
+            .expect("request"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FOUND);
+    assert_eq!(
+        headers
+            .get("location")
+            .and_then(|value| value.to_str().ok()),
+        Some("/web/20000101000000/http://example.com/page")
+    );
+    assert!(headers.get("memento-datetime").is_some());
+
+    let (status, headers, bytes) = request(
+        router,
+        Request::get(format!("{API}/timemap/http://example.com/page"))
+            .header("accept", "application/link-format")
+            .body(Body::empty())
+            .expect("request"),
+    )
+    .await;
+    let timemap = String::from_utf8_lossy(&bytes);
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        headers
+            .get("content-type")
+            .and_then(|value| value.to_str().ok()),
+        Some("application/link-format; charset=utf-8")
+    );
+    assert!(timemap.contains("rel=\"memento\""), "{timemap}");
+    assert!(timemap.contains("rel=\"original\""));
+    assert_eq!(timemap.matches("rel=\"memento\"").count(), 2);
+}
+
+#[tokio::test]
+async fn crafted_urls_never_reach_response_headers() {
+    let state = state().await;
+    let router = content::router_with_state(state);
+    let (status, headers, _) = request(
+        router,
+        Request::get(format!(
+            "{API}/20000101000000/http://example.com/%0d%0aX-Evil:%201"
+        ))
+        .body(Body::empty())
+        .expect("request"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert!(headers.get("x-evil").is_none());
 }

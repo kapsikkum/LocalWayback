@@ -58,4 +58,10 @@ pub enum IaError {
 
     #[error("invalid WARC: {0}")]
     Warc(String),
+
+    #[error("capture {0} has no stored payload")]
+    NoPayload(String),
+
+    #[error("payload for capture {0} exceeds the configured replay limit")]
+    PayloadTooLarge(String),
 }

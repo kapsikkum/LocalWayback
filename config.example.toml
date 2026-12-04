@@ -164,3 +164,22 @@ binary = "/run/current-system/sw/bin/git"
 github_api_base = "https://api.github.com"
 # Attachments above this size are recorded with a skip reason, not downloaded.
 max_attachment_bytes = 20_971_520
+
+[wayback]
+# What to do when a capture row exists but its bytes were never stored.
+#   offline     – default. 404 with an honest "not archived" page; never touches
+#                 the network.
+#   passthrough – proxy the live URL. Explicit opt-in; writes
+#                 X-Archive-Passthrough: 1 on the response.
+#   fallback_ia – fetch the capture from web.archive.org, store it in the blob
+#                 store, then serve it.
+missing_asset = "offline"
+# Buffer HTML/CSS below this size so a `<base href>` can be applied; larger
+# documents stream through the same rewriter without the base scan.
+max_rewrite_bytes = 33_554_432
+# Hard cap on one replay payload loaded into memory.
+max_payload_bytes = 67_108_864
+# With `missing_asset = "passthrough"`, only these hosts may be proxied. An
+# empty list allows any public host (private/loopback targets are always
+# rejected).
+passthrough_hosts = []

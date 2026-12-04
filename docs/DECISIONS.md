@@ -379,3 +379,19 @@ the torrent routes return the honest disabled page, `/ingest` hides the torrent
 panel, `/admin/torrents` shows the disabled/setup explanation, and torrent/DHT
 jobs fail permanently with a configuration message instead of touching the
 `torrents` or `dht_*` tables.
+
+## D041 — Replay is a sandboxed frame plus a rewritten inner document
+
+`GET /web/{ts}/{url}` returns our chrome (banner, provenance, capture switcher)
+and a `sandbox="allow-scripts allow-forms allow-same-origin allow-popups"`
+iframe pointing at `/web/{ts}if_/{url}`. The inner document is rewritten and
+carries `Content-Security-Policy: sandbox …`; `/web/{ts}id_/{url}` serves the
+captured bytes unrewritten for debugging, still with a sandbox CSP and
+sanitised headers. HTML rewriting is buffered below
+`wayback.max_rewrite_bytes` so a `<base href>` can be applied, and streamed
+above it through the same incremental tokenizer. Non-HTML/CSS payloads are
+never rewritten. Missing payloads follow `[wayback] missing_asset`: `offline`
+(default) returns an honest 404, `passthrough` proxies the live URL with
+`X-Archive-Passthrough: 1`, and `fallback_ia` fetches from web.archive.org,
+stores and caches the bytes, then serves them. Passthrough and IA fetches
+re-run `ensure_public_url` on every redirect hop.

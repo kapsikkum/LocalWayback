@@ -15,13 +15,16 @@ use axum::{
     Router,
     body::Body,
     extract::{Extension, Form, Path, Query, Request, State},
-    http::{HeaderMap, HeaderValue, StatusCode, header},
+    http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header},
     middleware::{self, Next},
     response::{Html, IntoResponse, Redirect, Response},
     routing::{get, post},
 };
+use localwayback_core::domain::Origin;
+use localwayback_core::ids::new_id;
 use localwayback_core::repos::replicas;
 use localwayback_git::{browse, store as git_store};
+use localwayback_ingest::IngestRequest;
 use rust_embed::RustEmbed;
 use tokio_util::io::ReaderStream;
 use tower_http::set_header::SetResponseHeaderLayer;
@@ -29,8 +32,11 @@ use tower_http::set_header::SetResponseHeaderLayer;
 use serde::Serialize;
 
 use fixture_data::{ContentState as Fixtures, GitRepo, Issue, Pull, Releases, Wiki};
-use localwayback_ia::{IaService, ItemRequest, repo as ia_repo, url_key_variants};
+use localwayback_ia::{
+    IaClient, IaService, ItemRequest, replay as ia_replay, repo as ia_repo, url_key_variants,
+};
 use serde::Deserialize;
+use url::Url;
 
 /// Static assets owned by this shard. The integrator serves these from the
 /// core `/static/*` handler; the shard deliberately does not add a route.
@@ -107,6 +113,11 @@ async fn with_theme(mut req: Request, next: Next) -> Response {
 }
 
 const CSP: &str = "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; frame-ancestors 'self'";
+/// Raw replay documents are always sandboxed, whether they are framed or opened
+/// directly. The iframe attribute mirrors these allowances so a browser that
+/// ignores one is still constrained by the other.
+const REPLAY_CSP: &str =
+    "sandbox allow-scripts allow-forms allow-same-origin allow-popups; frame-ancestors 'self'";
 
 /// Build the content router (fixtures only; used by the shard tests).
 pub fn router() -> Router {
@@ -123,7 +134,9 @@ fn build(app: Option<Arc<AppState>>) -> Router {
         Some(ref app) => ContentState::live(app.clone()),
         None => ContentState::fixtures(),
     });
-    let router = Router::new()
+    // Replay responses own their CSP: the outer frame and the inner archived
+    // document need different policies, so they are layered separately.
+    let content = Router::new()
         .route("/git", get(git_index))
         .route("/git/{source}/{owner}/{repo}", get(git_repo))
         .route(
@@ -138,15 +151,19 @@ fn build(app: Option<Arc<AppState>>) -> Router {
             get(git_attachment),
         )
         .route("/web", get(web))
-        .route("/web/{timestamp}/{*url}", get(web_replay))
-        .route("/web/timemap/{url}", get(timemap))
+        .route("/web/timemap/{*url}", get(timemap))
         .route("/ingest", get(ingest))
         .route("/ingest/ia", post(ingest_enqueue))
-        .layer(middleware::from_fn(with_theme))
         .layer(SetResponseHeaderLayer::overriding(
             header::CONTENT_SECURITY_POLICY,
             HeaderValue::from_static(CSP),
-        ))
+        ));
+    let replay = Router::new()
+        .route("/web/timegate/{*url}", get(timegate))
+        .route("/web/{timestamp}/{*url}", get(web_replay));
+    let router = content
+        .merge(replay)
+        .layer(middleware::from_fn(with_theme))
         .layer(SetResponseHeaderLayer::overriding(
             header::X_CONTENT_TYPE_OPTIONS,
             HeaderValue::from_static("nosniff"),
@@ -1363,6 +1380,7 @@ struct CaptureView {
     timestamp: String,
     display: String,
     url: String,
+    href: String,
     status: String,
     mime: String,
     origin: String,
@@ -1395,6 +1413,7 @@ fn capture_view(record: &ia_repo::CaptureRecord) -> CaptureView {
         timestamp: record.timestamp_14.clone(),
         display: record.display_timestamp(),
         url: record.original_url.clone(),
+        href: ia_replay::replay_path(&record.timestamp_14, &record.original_url),
         status: record
             .status
             .map(|status| status.to_string())
@@ -1519,39 +1538,863 @@ async fn web(
     })
 }
 
+#[derive(Debug, Clone, Default)]
+struct ReplayNav {
+    timestamp: String,
+    display: String,
+    href: String,
+}
+
+#[derive(Debug, Clone, Default)]
+struct ReplayCaptureView {
+    url: String,
+    display: String,
+    requested_display: String,
+    status: String,
+    mime: String,
+    origin: String,
+    origin_css: String,
+    by_line: String,
+    payload: bool,
+    live: bool,
+    nearest: bool,
+    frame_href: String,
+    raw_href: String,
+    timegate_href: String,
+    timemap_href: String,
+    all_href: String,
+    previous: Option<ReplayNav>,
+    next: Option<ReplayNav>,
+    note: Option<String>,
+    error: Option<String>,
+}
+
 #[derive(Template)]
 #[template(path = "reader/replay.html")]
 struct ReplayTmpl {
     theme: &'static str,
     nav: &'static str,
-    timestamp: String,
     url: String,
-    capture: Option<CaptureView>,
+    requested_timestamp: String,
+    capture: Option<ReplayCaptureView>,
+    error: Option<String>,
+    years: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReplayMode {
+    /// Our chrome: banner plus sandboxed iframe.
+    Frame,
+    /// The rewritten document served into the iframe.
+    Inner,
+    /// Unmodified captured bytes for debugging (`id_`).
+    Raw,
+}
+
+fn split_replay_segment(segment: &str) -> (String, ReplayMode) {
+    for (suffix, mode) in [
+        ("id_", ReplayMode::Raw),
+        ("if_", ReplayMode::Inner),
+        ("im_", ReplayMode::Inner),
+        ("cs_", ReplayMode::Inner),
+    ] {
+        if let Some(base) = segment.strip_suffix(suffix) {
+            return (base.to_string(), mode);
+        }
+    }
+    (segment.to_string(), ReplayMode::Frame)
+}
+
+fn essence_of(content_type: &str) -> String {
+    content_type
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase()
+}
+
+fn safe_header(value: &str) -> Option<HeaderValue> {
+    if value.is_empty() || value.bytes().any(|byte| byte < 0x20 || byte == 0x7f) {
+        return None;
+    }
+    HeaderValue::from_str(value).ok()
+}
+
+fn capture_headers(
+    app: &AppState,
+    capture: &ia_repo::CaptureRecord,
+    relation: ia_replay::NearestRelation,
+    requested_timestamp: &str,
+) -> Vec<(HeaderName, HeaderValue)> {
+    let mut out = Vec::new();
+    if let Some(date) = ia_replay::http_date(&capture.timestamp_14)
+        && let Some(value) = safe_header(&date)
+    {
+        out.push((HeaderName::from_static("memento-datetime"), value));
+    }
+    let base = app.config.server.base_url.trim_end_matches('/');
+    if let Ok(original) = Url::parse(&capture.original_url) {
+        let encoded = ia_replay::encode_original_url(original.as_str());
+        let link = format!(
+            "<{}>; rel=\"original\", <{base}/web/timegate/{encoded}>; rel=\"timegate\", \
+             <{base}/web/timemap/{encoded}>; rel=\"timemap\"; \
+             type=\"application/link-format\"",
+            original.as_str()
+        );
+        if let Some(value) = safe_header(&link) {
+            out.push((header::LINK, value));
+        }
+        if let Some(value) = safe_header(original.as_str()) {
+            out.push((HeaderName::from_static("x-archive-orig-url"), value.clone()));
+            out.push((HeaderName::from_static("x-lw-upstream-url"), value));
+        }
+    }
+    if let Some(value) = safe_header(&capture.timestamp_14) {
+        out.push((
+            HeaderName::from_static("x-archive-capture-timestamp"),
+            value.clone(),
+        ));
+        out.push((HeaderName::from_static("x-lw-captured-at"), value));
+    }
+    if let Some(value) = safe_header(&capture.origin) {
+        out.push((HeaderName::from_static("x-archive-origin"), value.clone()));
+        out.push((HeaderName::from_static("x-lw-origin"), value));
+    }
+    if let Some(value) = safe_header(&capture.source_type) {
+        out.push((HeaderName::from_static("x-archive-source"), value));
+    }
+    if let Some(status) = capture.status
+        && let Some(value) = safe_header(&status.to_string())
+    {
+        out.push((HeaderName::from_static("x-archive-status"), value));
+    }
+    if relation == ia_replay::NearestRelation::After {
+        if let Some(value) = safe_header(&capture.timestamp_14) {
+            out.push((HeaderName::from_static("x-archive-nearest"), value));
+        }
+        out.push((
+            HeaderName::from_static("x-archive-nearest-relation"),
+            HeaderValue::from_static("after"),
+        ));
+    }
+    if relation != ia_replay::NearestRelation::Exact
+        && let Some(value) = safe_header(requested_timestamp)
+    {
+        out.push((
+            HeaderName::from_static("x-archive-requested-timestamp"),
+            value,
+        ));
+    }
+    out
+}
+
+fn with_capture_headers(
+    mut builder: axum::http::response::Builder,
+    app: &AppState,
+    capture: &ia_repo::CaptureRecord,
+    relation: ia_replay::NearestRelation,
+    requested_timestamp: &str,
+) -> axum::http::response::Builder {
+    for (name, value) in capture_headers(app, capture, relation, requested_timestamp) {
+        builder = builder.header(name, value);
+    }
+    builder
+}
+
+#[allow(clippy::too_many_arguments)]
+fn payload_response(
+    app: &AppState,
+    capture: &ia_repo::CaptureRecord,
+    payload: &ia_replay::ReplayPayload,
+    relation: ia_replay::NearestRelation,
+    requested_timestamp: &str,
+    content_type: &str,
+    csp: &'static str,
+    body: Body,
+) -> Response {
+    let status = if payload.headers.is_empty() && payload.content_type.is_none() {
+        capture
+            .status
+            .and_then(|status| u16::try_from(status).ok())
+            .unwrap_or(payload.status)
+    } else {
+        payload.status
+    };
+    let mut builder =
+        Response::builder().status(StatusCode::from_u16(status).unwrap_or(StatusCode::OK));
+    let content_type = HeaderValue::from_str(content_type)
+        .unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream"));
+    builder = builder.header(header::CONTENT_TYPE, content_type);
+    for (name, value) in ia_replay::sanitize_headers(&payload.headers) {
+        if let (Ok(name), Some(value)) =
+            (HeaderName::from_bytes(name.as_bytes()), safe_header(&value))
+        {
+            builder = builder.header(name, value);
+        }
+    }
+    builder = builder
+        .header(
+            header::CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static(csp),
+        )
+        .header(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("public, max-age=300"),
+        )
+        .header("x-archive-replay", HeaderValue::from_static("1"));
+    builder = with_capture_headers(builder, app, capture, relation, requested_timestamp);
+    builder.body(body).unwrap_or_else(|_| {
+        error_page(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Replay failed",
+            "The capture headers could not be serialised.",
+        )
+    })
+}
+
+fn error_page(status: StatusCode, heading: &'static str, detail: &'static str) -> Response {
+    let mut response = render(NotFoundTmpl {
+        theme: "light",
+        nav: "web",
+        heading,
+        detail,
+    });
+    *response.status_mut() = status;
+    response
+}
+
+fn replay_nav(row: Option<&ia_repo::CaptureRecord>, url: &str) -> Option<ReplayNav> {
+    row.map(|row| ReplayNav {
+        timestamp: row.timestamp_14.clone(),
+        display: row.display_timestamp(),
+        href: ia_replay::replay_path(&row.timestamp_14, url),
+    })
+}
+
+fn display_timestamp_14(timestamp: &str) -> String {
+    if timestamp.len() >= 14 {
+        format!(
+            "{}-{}-{} {}:{}:{}",
+            &timestamp[0..4],
+            &timestamp[4..6],
+            &timestamp[6..8],
+            &timestamp[8..10],
+            &timestamp[10..12],
+            &timestamp[12..14]
+        )
+    } else {
+        timestamp.to_string()
+    }
+}
+
+async fn replay_missing(
+    app: &AppState,
+    theme: &'static str,
+    url: &str,
+    requested_timestamp: &str,
+    capture: Option<ia_repo::CaptureRecord>,
+    error: String,
+) -> Response {
+    let keys = url_key_variants(url);
+    let years = if keys.is_empty() {
+        Vec::new()
+    } else {
+        ia_repo::counts_by_year(&app.pool, &keys)
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(year, count)| format!("{year} ({count})"))
+            .collect()
+    };
+    let capture = capture.map(|row| {
+        let mut view = replay_view_for(
+            &row,
+            url,
+            requested_timestamp,
+            ia_replay::NearestRelation::Exact,
+        );
+        view.payload = false;
+        view.error = Some(error.clone());
+        view
+    });
+    let mut response = render(ReplayTmpl {
+        theme,
+        nav: "web",
+        url: url.to_string(),
+        requested_timestamp: requested_timestamp.to_string(),
+        capture,
+        error: Some(error),
+        years,
+    });
+    *response.status_mut() = StatusCode::NOT_FOUND;
+    response
+}
+
+fn replay_view_for(
+    row: &ia_repo::CaptureRecord,
+    requested_url: &str,
+    requested_timestamp: &str,
+    relation: ia_replay::NearestRelation,
+) -> ReplayCaptureView {
+    let original = if row.original_url.is_empty() {
+        requested_url.to_string()
+    } else {
+        row.original_url.clone()
+    };
+    ReplayCaptureView {
+        url: original.clone(),
+        display: row.display_timestamp(),
+        requested_display: display_timestamp_14(requested_timestamp),
+        status: row
+            .status
+            .map(|status| status.to_string())
+            .unwrap_or_else(|| "—".to_string()),
+        mime: row.mime.clone().unwrap_or_else(|| "—".to_string()),
+        origin: capture_origin_label(&row.origin),
+        origin_css: capture_origin_css(&row.origin),
+        by_line: ia_replay::capture_by_line(&row.origin, &row.display_timestamp()),
+        payload: row.payload_present,
+        live: false,
+        nearest: relation == ia_replay::NearestRelation::After,
+        frame_href: ia_replay::replay_frame_path(&row.timestamp_14, &original),
+        raw_href: ia_replay::replay_raw_path(&row.timestamp_14, &original),
+        timegate_href: format!(
+            "/web/timegate/{}",
+            ia_replay::encode_original_url(&original)
+        ),
+        timemap_href: format!("/web/timemap/{}", ia_replay::encode_original_url(&original)),
+        all_href: format!(
+            "/web?url={}",
+            url::form_urlencoded::byte_serialize(original.as_bytes()).collect::<String>()
+        ),
+        previous: None,
+        next: None,
+        note: None,
+        error: None,
+    }
+}
+
+async fn fallback_ia_payload(
+    app: &AppState,
+    capture: &ia_repo::CaptureRecord,
+    max_bytes: u64,
+) -> localwayback_ia::Result<ia_replay::ReplayPayload> {
+    let client = IaClient::with_defaults();
+    let directory = app.data_dir.join("tmp").join("replay");
+    tokio::fs::create_dir_all(&directory).await?;
+    let destination = directory.join(format!("{}.bin", new_id()));
+    client
+        .fetch_capture(&capture.timestamp_14, &capture.original_url, &destination)
+        .await?;
+    let size = tokio::fs::metadata(&destination)
+        .await
+        .map(|meta| meta.len())
+        .unwrap_or(0);
+    let request = IngestRequest {
+        filename: format!("replay-{}.bin", capture.timestamp_14),
+        claimed_mime: capture.mime.clone(),
+        title: Some(capture.original_url.clone()),
+        collection_id: None,
+        tags: vec!["source:ia-wayback".to_string()],
+        origin: Origin::IaWayback.as_str().to_string(),
+        source_type: "ia_wayback".to_string(),
+        source_ref: Some(format!(
+            "web.archive.org/web/{}/{}",
+            capture.timestamp_14, capture.original_url
+        )),
+        source_path: None,
+        placement_key: None,
+        size_hint: Some(size),
+        pinned: false,
+        actor: "replay".to_string(),
+        provenance_json: None,
+    };
+    let outcome = app.ingest.ingest_path(&destination, request).await?;
+    let mime = capture
+        .mime
+        .clone()
+        .unwrap_or_else(|| outcome.detected.mime.clone());
+    ia_repo::set_payload(
+        &app.pool,
+        &capture.id,
+        &outcome.blob_hash,
+        outcome.size_bytes,
+        Some(mime.as_str()),
+    )
+    .await?;
+    let _ = tokio::fs::remove_file(&destination).await;
+    let updated = ia_repo::get(&app.pool, &capture.id)
+        .await?
+        .ok_or_else(|| localwayback_ia::IaError::NoPayload(capture.id.clone()))?;
+    let mut payload = ia_replay::load_payload(&app.router, &app.pool, &updated, max_bytes).await?;
+    if payload.content_type.is_none() {
+        payload.content_type = updated.mime.clone();
+    }
+    Ok(payload)
 }
 
 async fn web_replay(
     Extension(Theme(theme)): Extension<Theme>,
     app: Option<Extension<Arc<AppState>>>,
-    Path((timestamp, url)): Path<(String, String)>,
+    Path((segment, url)): Path<(String, String)>,
+    _headers: HeaderMap,
 ) -> Response {
-    let capture = match app.as_ref().map(|Extension(app)| app) {
-        Some(app) => {
-            let keys = url_key_variants(&url);
-            ia_repo::nearest(&app.pool, &keys, &timestamp)
-                .await
-                .ok()
-                .flatten()
-                .map(|row| capture_view(&row))
-        }
-        None => None,
+    let Some(Extension(app)) = app else {
+        return error_page(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Replay unavailable",
+            "No capture database is attached to this UI shard.",
+        );
     };
-    render(ReplayTmpl {
+    let (raw_timestamp, mode) = split_replay_segment(&segment);
+    let requested_timestamp = ia_replay::normalize_requested_timestamp(&raw_timestamp);
+    let keys = url_key_variants(&url);
+    if keys.is_empty() {
+        return replay_missing(
+            &app,
+            theme,
+            &url,
+            &requested_timestamp,
+            None,
+            format!("{url:?} is not an http(s) URL, so it cannot be replayed."),
+        )
+        .await;
+    }
+
+    let capture = match ia_repo::nearest(&app.pool, &keys, &requested_timestamp).await {
+        Ok(Some(capture)) => capture,
+        Ok(None) => {
+            return replay_missing(
+                &app,
+                theme,
+                &url,
+                &requested_timestamp,
+                None,
+                format!("No capture of {url} is indexed at or near {requested_timestamp}."),
+            )
+            .await;
+        }
+        Err(err) => {
+            tracing::warn!(error = %err, "capture index lookup failed");
+            return error_page(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Replay lookup failed",
+                "The capture index could not be queried.",
+            );
+        }
+    };
+    let relation = ia_replay::nearest_relation(&capture.timestamp_14, &requested_timestamp);
+    let max_payload = app.config.wayback.max_payload_bytes;
+
+    if !capture.payload_present {
+        return missing_asset_response(
+            &app,
+            theme,
+            &url,
+            &requested_timestamp,
+            capture,
+            mode,
+            "This capture is indexed, but its bytes were never stored.",
+            max_payload,
+        )
+        .await;
+    }
+
+    let mut payload =
+        match ia_replay::load_payload(&app.router, &app.pool, &capture, max_payload).await {
+            Ok(payload) => payload,
+            Err(localwayback_ia::IaError::NoPayload(_)) => {
+                return missing_asset_response(
+                    &app,
+                    theme,
+                    &url,
+                    &requested_timestamp,
+                    capture,
+                    mode,
+                    "The capture row points at a payload that is no longer in the blob store.",
+                    max_payload,
+                )
+                .await;
+            }
+            Err(localwayback_ia::IaError::PayloadTooLarge(_)) => {
+                return error_page(
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    "Capture too large to replay",
+                    "This payload exceeds wayback.max_payload_bytes.",
+                );
+            }
+            Err(err) => {
+                tracing::warn!(error = %err, "stored replay payload could not be read");
+                return error_page(
+                    StatusCode::BAD_GATEWAY,
+                    "Replay failed",
+                    "The stored payload could not be read from the blob store.",
+                );
+            }
+        };
+
+    let content_type = payload
+        .content_type
+        .clone()
+        .or_else(|| capture.mime.clone())
+        .unwrap_or_else(|| "application/octet-stream".to_string());
+    let essence = essence_of(&content_type);
+    let is_html = essence == "text/html" || essence == "application/xhtml+xml";
+    let is_css = essence == "text/css";
+    let original = if capture.original_url.trim().is_empty() {
+        url.clone()
+    } else {
+        capture.original_url.clone()
+    };
+    let page_url = Url::parse(&original)
+        .or_else(|_| Url::parse(&url))
+        .unwrap_or_else(|_| Url::parse("http://invalid.local/").expect("static URL"));
+
+    if mode == ReplayMode::Frame && is_html {
+        return render_replay_frame(
+            &app,
+            theme,
+            &url,
+            &requested_timestamp,
+            capture,
+            relation,
+            &content_type,
+            payload.body.len() as u64,
+        )
+        .await;
+    }
+
+    if mode == ReplayMode::Raw {
+        let body = std::mem::take(&mut payload.body);
+        return payload_response(
+            &app,
+            &capture,
+            &payload,
+            relation,
+            &requested_timestamp,
+            &content_type,
+            "sandbox",
+            Body::from(body),
+        );
+    }
+
+    if is_html {
+        let max_rewrite = app.config.wayback.max_rewrite_bytes as usize;
+        let raw_body = std::mem::take(&mut payload.body);
+        let body = if raw_body.len() > max_rewrite {
+            let stream = ia_replay::rewrite_html_stream(
+                raw_body,
+                page_url,
+                capture.timestamp_14.clone(),
+                64 * 1024,
+            );
+            Body::from_stream(stream)
+        } else {
+            let text = String::from_utf8_lossy(&raw_body);
+            let rewritten = ia_replay::rewrite_html(&text, &page_url, &capture.timestamp_14);
+            Body::from(rewritten)
+        };
+        return payload_response(
+            &app,
+            &capture,
+            &payload,
+            relation,
+            &requested_timestamp,
+            &content_type,
+            REPLAY_CSP,
+            body,
+        );
+    }
+
+    if is_css {
+        let text = String::from_utf8_lossy(&payload.body);
+        let rewritten = ia_replay::rewrite_css(&text, &page_url, &capture.timestamp_14);
+        return payload_response(
+            &app,
+            &capture,
+            &payload,
+            relation,
+            &requested_timestamp,
+            &content_type,
+            "default-src 'none'",
+            Body::from(rewritten),
+        );
+    }
+
+    let body = std::mem::take(&mut payload.body);
+    payload_response(
+        &app,
+        &capture,
+        &payload,
+        relation,
+        &requested_timestamp,
+        &content_type,
+        "default-src 'none'",
+        Body::from(body),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn missing_asset_response(
+    app: &AppState,
+    theme: &'static str,
+    url: &str,
+    requested_timestamp: &str,
+    capture: ia_repo::CaptureRecord,
+    mode: ReplayMode,
+    reason: &str,
+    max_payload: u64,
+) -> Response {
+    use localwayback_core::config::MissingAssetPolicy;
+    match app.config.wayback.missing_asset {
+        MissingAssetPolicy::Offline => {
+            let message = format!(
+                "{reason} Missing-asset policy is \u{201c}offline\u{201d}, so no live request was made. \
+                 The capture is known; only its payload is absent."
+            );
+            replay_missing(app, theme, url, requested_timestamp, Some(capture), message).await
+        }
+        MissingAssetPolicy::Passthrough => {
+            match ia_replay::fetch_live(
+                &capture.original_url,
+                &app.config.wayback.passthrough_hosts,
+                max_payload,
+            )
+            .await
+            {
+                Ok(live) => {
+                    let payload = ia_replay::ReplayPayload {
+                        status: live.status,
+                        content_type: live.content_type,
+                        headers: live.headers,
+                        body: live.body,
+                        from_warc: false,
+                    };
+                    let content_type = payload
+                        .content_type
+                        .clone()
+                        .or_else(|| capture.mime.clone())
+                        .unwrap_or_else(|| "application/octet-stream".to_string());
+                    let essence = essence_of(&content_type);
+                    let html = essence == "text/html" || essence == "application/xhtml+xml";
+                    if mode == ReplayMode::Frame && html {
+                        let mut view = replay_view_for(
+                            &capture,
+                            url,
+                            requested_timestamp,
+                            ia_replay::NearestRelation::Exact,
+                        );
+                        view.payload = true;
+                        view.live = true;
+                        view.mime = content_type;
+                        view.note = Some(
+                            "Missing payload: served live under the explicit passthrough policy."
+                                .to_string(),
+                        );
+                        let mut response = render(ReplayTmpl {
+                            theme,
+                            nav: "web",
+                            url: view.url.clone(),
+                            requested_timestamp: requested_timestamp.to_string(),
+                            capture: Some(view),
+                            error: None,
+                            years: Vec::new(),
+                        });
+                        response.headers_mut().insert(
+                            HeaderName::from_static("x-archive-passthrough"),
+                            HeaderValue::from_static("1"),
+                        );
+                        response.headers_mut().insert(
+                            HeaderName::from_static("x-archive-warning"),
+                            HeaderValue::from_static(
+                                "served from the live web; the capture payload was not archived",
+                            ),
+                        );
+                        return response;
+                    }
+                    let body = if html {
+                        let page_url = Url::parse(&capture.original_url)
+                            .unwrap_or_else(|_| Url::parse("http://invalid.local/").expect("url"));
+                        let text = String::from_utf8_lossy(&payload.body);
+                        let rewritten =
+                            ia_replay::rewrite_html(&text, &page_url, &capture.timestamp_14);
+                        Body::from(rewritten)
+                    } else if essence == "text/css" {
+                        let page_url = Url::parse(&capture.original_url)
+                            .unwrap_or_else(|_| Url::parse("http://invalid.local/").expect("url"));
+                        let text = String::from_utf8_lossy(&payload.body);
+                        Body::from(ia_replay::rewrite_css(
+                            &text,
+                            &page_url,
+                            &capture.timestamp_14,
+                        ))
+                    } else {
+                        Body::from(payload.body.clone())
+                    };
+                    let mut response = payload_response(
+                        app,
+                        &capture,
+                        &payload,
+                        ia_replay::NearestRelation::Exact,
+                        requested_timestamp,
+                        &content_type,
+                        REPLAY_CSP,
+                        body,
+                    );
+                    response.headers_mut().insert(
+                        HeaderName::from_static("x-archive-passthrough"),
+                        HeaderValue::from_static("1"),
+                    );
+                    response.headers_mut().insert(
+                        HeaderName::from_static("x-archive-warning"),
+                        HeaderValue::from_static(
+                            "served from the live web; the capture payload was not archived",
+                        ),
+                    );
+                    response
+                }
+                Err(err) => {
+                    tracing::warn!(error = %err, "live passthrough failed");
+                    error_page(
+                        StatusCode::BAD_GATEWAY,
+                        "Live passthrough failed",
+                        "The live URL could not be fetched. Nothing was proxied.",
+                    )
+                }
+            }
+        }
+        MissingAssetPolicy::FallbackIa => {
+            match fallback_ia_payload(app, &capture, max_payload).await {
+                Ok(payload) => {
+                    let content_type = payload
+                        .content_type
+                        .clone()
+                        .or_else(|| capture.mime.clone())
+                        .unwrap_or_else(|| "text/html".to_string());
+                    let html = essence_of(&content_type) == "text/html";
+                    if mode == ReplayMode::Frame && html {
+                        let mut view = replay_view_for(
+                            &capture,
+                            url,
+                            requested_timestamp,
+                            ia_replay::NearestRelation::Exact,
+                        );
+                        view.payload = true;
+                        view.mime = content_type;
+                        view.note = Some(
+                            "Missing payload: recovered from the Internet Archive and cached."
+                                .to_string(),
+                        );
+                        let mut response = render(ReplayTmpl {
+                            theme,
+                            nav: "web",
+                            url: view.url.clone(),
+                            requested_timestamp: requested_timestamp.to_string(),
+                            capture: Some(view),
+                            error: None,
+                            years: Vec::new(),
+                        });
+                        response.headers_mut().insert(
+                            HeaderName::from_static("x-archive-fallback-ia"),
+                            HeaderValue::from_static("1"),
+                        );
+                        return response;
+                    }
+                    let page_url = Url::parse(&capture.original_url)
+                        .unwrap_or_else(|_| Url::parse("http://invalid.local/").expect("url"));
+                    let body = if html {
+                        let text = String::from_utf8_lossy(&payload.body);
+                        Body::from(ia_replay::rewrite_html(
+                            &text,
+                            &page_url,
+                            &capture.timestamp_14,
+                        ))
+                    } else {
+                        Body::from(payload.body.clone())
+                    };
+                    let mut response = payload_response(
+                        app,
+                        &capture,
+                        &payload,
+                        ia_replay::NearestRelation::Exact,
+                        requested_timestamp,
+                        &content_type,
+                        REPLAY_CSP,
+                        body,
+                    );
+                    response.headers_mut().insert(
+                        HeaderName::from_static("x-archive-fallback-ia"),
+                        HeaderValue::from_static("1"),
+                    );
+                    response
+                }
+                Err(err) => {
+                    tracing::warn!(error = %err, "Internet Archive fallback failed");
+                    replay_missing(
+                        app,
+                        theme,
+                        url,
+                        requested_timestamp,
+                        Some(capture),
+                        format!("The Internet Archive copy could not be fetched: {err}"),
+                    )
+                    .await
+                }
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn render_replay_frame(
+    app: &AppState,
+    theme: &'static str,
+    requested_url: &str,
+    requested_timestamp: &str,
+    capture: ia_repo::CaptureRecord,
+    relation: ia_replay::NearestRelation,
+    content_type: &str,
+    payload_bytes: u64,
+) -> Response {
+    let mut view = replay_view_for(&capture, requested_url, requested_timestamp, relation);
+    view.mime = content_type.to_string();
+    let keys = url_key_variants(&capture.original_url);
+    if !keys.is_empty()
+        && let Ok(rows) = ia_repo::list_for_keys(&app.pool, &keys, 500).await
+        && let Some(index) = rows
+            .iter()
+            .position(|row| row.timestamp_14 == capture.timestamp_14)
+    {
+        view.previous = replay_nav(index.checked_sub(1).and_then(|i| rows.get(i)), &view.url);
+        view.next = replay_nav(rows.get(index + 1), &view.url);
+    }
+    view.note = Some(format!(
+        "{} · {} bytes",
+        if view.nearest {
+            "nearest capture after the requested timestamp"
+        } else {
+            "capture resolved by nearest-timestamp lookup"
+        },
+        payload_bytes
+    ));
+    let mut response = render(ReplayTmpl {
         theme,
         nav: "web",
-        timestamp,
-        url,
-        capture,
-    })
+        url: view.url.clone(),
+        requested_timestamp: requested_timestamp.to_string(),
+        capture: Some(view),
+        error: None,
+        years: Vec::new(),
+    });
+    for (name, value) in capture_headers(app, &capture, relation, requested_timestamp) {
+        response.headers_mut().insert(name, value);
+    }
+    response.headers_mut().insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(CSP),
+    );
+    response
 }
 
 #[derive(Template)]
@@ -1566,12 +2409,137 @@ async fn timemap(
     Extension(Theme(theme)): Extension<Theme>,
     app: Option<Extension<Arc<AppState>>>,
     Path(url): Path<String>,
+    headers: HeaderMap,
 ) -> Response {
+    let wants_link_format = headers
+        .get(header::ACCEPT)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| {
+            value
+                .to_ascii_lowercase()
+                .contains("application/link-format")
+        });
+    if wants_link_format {
+        let Some(Extension(app)) = app else {
+            return error_page(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "TimeMap unavailable",
+                "No capture database is attached to this UI shard.",
+            );
+        };
+        let keys = url_key_variants(&url);
+        let rows = if keys.is_empty() {
+            Vec::new()
+        } else {
+            ia_repo::list_for_keys(&app.pool, &keys, 5000)
+                .await
+                .unwrap_or_default()
+        };
+        let original = rows
+            .first()
+            .map(|row| row.original_url.clone())
+            .unwrap_or_else(|| url.clone());
+        let captures: Vec<(String, String)> = rows
+            .iter()
+            .map(|row| {
+                (
+                    row.timestamp_14.clone(),
+                    ia_replay::replay_path(&row.timestamp_14, &row.original_url),
+                )
+            })
+            .collect();
+        let timegate = format!(
+            "/web/timegate/{}",
+            ia_replay::encode_original_url(&original)
+        );
+        let body = ia_replay::link_format_timemap(&original, &timegate, &captures);
+        return Response::builder()
+            .status(StatusCode::OK)
+            .header(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("application/link-format; charset=utf-8"),
+            )
+            .header(header::VARY, HeaderValue::from_static("Accept"))
+            .body(Body::from(body))
+            .unwrap_or_else(|_| {
+                error_page(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "TimeMap failed",
+                    "Could not serialise the TimeMap.",
+                )
+            });
+    }
     let view = load_web_view(app.as_ref().map(|Extension(app)| app), &url).await;
     render(TimemapTmpl {
         theme,
         nav: "web",
         view,
+    })
+}
+
+async fn timegate(
+    app: Option<Extension<Arc<AppState>>>,
+    Path(url): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let Some(Extension(app)) = app else {
+        return error_page(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "TimeGate unavailable",
+            "No capture database is attached to this UI shard.",
+        );
+    };
+    let keys = url_key_variants(&url);
+    if keys.is_empty() {
+        return error_page(
+            StatusCode::BAD_REQUEST,
+            "Not a replayable URL",
+            "The TimeGate only accepts http(s) URLs.",
+        );
+    }
+    let requested = headers
+        .get("accept-datetime")
+        .and_then(|value| value.to_str().ok())
+        .and_then(ia_replay::parse_accept_datetime)
+        .unwrap_or_else(|| "99999999999999".to_string());
+    let Some(capture) = ia_repo::nearest(&app.pool, &keys, &requested)
+        .await
+        .unwrap_or_default()
+    else {
+        return replay_missing(
+            &app,
+            "light",
+            &url,
+            &requested,
+            None,
+            format!("No capture of {url} is indexed."),
+        )
+        .await;
+    };
+    let location = ia_replay::replay_path(&capture.timestamp_14, &capture.original_url);
+    let base = app.config.server.base_url.trim_end_matches('/');
+    let encoded = ia_replay::encode_original_url(&capture.original_url);
+    let timemap = format!(
+        "<{base}/web/timemap/{encoded}>; rel=\"timemap\"; type=\"application/link-format\""
+    );
+    let mut builder = Response::builder()
+        .status(StatusCode::FOUND)
+        .header(header::LOCATION, location)
+        .header(header::VARY, HeaderValue::from_static("Accept-Datetime"));
+    if let Some(date) = ia_replay::http_date(&capture.timestamp_14)
+        && let Some(value) = safe_header(&date)
+    {
+        builder = builder.header("memento-datetime", value);
+    }
+    if let Some(value) = safe_header(&timemap) {
+        builder = builder.header(header::LINK, value);
+    }
+    builder.body(Body::empty()).unwrap_or_else(|_| {
+        error_page(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "TimeGate failed",
+            "Could not build the redirect.",
+        )
     })
 }
 

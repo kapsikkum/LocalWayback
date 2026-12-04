@@ -8,7 +8,7 @@
 <div class="page-head">
   <div class="grow">
     <h1 class="t-title">Web captures</h1>
-    <p class="lede">The local Wayback index. Replay is not implemented yet: these rows come from IA CDX imports and WARC indexes and point at stored payloads.</p>
+    <p class="lede">The local Wayback index. Replay serves stored payloads behind a sandboxed frame; missing payloads follow the configured policy and never reach the live web by default.</p>
   </div>
   <form class="row rw-w560" role="search" action="/web" method="get">
     <div class="input-wrap grow"><svg class="i"><use href="#i-globe"/></svg><input class="input" type="text" name="url" value="{{ view.target }}" aria-label="URL to look up" placeholder="https://example.com/page"></div>
@@ -75,7 +75,7 @@
               <td class="mono t-xs">{{ capture.digest }}</td>
               <td><span class="origin {{ capture.origin_css }}">{{ capture.origin }}</span></td>
               <td>{% if capture.payload %}stored{% else %}missing{% endif %}</td>
-              <td><a href="/web/{{ capture.timestamp }}/{{ view.target }}">open</a></td>
+              <td><a href="{{ capture.href }}">open</a></td>
             </tr>
           {% endfor %}
           </tbody>

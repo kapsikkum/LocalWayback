@@ -1,33 +1,90 @@
 {% extends "base.html" %}
-{% block title %}Replay not implemented · LocalWayback{% endblock %}
+{% block title %}Replay · LocalWayback{% endblock %}
 {% block content %}
 
 <nav class="crumbs" aria-label="Breadcrumb"><a href="/web">Web captures</a><span class="sep-dot"></span><span>Replay</span></nav>
-<div class="page-head">
-<div>
-<h1 class="t-title">Replay is not implemented yet</h1>
-<p class="lede"><span class="mono">{{ url }}</span> · requested capture <span class="mono">{{ timestamp }}</span>. The index has the capture metadata{% match capture %}{% when Some with (_) %} and a stored payload{% when None %} but no matching row{% endmatch %}, but the replay pipeline (WARC record extraction, HTML/CSS rewriting and the sandboxed frame) is a later phase.</p>
-</div>
-<div class="row"><a class="btn" href="/web?url={{ url }}"><svg class="i"><use href="#i-clock"/></svg>All captures</a><a class="btn" href="/web/timemap/{{ url }}"><svg class="i"><use href="#i-list"/></svg>TimeMap</a></div>
-</div>
-<section class="panel">
-<div class="panel-h"><h2><svg class="i"><use href="#i-alert"/></svg>Placeholder</h2></div>
-<div class="panel-b stack">
-<p>No bytes are served from this route. Capture rows and payload blobs are indexed; replay, URL rewriting and the Memento TimeGate remain stubbed.</p>
+
 {% match capture %}
 {% when Some with (capture) %}
-<dl class="kv">
-<dt>Captured</dt><dd class="mono">{{ capture.display }}</dd>
-<dt>Status</dt><dd>{{ capture.status }}</dd>
-<dt>MIME</dt><dd>{{ capture.mime }}</dd>
-<dt>Digest</dt><dd class="mono">{{ capture.digest }}</dd>
-<dt>Origin</dt><dd><span class="origin {{ capture.origin_css }}">{{ capture.origin }}</span></dd>
-<dt>Payload</dt><dd>{% if capture.payload %}stored{% else %}missing{% endif %}</dd>
-</dl>
-{% when None %}
-<p class="t-sm t-2">No capture row matches this timestamp for the URL.</p>
-{% endmatch %}
+
+<div class="replay-bar {{ capture.origin_css }}" role="region" aria-label="Replay banner">
+  <div>
+    <div class="row-3">
+      <span class="origin lg {{ capture.origin_css }}">{{ capture.origin }}</span>
+      <span class="what">{{ capture.by_line }}</span>
+    </div>
+    <div class="url">Original URL: <span class="mono">{{ capture.url }}</span></div>
+  </div>
+  <div class="row">
+    {% match capture.previous %}
+    {% when Some with (nav) %}
+    <a class="btn btn-sm" href="{{ nav.href }}" title="Capture at {{ nav.timestamp }}"><svg class="i"><use href="#i-chev-l"/></svg><span class="nw">{{ nav.display }}</span></a>
+    {% when None %}{% endmatch %}
+    {% match capture.next %}
+    {% when Some with (nav) %}
+    <a class="btn btn-sm" href="{{ nav.href }}" title="Capture at {{ nav.timestamp }}"><span class="nw">{{ nav.display }}</span><svg class="i"><use href="#i-chev-r"/></svg></a>
+    {% when None %}{% endmatch %}
+    <a class="btn btn-sm" href="{{ capture.raw_href }}"><svg class="i"><use href="#i-file"/></svg>Raw</a>
+  </div>
 </div>
-<div class="panel-f">Replay is explicitly out of scope for this phase.</div>
+
+<div class="replay-sub {{ capture.origin_css }}">
+  <span>Archived copy, not the live page</span>
+  <span class="mono">{{ capture.status }} · {{ capture.mime }}</span>
+  <span>Requested <span class="mono">{{ capture.requested_display }}</span> UTC · served <span class="mono">{{ capture.display }}</span> UTC</span>
+  {% if capture.nearest %}<span class="status s-warn">nearest capture after requested timestamp</span>{% endif %}
+  {% if capture.live %}<span class="status s-warn">live passthrough</span>{% endif %}
+  {% match capture.note %}
+  {% when Some with (note) %}<span>{{ note }}</span>
+  {% when None %}{% endmatch %}
+</div>
+
+{% if capture.payload %}
+<div class="replay-frame">
+  <iframe src="{{ capture.frame_href }}" sandbox="allow-scripts allow-forms allow-same-origin allow-popups" referrerpolicy="no-referrer" title="Archived copy of {{ capture.url }}"></iframe>
+</div>
+{% else %}
+<section class="panel">
+  <div class="panel-h"><h2><svg class="i"><use href="#i-alert"/></svg>Payload not archived</h2></div>
+  <div class="panel-b stack">
+    {% match capture.error %}
+    {% when Some with (error) %}<p>{{ error }}</p>
+    {% when None %}<p>This capture has a metadata row but no stored bytes.</p>
+    {% endmatch %}
+    <p class="t-sm t-2">Nothing was rebuilt from the live web. The browser is not sent to the original site.</p>
+  </div>
 </section>
+{% endif %}
+
+<div class="row-wrap mt-4">
+  <a class="btn" href="{{ capture.all_href }}"><svg class="i"><use href="#i-clock"/></svg>All captures</a>
+  <a class="btn" href="{{ capture.timegate_href }}"><svg class="i"><use href="#i-history"/></svg>TimeGate</a>
+  <a class="btn" href="{{ capture.timemap_href }}"><svg class="i"><use href="#i-list"/></svg>TimeMap</a>
+</div>
+
+{% when None %}
+<div class="page-head">
+  <div>
+    <h1 class="t-title">No capture at this timestamp</h1>
+    <p class="lede"><span class="mono">{{ url }}</span> · requested <span class="mono">{{ requested_timestamp }}</span>. The index has nothing at or near that time, so no bytes are served.</p>
+  </div>
+  <div class="row"><a class="btn" href="/web?url={{ url }}"><svg class="i"><use href="#i-clock"/></svg>All captures</a></div>
+</div>
+
+<section class="panel">
+  <div class="panel-h"><h2><svg class="i"><use href="#i-alert"/></svg>What this means</h2></div>
+  <div class="panel-b stack">
+    {% match error %}
+    {% when Some with (error) %}<p>{{ error }}</p>
+    {% when None %}<p>There is no capture row for this URL and timestamp.</p>
+    {% endmatch %}
+    {% if !years.is_empty() %}
+    <p class="t-sm t-2">Captures do exist for other years:</p>
+    <div class="row-wrap">{% for year in years %}<span class="pill">{{ year }}</span>{% endfor %}</div>
+    {% endif %}
+  </div>
+  <div class="panel-f">Nearest-timestamp lookup is enabled; this response is an honest 404, not a live proxy.</div>
+</section>
+{% endmatch %}
+
 {% endblock %}

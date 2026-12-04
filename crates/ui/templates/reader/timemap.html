@@ -6,7 +6,7 @@
 <div class="page-head">
 <div>
 <h1 class="t-title">TimeMap</h1>
-<p class="lede"><span class="mono">{{ view.target }}</span> · {{ view.count }} capture(s), {{ view.payload_count }} with a stored payload. Generated from <span class="mono">web_captures</span>; the Memento TimeGate response is not implemented yet.</p>
+<p class="lede"><span class="mono">{{ view.target }}</span> · {{ view.count }} capture(s), {{ view.payload_count }} with a stored payload. Generated from <span class="mono">web_captures</span>; Memento clients that send <span class="mono">Accept: application/link-format</span> receive the machine TimeMap.</p>
 </div>
 <div class="row"><a class="btn" href="/web?url={{ view.target }}"><svg class="i"><use href="#i-globe"/></svg>Open captures</a></div>
 </div>
@@ -17,7 +17,7 @@
 <section class="panel">
 <div class="panel-h">
 <h2><svg class="i"><use href="#i-list"/></svg>Captures</h2>
-<span class="t-xs t-3">application/link-format generation is stubbed</span>
+<span class="t-xs t-3">application/link-format is served when negotiated</span>
 </div>
 <div class="panel-b">
 {% if view.captures.is_empty() %}
@@ -42,6 +42,6 @@
 </div>
 {% endif %}
 </div>
-<div class="panel-f">SURT key range scan on <span class="mono">(url_key, timestamp_14)</span>; nearest-capture fallback is enabled.</div>
+<div class="panel-f">SURT key range scan on <span class="mono">(url_key, timestamp_14)</span>; nearest-capture fallback is enabled and exposed through the TimeGate.</div>
 </section>
 {% endblock %}

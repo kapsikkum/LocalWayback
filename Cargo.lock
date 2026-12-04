@@ -1902,6 +1902,7 @@ dependencies = [
  "localwayback-storage",
  "md-5 0.10.6",
  "parking_lot",
+ "percent-encoding",
  "reqwest",
  "serde",
  "serde_json",
