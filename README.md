@@ -79,7 +79,7 @@ as `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY`.
 | `localwayback torrent dht start|stop|status` | control the opt-in DHT observation crawler |
 | `localwayback crawl add|run|status|pause|resume|export-warc` | manage the opt-in polite crawler |
 | `localwayback git add|sync|list` | mirror a repository and archive its threads |
-| `localwayback export create|list|download` | BagIt or JSONL export |
+| `localwayback export bagit|jsonl` | write a BagIt tar or JSONL metadata export |
 | `localwayback token create|list|revoke` | API tokens |
 | `localwayback parity create|verify|repair|status` | parity sets for critical blobs |
 
