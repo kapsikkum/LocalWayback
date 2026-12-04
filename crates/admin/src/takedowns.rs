@@ -1,13 +1,16 @@
 //! Takedown queue and tombstone workflow.
 //!
-//! Applying a request is a two-part write: the item is soft-deleted so every
-//! public payload route stops resolving it, and a notice is stored on the item
-//! so the page can still explain why the bytes are gone. Metadata, tags,
-//! collections and provenance stay intact. Rejections keep the payload served
-//! and record the decision reason.
+//! Applying a request is one transaction: every live item that shares the
+//! target's primary blob (dedupe makes several rows point at one object) is
+//! soft-deleted so every payload route stops resolving it, the notice is
+//! stored on each so the page can still explain why the bytes are gone, and
+//! the audit row commits with them. Derivatives are keyed by blob but only
+//! reachable through a live item, so they stop being served too. Blobs are
+//! never deleted. Metadata, tags, collections and provenance stay intact.
+//! Rejections keep the payload served and record the decision reason.
 
 use localwayback_core::ids::{new_id, now_ms};
-use localwayback_core::repos::items;
+use localwayback_core::repos::{audit, items};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx::SqlitePool;
@@ -70,6 +73,9 @@ pub struct TakedownPreview {
     pub payload_size_bytes: i64,
     pub payload_served: bool,
     pub derivative_count: i64,
+    /// Every item the request will tombstone: the target plus live items that
+    /// share its primary blob.
+    pub affected_item_ids: Vec<String>,
     pub metadata_retained: bool,
     pub will_remove: Vec<String>,
     pub will_keep: Vec<String>,
@@ -188,11 +194,18 @@ pub async fn preview(pool: &SqlitePool, id: &str) -> Result<TakedownPreview> {
     let item = items::get(pool, &takedown.target_id)
         .await?
         .ok_or_else(|| AdminError::NotFound(format!("item {}", takedown.target_id)))?;
-    let derivative_count: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM item_derivatives WHERE item_id = ?")
-            .bind(&item.id)
-            .fetch_one(pool)
-            .await?;
+    let mut conn = pool.acquire().await?;
+    let affected_item_ids = affected_ids(&mut conn, &item).await?;
+    let mut derivative_count: i64 = 0;
+    for affected in &affected_item_ids {
+        let count: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM item_derivatives WHERE item_id = ?")
+                .bind(affected)
+                .fetch_one(&mut *conn)
+                .await?;
+        derivative_count += count;
+    }
+    drop(conn);
     let notice = takedown.notice.clone().unwrap_or_else(default_notice);
 
     Ok(TakedownPreview {
@@ -208,10 +221,14 @@ pub async fn preview(pool: &SqlitePool, id: &str) -> Result<TakedownPreview> {
         derivative_count,
         metadata_retained: true,
         will_remove: vec![
-            "public raw/download responses for this item".to_string(),
+            format!(
+                "public raw/download responses for {} item(s) sharing this payload",
+                affected_item_ids.len()
+            ),
             format!("serving of {derivative_count} cached derivative(s)"),
             "search and listing visibility".to_string(),
         ],
+        affected_item_ids,
         will_keep: vec![
             "title, description, tags and collections".to_string(),
             "provenance, origin and fixity checks".to_string(),
@@ -219,6 +236,28 @@ pub async fn preview(pool: &SqlitePool, id: &str) -> Result<TakedownPreview> {
         ],
         notice,
     })
+}
+
+/// Items a takedown of `item` touches: the target itself plus every live item
+/// whose primary blob is the same object. The target comes first.
+async fn affected_ids(
+    conn: &mut sqlx::SqliteConnection,
+    item: &items::ItemRecord,
+) -> Result<Vec<String>> {
+    let mut ids = vec![item.id.clone()];
+    if let Some(hash) = &item.primary_blob_hash {
+        let siblings: Vec<String> = sqlx::query_scalar(
+            "SELECT id FROM items
+             WHERE primary_blob_hash = ? AND deleted_at IS NULL AND id <> ?
+             ORDER BY created_at, id",
+        )
+        .bind(hash)
+        .bind(&item.id)
+        .fetch_all(&mut *conn)
+        .await?;
+        ids.extend(siblings);
+    }
+    Ok(ids)
 }
 
 pub fn default_notice() -> String {
@@ -255,20 +294,24 @@ pub async fn apply(state: &AdminState, id: &str, notice: Option<&str>) -> Result
         .unwrap_or_else(default_notice);
     let now = now_ms();
     let mut tx = state.pool.begin().await?;
-    sqlx::query(
-        "UPDATE items
-         SET deleted_at = COALESCE(deleted_at, ?), takedown_notice = ?, updated_at = ?
-         WHERE id = ?",
-    )
-    .bind(now)
-    .bind(&notice)
-    .bind(now)
-    .bind(&item.id)
-    .execute(&mut *tx)
-    .await?;
+    let affected = affected_ids(&mut tx, &item).await?;
+    for affected_id in &affected {
+        sqlx::query(
+            "UPDATE items
+             SET deleted_at = COALESCE(deleted_at, ?), takedown_notice = ?, updated_at = ?
+             WHERE id = ?",
+        )
+        .bind(now)
+        .bind(&notice)
+        .bind(now)
+        .bind(affected_id)
+        .execute(&mut *tx)
+        .await?;
+    }
     let action = serde_json::json!({
         "action": "tombstone_payload",
         "item_id": item.id,
+        "item_ids": affected,
         "blob": item.primary_blob_hash,
         "metadata_retained": true,
         "notice": notice,
@@ -276,13 +319,14 @@ pub async fn apply(state: &AdminState, id: &str, notice: Option<&str>) -> Result
     let updated = sqlx::query(
         "UPDATE takedowns
          SET status = 'applied', notice = ?, action_json = ?, applied_at = ?,
-             decided_at = ?, decided_by = 'admin', updated_at = ?
+             decided_at = ?, decided_by = ?, updated_at = ?
          WHERE id = ? AND status IN ('received', 'accepted')",
     )
     .bind(&notice)
     .bind(action.to_string())
     .bind(now)
     .bind(now)
+    .bind(&state.actor)
     .bind(now)
     .bind(id)
     .execute(&mut *tx)
@@ -293,22 +337,27 @@ pub async fn apply(state: &AdminState, id: &str, notice: Option<&str>) -> Result
             "takedown {id} changed while applying; reload and retry"
         )));
     }
-    tx.commit().await?;
-
-    commands::audit_change(
-        state,
+    audit::append_tx(
+        &mut tx,
+        &state.actor,
         "takedown.apply",
-        "takedown",
-        id,
-        serde_json::json!({
-            "item_id": item.id,
-            "blob": item.primary_blob_hash,
-            "notice": notice,
-            "payload_served": false,
-            "metadata_retained": true,
-        }),
+        Some("takedown"),
+        Some(id),
+        Some(
+            &serde_json::json!({
+                "item_id": item.id,
+                "item_ids": affected,
+                "blob": item.primary_blob_hash,
+                "notice": notice,
+                "payload_served": false,
+                "metadata_retained": true,
+            })
+            .to_string(),
+        ),
+        None,
     )
     .await?;
+    tx.commit().await?;
 
     Ok(TakedownAction {
         id: id.to_string(),
@@ -346,12 +395,13 @@ pub async fn reject(state: &AdminState, id: &str, reason: &str) -> Result<Takedo
     let now = now_ms();
     let updated = sqlx::query(
         "UPDATE takedowns
-         SET status = 'rejected', resolution = ?, decided_at = ?, decided_by = 'admin',
+         SET status = 'rejected', resolution = ?, decided_at = ?, decided_by = ?,
              updated_at = ?
          WHERE id = ? AND status IN ('received', 'accepted')",
     )
     .bind(reason)
     .bind(now)
+    .bind(&state.actor)
     .bind(now)
     .bind(id)
     .execute(&state.pool)

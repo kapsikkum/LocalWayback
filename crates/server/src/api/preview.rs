@@ -11,6 +11,7 @@ use axum::http::header::{
 };
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
+use localwayback_auth::Viewer;
 use localwayback_preview::{Kind, PreviewError, text_candidates};
 use serde_json::json;
 use tokio_util::io::ReaderStream;
@@ -24,16 +25,19 @@ img-src 'none'; font-src 'none'; connect-src 'none'; frame-ancestors 'self'";
 
 pub async fn serve(
     State(state): State<Arc<AppState>>,
+    Viewer(access): Viewer,
     Path((id, kind)): Path<(String, String)>,
     headers: HeaderMap,
 ) -> ApiResult<Response> {
     let Some(previews) = &state.previews else {
         return Err(ApiError::not_found("previews are disabled"));
     };
-    let item = item_or_404(&state, &id).await?;
+    let item = item_or_404(&state, &id, access).await?;
     let Some(blob_hash) = item.primary_blob_hash.clone() else {
         return Err(ApiError::not_found(format!("item {id} has no payload")));
     };
+
+    let cacheable = item.visibility == "public" && item.embargo_until.is_none();
 
     let kinds: Vec<Kind> = if kind == "text" {
         text_candidates().to_vec()
@@ -76,7 +80,7 @@ pub async fn serve(
         };
         if if_none_match(&headers, &etag) {
             let mut response = StatusCode::NOT_MODIFIED.into_response();
-            set_immutable_headers(response.headers_mut(), &etag);
+            set_immutable_headers(response.headers_mut(), &etag, cacheable);
             return Ok(response);
         }
 
@@ -103,7 +107,7 @@ pub async fn serve(
                 )
             })?;
         let head = response.headers_mut();
-        set_immutable_headers(head, &etag);
+        set_immutable_headers(head, &etag, cacheable);
         if let Ok(value) = HeaderValue::from_str(record.mime) {
             head.insert(CONTENT_TYPE, value);
         }
@@ -158,8 +162,16 @@ async fn enqueue_render(
     }
 }
 
-fn set_immutable_headers(headers: &mut HeaderMap, etag: &str) {
-    headers.insert(CACHE_CONTROL, HeaderValue::from_static(IMMUTABLE_CACHE));
+/// Shared caches may keep previews only of fully public items.
+fn set_immutable_headers(headers: &mut HeaderMap, etag: &str, cacheable: bool) {
+    headers.insert(
+        CACHE_CONTROL,
+        HeaderValue::from_static(if cacheable {
+            IMMUTABLE_CACHE
+        } else {
+            "private, no-store"
+        }),
+    );
     headers.insert(ETAG, header_value(etag));
     headers.insert(X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
 }

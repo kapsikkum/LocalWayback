@@ -38,7 +38,13 @@ fn git_bin() -> PathBuf {
     PathBuf::from(String::from_utf8_lossy(&output.stdout).trim())
 }
 
+/// Fixture repositories are local paths, so the shared environment opts in to
+/// `git.allow_local`; `default_policy_*` tests below use the shipped defaults.
 async fn env(api_base: Option<String>) -> Env {
+    env_with(api_base, true).await
+}
+
+async fn env_with(api_base: Option<String>, allow_local: bool) -> Env {
     let dir = tempfile::tempdir().expect("tempdir");
     let mut config = Config::default();
     config.database.url = format!("sqlite://{}", dir.path().join("db.sqlite").display());
@@ -54,6 +60,7 @@ async fn env(api_base: Option<String>) -> Env {
     }];
     config.git.binary = git_bin();
     config.git.max_attachment_bytes = 64;
+    config.git.allow_local = allow_local;
     if let Some(base) = api_base {
         config.git.github_api_base = base;
     }
@@ -476,10 +483,98 @@ fn repo_url_parser_handles_https_ssh_and_paths() {
         localwayback_git::parse_repo_url("git@github.com:acme/widgets.git"),
         Some(("acme".into(), "widgets".into()))
     );
+    // Local paths parse only when the policy allows them.
+    assert_eq!(localwayback_git::parse_repo_url("/srv/git/acme/widgets"), None);
+    let local = localwayback_git::GitPolicy::new(&["https".to_string()], true);
     assert_eq!(
-        localwayback_git::parse_repo_url("/srv/git/acme/widgets"),
+        localwayback_git::parse_repo_url_with("/srv/git/acme/widgets", &local),
         Some(("acme".into(), "widgets".into()))
     );
+}
+
+#[tokio::test]
+async fn default_policy_refuses_local_paths_file_urls_helpers_and_options() {
+    let env = env_with(None, false).await;
+    let repo_dir = fixture_repo();
+    let path = repo_dir.path().to_str().unwrap().to_string();
+    for url in [
+        path.clone(),
+        format!("file://{path}"),
+        "ext::sh -c touch /tmp/lw-pwned".to_string(),
+        "--upload-pack=touch /tmp/lw-pwned".to_string(),
+    ] {
+        let err = env
+            .service
+            .add_repository(&url, "fixtures")
+            .await
+            .expect_err(&url);
+        assert!(
+            matches!(
+                err,
+                localwayback_git::GitError::ProtocolNotAllowed(_)
+                    | localwayback_git::GitError::InvalidReference(_)
+            ),
+            "{url}: {err}"
+        );
+    }
+    assert!(
+        std::fs::read_dir(env.data_dir.join("git")).is_err()
+            || std::fs::read_dir(env.data_dir.join("git")).unwrap().count() == 0,
+        "nothing was cloned"
+    );
+}
+
+#[tokio::test]
+async fn sync_rechecks_policy_for_rows_registered_earlier() {
+    // A repository row created while local paths were allowed must not sync
+    // after the operator turns `allow_local` back off.
+    let permissive = env_with(None, true).await;
+    let repo_dir = fixture_repo();
+    let (repo_id, _) = permissive
+        .service
+        .add_repository(repo_dir.path().to_str().unwrap(), "fixtures")
+        .await
+        .expect("add");
+    let strict = GitService::new(
+        permissive.pool.clone(),
+        permissive.router.clone(),
+        permissive.data_dir.clone(),
+        {
+            let mut config = Config::default();
+            config.git.binary = git_bin();
+            GitSettings::from_config(&config)
+        },
+    );
+    let err = strict.sync_repo(&repo_id).await.expect_err("refused");
+    assert!(
+        matches!(err, localwayback_git::GitError::ProtocolNotAllowed(_)),
+        "{err}"
+    );
+    assert!(
+        !permissive
+            .data_dir
+            .join("git")
+            .join(format!("{repo_id}.git"))
+            .join("HEAD")
+            .exists()
+    );
+}
+
+#[tokio::test]
+async fn git_allow_protocol_blocks_local_clone_even_when_called_directly() {
+    let env = env_with(None, false).await;
+    let repo_dir = fixture_repo();
+    let target = env.data_dir.join("direct.git");
+    let mirror = Mirror::new(git_bin());
+    let err = mirror
+        .sync(repo_dir.path().to_str().unwrap(), &target)
+        .await
+        .expect_err("mirror policy");
+    assert!(
+        matches!(err, localwayback_git::GitError::ProtocolNotAllowed(_)),
+        "{err}"
+    );
+    assert!(!target.exists());
 }
 
 #[allow(dead_code)]

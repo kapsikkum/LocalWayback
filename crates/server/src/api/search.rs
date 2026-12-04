@@ -7,6 +7,7 @@ use axum::extract::{Query, State};
 use serde::Deserialize;
 use serde_json::json;
 
+use localwayback_auth::Viewer;
 use localwayback_core::repos::tags;
 use localwayback_core::search::{self, Facets, SearchFilter};
 
@@ -27,6 +28,7 @@ pub struct SearchQuery {
 
 pub async fn search(
     State(state): State<Arc<AppState>>,
+    Viewer(access): Viewer,
     Query(query): Query<SearchQuery>,
 ) -> ApiResult<Json<serde_json::Value>> {
     let text = query.q.unwrap_or_default();
@@ -56,10 +58,11 @@ pub async fn search(
         &filter,
         query.limit.unwrap_or(50),
         query.offset.unwrap_or(0),
+        access,
     )
     .await?;
     let facets: Option<Facets> = if query.facets.unwrap_or(true) {
-        Some(search::facets(&state.pool, &text).await?)
+        Some(search::facets(&state.pool, &text, access).await?)
     } else {
         None
     };

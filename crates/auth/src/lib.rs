@@ -13,13 +13,15 @@ pub mod principal;
 pub mod service;
 pub mod session;
 pub mod token;
+pub mod viewer;
 
 pub use limiter::LoginLimiter;
 pub use password::{
     HashedPassword, MIN_PASSWORD_LENGTH, hash_password, verify_dummy, verify_password,
 };
 pub use peer::PeerAddr;
-pub use principal::{AuthPrincipal, AuthVia, RequiredAccess};
+pub use principal::{AuthPrincipal, AuthVia, RequiredAccess, SINGLE_OPERATOR};
+pub use viewer::{Caller, Viewer};
 pub use service::{AuthError, AuthService, CreatedLogin};
 pub use session::{
     CSRF_COOKIE, CreatedSession, SESSION_COOKIE, SessionUser, create_session, delete_session,

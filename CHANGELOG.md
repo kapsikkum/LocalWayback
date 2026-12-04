@@ -24,6 +24,38 @@ All notable changes to LocalWayback are recorded here. Phases follow `PLAN.md`
 - Tests: URL/CSS/srcset/base rewrites, WARC/HTTP parsing, cookie stripping,
   header-injection refusal, nearest-capture direction, TimeGate/TimeMap and
   non-HTML byte passthrough.
+## Unreleased — audit follow-ups (2026-12-05)
+
+### Security
+- `private`, embargoed and soft-deleted items are now actually hidden: a single
+  `Access` predicate guards the item page, `/api/v1/items`, listings, search and
+  facets, tag/collection views, raw/download (GET, HEAD, ranges) and previews.
+  Hidden items return the same 404 as missing ones. `unlisted` items are
+  readable by ID but absent from listings and search. Admins and curators (and
+  everyone with `auth.enabled = false`) see everything.
+- Takedowns tombstone every live item sharing the blob in one transaction and
+  audit inside it; preview shows the affected items.
+- Audit rows and `takedowns.decided_by` carry the signed-in user instead of a
+  hard-coded `admin` (`auth.enabled = false` stays `admin`, explicitly).
+- Uploads are owned: `uploads.user_id` is set and checked on status, append,
+  complete and abort (404 for other users, admins see all). New
+  `uploads.max_open_per_user` and `uploads.user_quota_bytes`.
+- Editing or deleting existing items and collections now needs `curator`;
+  uploaders can still create items, collections and uploads.
+- Git mirrors: new `git.allowed_protocols` and `git.allow_local` (default off),
+  enforced on add, on every sync and through `GIT_ALLOW_PROTOCOL`.
+- IA client: redirects are followed by hand with a per-hop public-address check,
+  connections pinned to the checked addresses, metadata/CDX included; NAT64,
+  6to4, documentation, IPv4-compatible and other transition ranges rejected.
+- Downloads add `X-LW-Captured-At` when a single real capture time is known.
+
+### Changed
+- `items::get_visible`, `items::list`, `search::search`, `search::facets`,
+  `tags::{list_with_counts,item_count,co_occurring}` and
+  `collections::{list_with_counts,item_count}` take an `Access`.
+- `parse_repo_url` refuses local paths; use `parse_repo_url_with`.
+- Preview responses for non-public items are `Cache-Control: private, no-store`.
+
 ## Unreleased — UI and security audit (2026-12-05)
 
 ### Fixed

@@ -21,8 +21,6 @@ use crate::error::{AdminError, Result};
 use crate::queries::{self, JobSummary};
 use crate::state::AdminState;
 
-pub const ACTOR: &str = "admin";
-
 #[derive(Debug, Clone, Serialize)]
 pub struct JobAction {
     pub id: String,
@@ -60,7 +58,7 @@ pub(crate) async fn audit_change(
 ) -> Result<()> {
     audit::append(
         &state.pool,
-        ACTOR,
+        &state.actor,
         action,
         Some(target_type),
         Some(target_id),
@@ -370,7 +368,7 @@ pub async fn adopt_quarantine(state: &AdminState, id: &str) -> Result<Quarantine
             source_path: Some(backend_key.clone()),
             provenance_json: Some(
                 json!({
-                    "adopted_by": ACTOR,
+                    "adopted_by": state.actor,
                     "quarantine_id": id,
                     "tier": record.tier,
                 })

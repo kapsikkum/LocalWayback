@@ -3,6 +3,7 @@
 use serde::Serialize;
 use sqlx::{SqliteConnection, SqlitePool};
 
+use crate::access::Access;
 use crate::error::Result;
 use crate::ids::new_id;
 
@@ -169,15 +170,29 @@ pub async fn list_with_counts(
     pool: &SqlitePool,
     namespace: Option<&str>,
     limit: i64,
+    access: Access,
 ) -> Result<Vec<TagCount>> {
-    let rows = sqlx::query_as::<_, TagCount>(
-        "SELECT t.namespace, t.value, COUNT(it.item_id) AS count
-         FROM tags t LEFT JOIN item_tags it ON it.tag_id = t.id
+    // Counts only include items the caller may list. Tags with no such item
+    // keep a zero count for privileged callers (admin sees orphans) and are
+    // dropped for everyone else so a tag name cannot reveal a hidden item.
+    let having = if access.is_privileged() {
+        ""
+    } else {
+        "HAVING COUNT(i.id) > 0"
+    };
+    let sql = format!(
+        "SELECT t.namespace, t.value, COUNT(i.id) AS count
+         FROM tags t
+         LEFT JOIN item_tags it ON it.tag_id = t.id
+         LEFT JOIN items i ON i.id = it.item_id AND {}
          WHERE (? IS NULL OR t.namespace = ?)
          GROUP BY t.id, t.namespace, t.value
+         {having}
          ORDER BY count DESC, t.namespace ASC, t.value ASC
          LIMIT ?",
-    )
+        access.item_clause("i", true)
+    );
+    let rows = sqlx::query_as::<_, TagCount>(&sql)
     .bind(namespace)
     .bind(namespace)
     .bind(limit.clamp(1, 1000))
@@ -187,13 +202,20 @@ pub async fn list_with_counts(
 }
 
 /// Number of live items carrying a tag.
-pub async fn item_count(pool: &SqlitePool, namespace: &str, value: &str) -> Result<i64> {
-    let count: i64 = sqlx::query_scalar(
+pub async fn item_count(
+    pool: &SqlitePool,
+    namespace: &str,
+    value: &str,
+    access: Access,
+) -> Result<i64> {
+    let sql = format!(
         "SELECT COUNT(*) FROM item_tags it
          JOIN tags t ON t.id = it.tag_id
-         JOIN items i ON i.id = it.item_id AND i.deleted_at IS NULL
+         JOIN items i ON i.id = it.item_id AND {}
          WHERE t.namespace = ? AND t.value = ?",
-    )
+        access.item_clause("i", true)
+    );
+    let count: i64 = sqlx::query_scalar(&sql)
     .bind(namespace)
     .bind(value)
     .fetch_one(pool)
@@ -207,18 +229,22 @@ pub async fn co_occurring(
     namespace: &str,
     value: &str,
     limit: i64,
+    access: Access,
 ) -> Result<Vec<TagCount>> {
-    let rows = sqlx::query_as::<_, TagCount>(
+    let sql = format!(
         "SELECT t2.namespace, t2.value, COUNT(*) AS count
          FROM item_tags it1
          JOIN tags t1 ON t1.id = it1.tag_id
+         JOIN items i ON i.id = it1.item_id AND {}
          JOIN item_tags it2 ON it2.item_id = it1.item_id
          JOIN tags t2 ON t2.id = it2.tag_id
          WHERE t1.namespace = ? AND t1.value = ? AND t2.id <> t1.id
          GROUP BY t2.id, t2.namespace, t2.value
          ORDER BY count DESC, t2.namespace ASC, t2.value ASC
          LIMIT ?",
-    )
+        access.item_clause("i", true)
+    );
+    let rows = sqlx::query_as::<_, TagCount>(&sql)
     .bind(namespace)
     .bind(value)
     .bind(limit.clamp(1, 100))

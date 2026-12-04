@@ -4,6 +4,8 @@
 //!
 //! * Public reads stay public when `server.public_read = true`.
 //! * Every mutation needs `uploader` or better (and a `write` scope for tokens).
+//! * Editing or deleting an existing item or collection needs `curator` or
+//!   better: items carry no owner, so an uploader cannot edit "their own".
 //! * `/admin` and `/api/v1/admin` need `admin` (and an `admin` scope for tokens).
 //! * Cookie-authenticated mutations need a double-submit CSRF token; bearer
 //!   requests are exempt because browsers never attach them implicitly.
@@ -17,6 +19,7 @@ use axum::extract::{Request, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
+use localwayback_admin::Actor;
 use localwayback_app::AppState;
 use localwayback_auth::cookie::{clear_cookies, cookie_value};
 use localwayback_auth::{AuthVia, CSRF_COOKIE, RequiredAccess, SESSION_COOKIE};
@@ -32,6 +35,7 @@ enum Need {
     Read,
     Auth,
     Write,
+    Curate,
     Admin,
 }
 
@@ -47,6 +51,9 @@ pub async fn middleware(
 
     if !state.auth.enabled() {
         let principal = AuthPrincipal::anonymous(true);
+        request
+            .extensions_mut()
+            .insert(Actor(principal.actor_name()));
         request.extensions_mut().insert(principal.clone());
         let response = next.run(request).await;
         return with_principal(response, principal);
@@ -110,6 +117,7 @@ pub async fn middleware(
         Need::Read => principal.authenticated || state.auth.public_read(),
         Need::Auth => principal.authenticated,
         Need::Write => principal.allows(RequiredAccess::Write),
+        Need::Curate => principal.allows(RequiredAccess::Curate),
         Need::Admin => principal.allows(RequiredAccess::Admin),
     };
 
@@ -176,11 +184,17 @@ pub async fn middleware(
             return attach(response, principal);
         }
 
+        request
+            .extensions_mut()
+            .insert(Actor(principal.actor_name()));
         request.extensions_mut().insert(principal.clone());
         let response = next.run(request).await;
         return with_principal_maybe_clear(response, principal, clear_session, &state);
     }
 
+    request
+        .extensions_mut()
+        .insert(Actor(principal.actor_name()));
     request.extensions_mut().insert(principal.clone());
     let mut response = next.run(request).await;
     if clear_session {
@@ -262,6 +276,9 @@ fn need_for(path: &str, method: &Method) -> Need {
     {
         return Need::Write;
     }
+    if is_mutation(method) && needs_curator(path, method) {
+        return Need::Curate;
+    }
     // The theme form only sets a cookie; readers and viewers must be able to use it.
     if path == "/preferences" && is_mutation(method) {
         return Need::Public;
@@ -270,6 +287,18 @@ fn need_for(path: &str, method: &Method) -> Need {
         return Need::Write;
     }
     Need::Read
+}
+
+/// Mutations of an existing item or collection. Creating one (`POST
+/// /api/v1/items`, `POST /api/v1/collections`) stays an uploader action.
+fn needs_curator(path: &str, method: &Method) -> bool {
+    let Some(rest) = path.strip_prefix("/api/v1/items/") else {
+        return path
+            .strip_prefix("/api/v1/collections/")
+            .is_some_and(|rest| !rest.is_empty())
+            && matches!(*method, Method::PATCH | Method::DELETE);
+    };
+    !rest.is_empty()
 }
 
 fn status_title(status: StatusCode) -> &'static str {
@@ -584,6 +613,32 @@ mod tests {
         assert_eq!(need_for("/logout", &Method::POST), Need::Public);
         assert_eq!(need_for("/api/v1/auth/me", &Method::GET), Need::Auth);
         assert_eq!(need_for("/upload", &Method::GET), Need::Write);
+    }
+
+    #[test]
+    fn editing_existing_items_needs_a_curator() {
+        for path in [
+            "/api/v1/items/01ABC",
+            "/api/v1/items/01ABC/pin",
+            "/api/v1/items/01ABC/tags",
+            "/api/v1/items/01ABC/collections/c1",
+        ] {
+            assert_eq!(need_for(path, &Method::PATCH), Need::Curate, "{path}");
+            assert_eq!(need_for(path, &Method::DELETE), Need::Curate, "{path}");
+            assert_eq!(need_for(path, &Method::POST), Need::Curate, "{path}");
+            assert_eq!(need_for(path, &Method::GET), Need::Read, "{path}");
+        }
+        assert_eq!(need_for("/api/v1/items", &Method::POST), Need::Write);
+        assert_eq!(need_for("/api/v1/collections", &Method::POST), Need::Write);
+        assert_eq!(
+            need_for("/api/v1/collections/c1", &Method::PATCH),
+            Need::Curate
+        );
+        assert_eq!(
+            need_for("/api/v1/collections/c1", &Method::DELETE),
+            Need::Curate
+        );
+        assert_eq!(need_for("/api/v1/uploads/u1", &Method::PATCH), Need::Write);
     }
 
     #[test]

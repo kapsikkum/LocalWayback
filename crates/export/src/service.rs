@@ -5,8 +5,8 @@ use std::str::FromStr;
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use localwayback_core::Access;
 use localwayback_core::domain::Visibility;
-use localwayback_core::ids::now_ms;
 use localwayback_core::jobs::{JobContext, JobEnqueuer, JobHandler, JobOutcome};
 use localwayback_core::repos::{collections, items as item_repo};
 use localwayback_storage::StorageRouter;
@@ -60,14 +60,12 @@ impl ExportService {
         match scope {
             ExportScope::Archive => Ok(ExportScope::Archive),
             ExportScope::Item { id } => {
-                let item = item_repo::get_visible(&self.pool, id)
+                // Exports are artifacts that outlive the request, so they use
+                // the public rule for every caller: private and embargoed
+                // items are never exported.
+                let item = item_repo::get_visible(&self.pool, id, Access::PUBLIC)
                     .await?
                     .ok_or_else(|| ExportError::NotFound(format!("item {id}")))?;
-                if item.visibility == Visibility::Private.as_str()
-                    || item.embargo_until.is_some_and(|until| until > now_ms())
-                {
-                    return Err(ExportError::NotFound(format!("item {id}")));
-                }
                 Ok(ExportScope::Item { id: item.id })
             }
             ExportScope::Collection { id } => {
@@ -89,7 +87,7 @@ impl ExportService {
         match scope {
             ExportScope::Archive => Ok("Whole archive".to_string()),
             ExportScope::Item { id } => {
-                let item = item_repo::get_visible(&self.pool, id)
+                let item = item_repo::get_visible(&self.pool, id, Access::PUBLIC)
                     .await?
                     .ok_or_else(|| ExportError::NotFound(format!("item {id}")))?;
                 Ok(item.title)

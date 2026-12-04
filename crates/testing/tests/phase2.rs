@@ -591,7 +591,8 @@ async fn items_collections_tags_crud_and_cursor_pagination() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(tag_list["tags"][0]["namespace"], "year");
     assert_eq!(tag_list["tags"][0]["value"], "1998");
-    assert_eq!(tag_list["tags"][0]["count"], 3);
+    // One of the three items was soft-deleted above; deleted items no longer count.
+    assert_eq!(tag_list["tags"][0]["count"], 2);
 }
 
 #[tokio::test]

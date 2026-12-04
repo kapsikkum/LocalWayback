@@ -129,6 +129,9 @@ max_chunk_bytes = 8_388_608      # hard per-PATCH limit (must fit request_body_l
 max_upload_bytes = 10_737_418_240
 max_direct_bytes = 8_388_608     # POST /api/v1/items multipart limit
 expires_hours = 24
+# Per-user limits, enforced server-side. Admins and the auth-disabled operator are exempt.
+max_open_per_user = 32           # unfinished, unexpired sessions one user may hold
+user_quota_bytes = 1_099_511_627_776  # 1 TiB: open sessions' declared size + completed uploads
 
 [preview]
 # Derivative cache. Relative `derived_dir` paths resolve under storage.data_dir;
@@ -164,6 +167,12 @@ binary = "/run/current-system/sw/bin/git"
 github_api_base = "https://api.github.com"
 # Attachments above this size are recorded with a skip reason, not downloaded.
 max_attachment_bytes = 20_971_520
+# Transports git may use for mirrors (any of https, http, ssh, git). Also passed
+# to git as GIT_ALLOW_PROTOCOL. `ext::` helpers and options are always refused.
+allowed_protocols = ["https", "http", "ssh", "git"]
+# Local paths and file:// upstreams. Off by default; enable only for trusted
+# operator-run mirrors of repositories on this machine.
+allow_local = false
 
 [wayback]
 # What to do when a capture row exists but its bytes were never stored.

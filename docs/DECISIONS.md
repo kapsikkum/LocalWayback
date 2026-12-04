@@ -395,3 +395,102 @@ never rewritten. Missing payloads follow `[wayback] missing_asset`: `offline`
 `X-Archive-Passthrough: 1`, and `fallback_ia` fetches from web.archive.org,
 stores and caches the bytes, then serves them. Passthrough and IA fetches
 re-run `ensure_public_url` on every redirect hop.
+
+## D042 — Item visibility is one predicate, enforced where the rows are read
+
+`core::access::Access` is the read capability every item read takes. It has two
+values: `PUBLIC` (anonymous, viewer, uploader) and `PRIVILEGED` (admin and
+curator; everyone when `auth.enabled = false`). `Access::item_clause` is the
+only SQL spelling of the rule and `Access::can_read` / `can_list` its in-memory
+twin; a test runs both over every combination of visibility, embargo and
+deletion.
+
+- Soft-deleted rows are invisible to everyone through the predicate. A takedown
+  tombstone page is the one exception and still passes the visibility check
+  first.
+- `public` is readable and listed. `unlisted` means *not listed but readable if
+  you know the ID*: it is excluded from listings, search, facets, tag and
+  collection counts and the home page, but `/items/{id}`, `/api/v1/items/{id}`,
+  `/raw` and `/download` serve it. `private` is never served to a public caller.
+- An item with `embargo_until` in the future is hidden from public callers
+  whatever its visibility. A privileged caller is not subject to the embargo.
+- Hidden means **404 with the same body as a missing item**, never 403, on the
+  item page, the JSON API, raw/download (GET, HEAD, ranges), previews, tags and
+  collections of an item. Tag pages with no listable item are 404 too, and
+  tag/collection counts only count what the caller may list.
+- Items have no owner column, so "owner" cannot widen access. Curators are
+  privileged because they edit visibility; the audit asked for admin only, this
+  is the one place the implementation is wider.
+- Exports use the public rule for every caller (they outlive the request).
+  Background jobs use `PRIVILEGED`.
+- Unknown `visibility` strings are treated as private.
+
+Per-collection `visibility` (PLAN §14) is stored but still not enforced.
+
+## D043 — A takedown covers every live item that shares the blob
+
+Dedupe lets several `items` rows point at one blob. `takedowns::apply` now
+tombstones the target and every *live* item with the same `primary_blob_hash`
+in one transaction, stores the notice on each, and writes the `takedown.apply`
+audit row (naming all item IDs) inside that transaction. Blobs are never
+deleted. Derivatives are keyed by blob but are only reachable through a live
+item, so once every sibling is tombstoned none is served. The preview lists the
+affected item IDs and counts derivatives across all of them. Content that is
+ingested again later creates a new live item; there is no blob blocklist yet.
+
+## D044 — Audit rows name the real actor
+
+`AdminState` carries an `actor` string. The server middleware attaches an
+`Actor` extension (the username for a signed-in session or token) and admin
+handlers, JSON and HTML, call `state.with_actor(&actor)` before running a
+command. `takedowns.decided_by` and the audit actor use it. With
+`auth.enabled = false` the actor is the explicit constant `SINGLE_OPERATOR`
+(`"admin"`); the CLI and background jobs also use it. A request that bypassed
+the middleware (only possible in tests) falls back to the same constant.
+
+## D045 — Uploads have owners; editing existing items needs a curator
+
+`uploads.user_id` is set on create. Append, complete, abort and status return
+404 (not 403) to anyone but the owner or an admin, so session IDs cannot be
+probed; sessions without an owner (operator or pre-existing) are admin-only.
+`uploads.max_open_per_user` (default 32) caps unfinished sessions and
+`uploads.user_quota_bytes` (default 1 TiB) caps declared-plus-completed bytes,
+checked at create and at complete. Admins and the auth-disabled operator are
+exempt. Items have no owner either, so the role split is: `uploader` may create
+items, collections and uploads but may not PATCH, DELETE, pin, tag or re-collect
+an existing item, nor PATCH/DELETE a collection; `curator` and `admin` may.
+Adding `items.created_by` would let an uploader edit their own items; that is a
+schema change left for later.
+
+## D046 — Git upstreams are allow-listed
+
+`git.allowed_protocols` (default `https,http,ssh,git`) and `git.allow_local`
+(default false) form a `GitPolicy`. It is checked when a repository is added,
+again before every sync (so a row created under a looser policy cannot sync),
+and exported to every git child process as `GIT_ALLOW_PROTOCOL`. Local paths,
+`file://`, `<helper>::` transports such as `ext::`, options and unlisted
+schemes are refused. Tests that mirror a fixture repository enable
+`allow_local` explicitly.
+
+## D047 — The IA client follows redirects itself
+
+`IaClient` disables reqwest's redirect handling. Every request, including
+metadata and CDX, goes through `send_get`, which follows at most five redirects
+by hand. Each hop must be http(s), resolve only to public addresses, and the
+connection is pinned to exactly those addresses with `resolve_to_addrs`, so the
+checked answer is the one used (no rebinding window). A client is built per hop;
+IA traffic is rate-limited to about one request a second so the cost is
+irrelevant. `is_public_ip` also rejects NAT64 `64:ff9b::/96` and
+`64:ff9b:1::/48`, 6to4 `2002::/16`, Teredo/`2001::/23`, `2001:db8::/32`,
+`3fff::/20`, IPv4-compatible `::a.b.c.d`, IPv4-translated, site-local, `100::/64`,
+0.0.0.0/8, 240.0.0.0/4 and 192.88.99.0/24, and judges IPv4-mapped addresses by
+the embedded IPv4 address. `allow_private_targets` (tests) still skips address
+checks but keeps the scheme check and redirect cap. The web replay passthrough
+in `replay.rs` has its own redirect loop and was not changed.
+
+## D048 — `X-LW-Captured-At` only states a known capture time
+
+The header is sent when the served blob is the stored payload of
+`web_captures` rows that all share one `captured_at`, formatted as RFC 3339 UTC.
+Plain uploads, IA items, WARC containers and blobs with conflicting capture times
+get no header; the time is never invented.

@@ -19,4 +19,4 @@ pub use api::router;
 pub use error::{AdminError, Result};
 pub use jobs::register_admin_jobs;
 pub use logs::{LogBuffer, LogFilter, LogLayer};
-pub use state::AdminState;
+pub use state::{Actor, AdminState, SINGLE_OPERATOR};

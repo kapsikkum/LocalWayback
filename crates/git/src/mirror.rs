@@ -9,10 +9,12 @@ use std::process::Stdio;
 use tokio::process::Command;
 
 use crate::error::{GitError, Result};
+use crate::policy::GitPolicy;
 
 #[derive(Debug, Clone)]
 pub struct Mirror {
     binary: PathBuf,
+    policy: GitPolicy,
 }
 
 #[derive(Debug, Clone)]
@@ -23,10 +25,20 @@ pub struct RefMap {
 }
 
 impl Mirror {
+    /// A mirror under the default policy: no local paths.
     pub fn new(binary: impl Into<PathBuf>) -> Self {
+        Self::with_policy(binary, GitPolicy::default())
+    }
+
+    pub fn with_policy(binary: impl Into<PathBuf>, policy: GitPolicy) -> Self {
         Self {
             binary: binary.into(),
+            policy,
         }
+    }
+
+    pub fn policy(&self) -> &GitPolicy {
+        &self.policy
     }
 
     pub fn binary(&self) -> &Path {
@@ -42,6 +54,7 @@ impl Mirror {
             .args(args)
             .env("GIT_TERMINAL_PROMPT", "0")
             .env("GIT_ASKPASS", "true")
+            .env("GIT_ALLOW_PROTOCOL", self.policy.allow_protocol_env())
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -73,6 +86,7 @@ impl Mirror {
             .args(args)
             .env("GIT_TERMINAL_PROMPT", "0")
             .env("GIT_ASKPASS", "true")
+            .env("GIT_ALLOW_PROTOCOL", self.policy.allow_protocol_env())
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -91,6 +105,8 @@ impl Mirror {
 
     /// Clone a bare mirror if it does not exist yet; otherwise update it.
     pub async fn sync(&self, upstream_url: &str, bare: &Path) -> Result<()> {
+        // Rows registered before the policy existed are re-checked here.
+        self.policy.check_url(upstream_url)?;
         if bare.join("HEAD").exists() {
             self.command(&["remote", "update", "--prune"], Some(bare))
                 .await?;

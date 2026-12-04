@@ -10,6 +10,7 @@ pub mod github;
 pub mod jobs;
 pub mod mirror;
 pub mod model;
+pub mod policy;
 pub mod service;
 pub mod store;
 
@@ -18,4 +19,5 @@ pub use model::{
     GitAttachmentRecord, GitRepoRecord, GitSnapshotRecord, GitSourceRecord, GitThreadEventRecord,
     GitThreadRecord, SnapshotOutcome, ThreadSyncOutcome,
 };
-pub use service::{GitService, GitSettings, parse_repo_url};
+pub use policy::GitPolicy;
+pub use service::{GitService, GitSettings, parse_repo_url, parse_repo_url_with};

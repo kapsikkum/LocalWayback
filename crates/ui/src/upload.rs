@@ -11,6 +11,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::routing::get;
 use localwayback_app::AppState;
+use localwayback_auth::Viewer;
 use localwayback_core::repos::collections;
 use localwayback_ingest::service::IngestRequest;
 use serde::Deserialize;
@@ -43,10 +44,11 @@ pub fn router() -> Router<Arc<AppState>> {
 
 async fn page(
     State(state): State<Arc<AppState>>,
+    Viewer(access): Viewer,
     headers: HeaderMap,
     Query(query): Query<UploadQuery>,
 ) -> Response {
-    let collections = match collections::list_with_counts(&state.pool).await {
+    let collections = match collections::list_with_counts(&state.pool, access).await {
         Ok(rows) => rows
             .iter()
             .map(CollectionView::from_summary)

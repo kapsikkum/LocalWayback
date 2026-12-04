@@ -11,7 +11,8 @@ use futures::StreamExt;
 use serde::Deserialize;
 use serde_json::json;
 
-use localwayback_ingest::CreateUploadRequest;
+use localwayback_auth::{AuthPrincipal, Caller};
+use localwayback_ingest::{CreateUploadRequest, UploadActor};
 use localwayback_ingest::service::{AppendResult, CompletedUpload, UploadCreated};
 
 use crate::AppState;
@@ -32,31 +33,47 @@ pub struct CreateBody {
     pub claimed_mime: Option<String>,
 }
 
+/// The ingest-side identity of a request: sessions are owned by the user that
+/// created them, and only that user (or an admin) may touch them.
+fn upload_actor(principal: &AuthPrincipal) -> UploadActor {
+    UploadActor::user(
+        principal.user_id.clone(),
+        principal.actor_name(),
+        principal.is_admin(),
+    )
+}
+
 pub async fn create(
     State(state): State<Arc<AppState>>,
+    Caller(principal): Caller,
     Json(body): Json<CreateBody>,
 ) -> ApiResult<(StatusCode, Json<UploadCreated>)> {
     let created = state
         .ingest
-        .create_upload(CreateUploadRequest {
-            filename: body.filename,
-            claimed_mime: body.claimed_mime,
-            size_hint: body.size_hint,
-            chunk_size: body.chunk_size,
-            collection: body.collection,
-            tags: body.tags,
-        })
+        .create_upload_for(
+            CreateUploadRequest {
+                filename: body.filename,
+                claimed_mime: body.claimed_mime,
+                size_hint: body.size_hint,
+                chunk_size: body.chunk_size,
+                collection: body.collection,
+                tags: body.tags,
+            },
+            &upload_actor(&principal),
+        )
         .await?;
     Ok((StatusCode::CREATED, Json(created)))
 }
 
 pub async fn detail(
     State(state): State<Arc<AppState>>,
+    Caller(principal): Caller,
     Path(id): Path<String>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    let upload = localwayback_core::repos::uploads::get(&state.pool, &id)
-        .await?
-        .ok_or_else(|| ApiError::not_found(format!("upload {id}")))?;
+    let upload = state
+        .ingest
+        .upload_for(&id, &upload_actor(&principal))
+        .await?;
     // Never expose temp_path.
     Ok(Json(json!({
         "upload_id": upload.id,
@@ -74,6 +91,7 @@ pub async fn detail(
 
 pub async fn append(
     State(state): State<Arc<AppState>>,
+    Caller(principal): Caller,
     Path(id): Path<String>,
     headers: HeaderMap,
     body: Body,
@@ -87,22 +105,33 @@ pub async fn append(
         body.into_data_stream()
             .map(|result| result.map_err(io::Error::other)),
     );
-    let result = state.ingest.append_chunk(&id, range, stream).await?;
+    let result = state
+        .ingest
+        .append_chunk_for(&id, &upload_actor(&principal), range, stream)
+        .await?;
     Ok(Json(result))
 }
 
 pub async fn complete(
     State(state): State<Arc<AppState>>,
+    Caller(principal): Caller,
     Path(id): Path<String>,
 ) -> ApiResult<Json<CompletedUpload>> {
-    let completed = state.ingest.complete_upload(&id).await?;
+    let completed = state
+        .ingest
+        .complete_upload_for(&id, &upload_actor(&principal))
+        .await?;
     Ok(Json(completed))
 }
 
 pub async fn abort(
     State(state): State<Arc<AppState>>,
+    Caller(principal): Caller,
     Path(id): Path<String>,
 ) -> ApiResult<StatusCode> {
-    state.ingest.abort_upload(&id).await?;
+    state
+        .ingest
+        .abort_upload_for(&id, &upload_actor(&principal))
+        .await?;
     Ok(StatusCode::NO_CONTENT)
 }

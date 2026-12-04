@@ -40,6 +40,53 @@ pub struct CreateUploadRequest {
     pub tags: Vec<String>,
 }
 
+/// Who is driving an upload session.
+///
+/// Sessions belong to the user that created them. A different non-admin user
+/// gets `UploadNotFound` (404) so session ids cannot be probed. Admins reach
+/// every session and are exempt from the per-user caps.
+#[derive(Debug, Clone)]
+pub struct UploadActor {
+    /// `users.id`; `None` for the auth-disabled operator and system callers.
+    pub user_id: Option<String>,
+    /// Name written to audit rows.
+    pub name: String,
+    pub admin: bool,
+}
+
+impl UploadActor {
+    /// Callers with no signed-in user: the CLI, tests and the operator when
+    /// `auth.enabled = false`.
+    pub fn system() -> Self {
+        Self {
+            user_id: None,
+            name: "api".to_string(),
+            admin: true,
+        }
+    }
+
+    pub fn user(user_id: Option<String>, name: impl Into<String>, admin: bool) -> Self {
+        Self {
+            user_id,
+            name: name.into(),
+            admin,
+        }
+    }
+
+    fn may_access(&self, upload: &UploadRecord) -> bool {
+        self.admin || (self.user_id.is_some() && upload.user_id == self.user_id)
+    }
+
+    /// The user id the caps apply to, or `None` when exempt.
+    fn capped_user(&self) -> Option<&str> {
+        if self.admin {
+            None
+        } else {
+            self.user_id.as_deref()
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct UploadCreated {
     pub upload_id: String,
@@ -260,6 +307,37 @@ impl IngestService {
             .ok_or_else(|| IngestError::UploadNotFound(id.to_string()))
     }
 
+    async fn load_upload_for(&self, id: &str, actor: &UploadActor) -> Result<UploadRecord> {
+        let upload = self.load_upload(id).await?;
+        if actor.may_access(&upload) {
+            Ok(upload)
+        } else {
+            Err(IngestError::UploadNotFound(id.to_string()))
+        }
+    }
+
+    /// Session status for its owner (or an admin); anyone else sees 404.
+    pub async fn upload_for(&self, id: &str, actor: &UploadActor) -> Result<UploadRecord> {
+        self.load_upload_for(id, actor).await
+    }
+
+    async fn check_quota(
+        &self,
+        user_id: &str,
+        pending_bytes: u64,
+        exclude: Option<&str>,
+    ) -> Result<()> {
+        let used = uploads::quota_bytes_for_user(&self.pool, user_id, now_ms(), exclude).await?;
+        let used = u64::try_from(used).unwrap_or(0);
+        if used.saturating_add(pending_bytes) > self.uploads.user_quota_bytes {
+            return Err(IngestError::QuotaExceeded(format!(
+                "{used} bytes used of {} allowed",
+                self.uploads.user_quota_bytes
+            )));
+        }
+        Ok(())
+    }
+
     async fn resolve_collection(&self, value: Option<&str>) -> Result<Option<String>> {
         let Some(value) = value else {
             return Ok(None);
@@ -291,6 +369,15 @@ impl IngestService {
     }
 
     pub async fn create_upload(&self, request: CreateUploadRequest) -> Result<UploadCreated> {
+        self.create_upload_for(request, &UploadActor::system())
+            .await
+    }
+
+    pub async fn create_upload_for(
+        &self,
+        request: CreateUploadRequest,
+        actor: &UploadActor,
+    ) -> Result<UploadCreated> {
         let sanitized = sanitize_filename(&request.filename);
         let chunk_size = request.chunk_size.unwrap_or(self.uploads.chunk_size_bytes);
         if chunk_size < 64 * 1024 || chunk_size > self.uploads.max_chunk_bytes {
@@ -309,6 +396,18 @@ impl IngestService {
             .resolve_collection(request.collection.as_deref())
             .await?;
 
+        if let Some(user_id) = actor.capped_user() {
+            let open = uploads::count_open_for_user(&self.pool, user_id, now_ms()).await?;
+            if open >= i64::from(self.uploads.max_open_per_user) {
+                return Err(IngestError::TooManyUploads(format!(
+                    "at most {} unfinished uploads per user",
+                    self.uploads.max_open_per_user
+                )));
+            }
+            self.check_quota(user_id, request.size_hint.unwrap_or(0), None)
+                .await?;
+        }
+
         let id = new_id();
         let temp_path = self.temp_dir.join(format!("{id}.part"));
         let create_path = temp_path.clone();
@@ -326,6 +425,7 @@ impl IngestService {
             .saturating_add(i64::try_from(self.uploads.expires_hours).unwrap_or(24) * 3_600_000);
         let new_upload = NewUpload {
             id: id.clone(),
+            user_id: actor.user_id.clone(),
             filename: sanitized.display,
             filename_raw: Some(sanitized.raw),
             claimed_mime: sanitize_claimed_mime(request.claimed_mime.as_deref()),
@@ -342,7 +442,7 @@ impl IngestService {
         }
         audit::append(
             &self.pool,
-            "api",
+            &actor.name,
             "upload.create",
             Some("upload"),
             Some(&id),
@@ -368,6 +468,20 @@ impl IngestService {
         &self,
         id: &str,
         range: ContentRange,
+        body: S,
+    ) -> Result<AppendResult>
+    where
+        S: futures::Stream<Item = io::Result<Bytes>> + Send + Unpin,
+    {
+        self.append_chunk_for(id, &UploadActor::system(), range, body)
+            .await
+    }
+
+    pub async fn append_chunk_for<S>(
+        &self,
+        id: &str,
+        actor: &UploadActor,
+        range: ContentRange,
         mut body: S,
     ) -> Result<AppendResult>
     where
@@ -376,7 +490,7 @@ impl IngestService {
         let lock = self.lock_for(id);
         let _guard = lock.lock().await;
 
-        let upload = self.load_upload(id).await?;
+        let upload = self.load_upload_for(id, actor).await?;
         if upload.state != "open" {
             return Err(IngestError::UploadGone(id.to_string()));
         }
@@ -477,10 +591,18 @@ impl IngestService {
     }
 
     pub async fn complete_upload(&self, id: &str) -> Result<CompletedUpload> {
+        self.complete_upload_for(id, &UploadActor::system()).await
+    }
+
+    pub async fn complete_upload_for(
+        &self,
+        id: &str,
+        actor: &UploadActor,
+    ) -> Result<CompletedUpload> {
         let lock = self.lock_for(id);
         let _guard = lock.lock().await;
 
-        let upload = self.load_upload(id).await?;
+        let upload = self.load_upload_for(id, actor).await?;
         match upload.state.as_str() {
             "complete" => return self.completed_from(&upload).await,
             "aborted" | "expired" => return Err(IngestError::UploadGone(id.to_string())),
@@ -493,11 +615,16 @@ impl IngestService {
             }
         }
 
+        if let Some(user_id) = actor.capped_user() {
+            let pending = u64::try_from(upload.received_bytes).unwrap_or(0);
+            self.check_quota(user_id, pending, Some(id)).await?;
+        }
+
         if !uploads::transition(&self.pool, id, "open", "completing").await? {
             return self.wait_for_completion(id).await;
         }
 
-        match self.finish_upload(id).await {
+        match self.finish_upload(id, &actor.name).await {
             Ok(completed) => {
                 self.forget_lock(id);
                 Ok(completed)
@@ -549,7 +676,7 @@ impl IngestService {
         })
     }
 
-    async fn finish_upload(&self, id: &str) -> Result<CompletedUpload> {
+    async fn finish_upload(&self, id: &str, actor_name: &str) -> Result<CompletedUpload> {
         let upload = self.load_upload(id).await?;
         let path = self.checked_temp_path(&upload)?;
         let file = tokio::fs::File::open(&path).await?;
@@ -615,7 +742,7 @@ impl IngestService {
             placement_key: None,
             size_hint: Some(received),
             pinned: false,
-            actor: "api".to_string(),
+            actor: actor_name.to_string(),
             provenance_json: Some(
                 json!({
                     "upload_id": id,
@@ -635,7 +762,7 @@ impl IngestService {
         let _ = tokio::fs::remove_file(&path).await;
         audit::append(
             &self.pool,
-            "api",
+            actor_name,
             "upload.complete",
             Some("item"),
             Some(&outcome.item_id),
@@ -839,9 +966,13 @@ impl IngestService {
     }
 
     pub async fn abort_upload(&self, id: &str) -> Result<bool> {
+        self.abort_upload_for(id, &UploadActor::system()).await
+    }
+
+    pub async fn abort_upload_for(&self, id: &str, actor: &UploadActor) -> Result<bool> {
         let lock = self.lock_for(id);
         let _guard = lock.lock().await;
-        let upload = self.load_upload(id).await?;
+        let upload = self.load_upload_for(id, actor).await?;
         match upload.state.as_str() {
             "aborted" => {
                 self.forget_lock(id);
@@ -862,7 +993,7 @@ impl IngestService {
                 let _ = self.remove_temp(&upload).await;
                 audit::append(
                     &self.pool,
-                    "api",
+                    &actor.name,
                     "upload.abort",
                     Some("upload"),
                     Some(id),
@@ -886,7 +1017,7 @@ impl IngestService {
         self.remove_temp(&upload).await?;
         audit::append(
             &self.pool,
-            "api",
+            &actor.name,
             "upload.abort",
             Some("upload"),
             Some(id),

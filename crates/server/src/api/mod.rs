@@ -19,7 +19,7 @@ use axum::Router;
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, patch, post};
-use localwayback_core::CoreError;
+use localwayback_core::{Access, CoreError};
 use localwayback_core::domain::{MediaKind, Origin, Visibility};
 use localwayback_core::repos::{collections as collections_repo, tags as tags_repo};
 use localwayback_ingest::IngestError;
@@ -170,7 +170,10 @@ impl From<IngestError> for ApiError {
             }
             IngestError::UploadGone(_) => StatusCode::GONE,
             IngestError::UploadConflict(_) => StatusCode::CONFLICT,
-            IngestError::TooLarge => StatusCode::PAYLOAD_TOO_LARGE,
+            IngestError::TooLarge | IngestError::QuotaExceeded(_) => {
+                StatusCode::PAYLOAD_TOO_LARGE
+            }
+            IngestError::TooManyUploads(_) => StatusCode::TOO_MANY_REQUESTS,
             IngestError::InvalidUpload(_)
             | IngestError::InvalidFilename(_)
             | IngestError::InvalidTag(_) => StatusCode::UNPROCESSABLE_ENTITY,
@@ -312,16 +315,19 @@ pub fn tag_strings(tags: Vec<tags_repo::TagRecord>) -> Vec<String> {
         .collect()
 }
 
+/// Fetch an item the caller may read. Missing, deleted, private and embargoed
+/// items all yield the same 404 so existence is not disclosed.
 pub async fn item_or_404(
     state: &AppState,
     id: &str,
+    access: Access,
 ) -> ApiResult<localwayback_core::repos::items::ItemRecord> {
-    match localwayback_core::repos::items::get_visible(&state.pool, id).await? {
+    match localwayback_core::repos::items::get_visible(&state.pool, id, access).await? {
         Some(item) => Ok(item),
         None => Err(ApiError::not_found(format!("item {id}"))),
     }
 }
 
-pub async fn require_item(state: &AppState, id: &str) -> ApiResult<()> {
-    item_or_404(state, id).await.map(|_| ())
+pub async fn require_item(state: &AppState, id: &str, access: Access) -> ApiResult<()> {
+    item_or_404(state, id, access).await.map(|_| ())
 }

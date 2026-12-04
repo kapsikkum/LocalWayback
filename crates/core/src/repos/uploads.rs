@@ -35,6 +35,9 @@ const UPLOAD_COLUMNS: &str = "id, user_id, filename, filename_raw, claimed_mime,
 pub struct NewUpload {
     /// Server-generated ULID. Temp paths are derived from this, never from user input.
     pub id: String,
+    /// Owning user. `None` for the auth-disabled operator or system callers;
+    /// such sessions are only reachable by admins.
+    pub user_id: Option<String>,
     /// Sanitised display name; never used as a path component.
     pub filename: String,
     /// Original name, capped before storage. Metadata only.
@@ -53,12 +56,13 @@ pub async fn create(pool: &SqlitePool, upload: &NewUpload) -> Result<String> {
     let now = now_ms();
     sqlx::query(
         "INSERT INTO uploads
-             (id, filename, filename_raw, claimed_mime, size_hint, received_bytes,
+             (id, user_id, filename, filename_raw, claimed_mime, size_hint, received_bytes,
               chunk_size, temp_path, collection_id, tags_json, state, created_at,
               updated_at, expires_at)
-         VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?, 'open', ?, ?, ?)",
+         VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, 'open', ?, ?, ?)",
     )
     .bind(&upload.id)
+    .bind(upload.user_id.as_deref())
     .bind(&upload.filename)
     .bind(upload.filename_raw.as_deref())
     .bind(upload.claimed_mime.as_deref())
@@ -187,6 +191,47 @@ pub async fn stale(pool: &SqlitePool, now: i64, limit: i64) -> Result<Vec<Upload
         .fetch_all(pool)
         .await?;
     Ok(rows)
+}
+
+/// Unfinished, unexpired sessions a user currently holds.
+pub async fn count_open_for_user(pool: &SqlitePool, user_id: &str, now: i64) -> Result<i64> {
+    let count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM uploads
+         WHERE user_id = ? AND state IN ('open', 'completing') AND expires_at >= ?",
+    )
+    .bind(user_id)
+    .bind(now)
+    .fetch_one(pool)
+    .await?;
+    Ok(count)
+}
+
+/// Bytes charged to a user's quota: the declared (else received) size of open
+/// sessions plus the final size of completed ones. `exclude` skips one session
+/// so completion can re-check without counting itself twice.
+pub async fn quota_bytes_for_user(
+    pool: &SqlitePool,
+    user_id: &str,
+    now: i64,
+    exclude: Option<&str>,
+) -> Result<i64> {
+    let sum: i64 = sqlx::query_scalar(
+        "SELECT COALESCE(SUM(
+             CASE WHEN state = 'complete' THEN received_bytes
+                  ELSE MAX(COALESCE(size_hint, 0), received_bytes) END
+         ), 0)
+         FROM uploads
+         WHERE user_id = ?
+           AND id <> ?
+           AND (state = 'complete'
+                OR (state IN ('open', 'completing') AND expires_at >= ?))",
+    )
+    .bind(user_id)
+    .bind(exclude.unwrap_or(""))
+    .bind(now)
+    .fetch_one(pool)
+    .await?;
+    Ok(sum)
 }
 
 pub async fn count_by_state(pool: &SqlitePool) -> Result<Vec<(String, i64)>> {

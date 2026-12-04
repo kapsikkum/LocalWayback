@@ -1,0 +1,638 @@
+//! Visibility, ownership and audit attribution over the mounted application
+//! with authentication enabled.
+
+use std::sync::Arc;
+
+use axum::Router;
+use axum::body::Body;
+use axum::http::{Request, StatusCode, header};
+use localwayback_app::AppState;
+use localwayback_auth::{create_token, hash_password};
+use localwayback_core::config::{Config, DatabaseConfig, ServerConfig};
+use localwayback_core::repos::{audit, users};
+use localwayback_core::{db, search};
+use localwayback_ingest::IngestRequest;
+use localwayback_server::{ServeSettings, build_app};
+use localwayback_storage::StorageRouter;
+use serde_json::{Value, json};
+use tempfile::TempDir;
+use tower::ServiceExt;
+
+const PASSWORD: &str = "correct horse battery";
+
+struct Fixture {
+    _dir: TempDir,
+    state: Arc<AppState>,
+    app: Router,
+}
+
+async fn fixture(customize: impl FnOnce(&mut Config)) -> Fixture {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let pool = db::connect(&DatabaseConfig {
+        url: format!("sqlite://{}", dir.path().join("test.db").display()),
+        max_connections: 4,
+    })
+    .await
+    .expect("connect");
+    db::migrate(&pool).await.expect("migrate");
+
+    let mut config = Config::default();
+    config.auth.enabled = true;
+    config.server.bind = "127.0.0.1:8420".to_string();
+    config.server.base_url = "http://127.0.0.1:8420".to_string();
+    config.storage.data_dir = dir.path().join("data");
+    config.storage.tiers[0].root = Some(dir.path().join("hot"));
+    customize(&mut config);
+
+    let router = Arc::new(
+        StorageRouter::new(&config.storage, pool.clone(), None)
+            .await
+            .expect("router"),
+    );
+    let data_dir = dir.path().join("data");
+    let ingest = localwayback_ingest::IngestService::new(
+        pool.clone(),
+        router.clone(),
+        &data_dir,
+        config.uploads.clone(),
+    )
+    .expect("ingest");
+    let auth_enabled = config.auth.enabled;
+    let state = AppState::new(
+        pool,
+        router,
+        ingest,
+        Arc::new(config),
+        data_dir,
+        auth_enabled,
+        None,
+        None,
+    );
+    let app = build_app(
+        state.clone(),
+        &ServeSettings::from_config(&ServerConfig::default()),
+    );
+    Fixture {
+        _dir: dir,
+        state,
+        app,
+    }
+}
+
+/// A user plus a bearer token with the scopes its role normally carries.
+async fn user_token(state: &AppState, name: &str, role: &str, scope: &str) -> String {
+    let hash = hash_password(PASSWORD).expect("hash").into_string();
+    let id = users::create(&state.pool, name, Some(&hash), role)
+        .await
+        .expect("user");
+    create_token(&state.pool, &id, "test", &[scope.to_string()], None)
+        .await
+        .expect("token")
+        .token
+}
+
+async fn call(
+    app: &Router,
+    method: &str,
+    path: &str,
+    token: Option<&str>,
+    body: Option<Value>,
+) -> (StatusCode, Value) {
+    let mut builder = Request::builder().method(method).uri(path);
+    if let Some(token) = token {
+        builder = builder.header(header::AUTHORIZATION, format!("Bearer {token}"));
+    }
+    let body = match body {
+        Some(value) => {
+            builder = builder.header(header::CONTENT_TYPE, "application/json");
+            Body::from(value.to_string())
+        }
+        None => Body::empty(),
+    };
+    let response = app
+        .clone()
+        .oneshot(builder.body(body).expect("request"))
+        .await
+        .expect("response");
+    let status = response.status();
+    let bytes = axum::body::to_bytes(response.into_body(), 4 * 1024 * 1024)
+        .await
+        .expect("body");
+    (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+}
+
+async fn status_of(app: &Router, method: &str, path: &str, token: Option<&str>) -> StatusCode {
+    call(app, method, path, token, None).await.0
+}
+
+async fn ingest(state: &AppState, title: &str, bytes: &[u8]) -> String {
+    state
+        .ingest
+        .ingest_stream(
+            Box::pin(std::io::Cursor::new(bytes.to_vec())),
+            IngestRequest {
+                title: Some(title.to_string()),
+                size_hint: Some(bytes.len() as u64),
+                tags: vec!["topic:audit".to_string()],
+                ..IngestRequest::new(format!("{title}.txt"))
+            },
+        )
+        .await
+        .expect("ingest")
+        .item_id
+}
+
+struct Items {
+    public: String,
+    private: String,
+    embargoed: String,
+    unlisted: String,
+}
+
+async fn seed_items(state: &AppState) -> Items {
+    let items = Items {
+        public: ingest(state, "needle public", b"public bytes").await,
+        private: ingest(state, "needle private", b"private bytes").await,
+        embargoed: ingest(state, "needle embargoed", b"embargoed bytes").await,
+        unlisted: ingest(state, "needle unlisted", b"unlisted bytes").await,
+    };
+    let future = localwayback_core::ids::now_ms() + 3_600_000;
+    sqlx::query("UPDATE items SET visibility = 'private' WHERE id = ?")
+        .bind(&items.private)
+        .execute(&state.pool)
+        .await
+        .expect("private");
+    sqlx::query("UPDATE items SET embargo_until = ? WHERE id = ?")
+        .bind(future)
+        .bind(&items.embargoed)
+        .execute(&state.pool)
+        .await
+        .expect("embargo");
+    sqlx::query("UPDATE items SET visibility = 'unlisted' WHERE id = ?")
+        .bind(&items.unlisted)
+        .execute(&state.pool)
+        .await
+        .expect("unlisted");
+    for id in [
+        &items.public,
+        &items.private,
+        &items.embargoed,
+        &items.unlisted,
+    ] {
+        search::refresh_item(&state.pool, id).await.expect("fts");
+    }
+    items
+}
+
+fn ids_of(list: &Value) -> Vec<String> {
+    list["items"]
+        .as_array()
+        .expect("items")
+        .iter()
+        .map(|item| item["id"].as_str().expect("id").to_string())
+        .collect()
+}
+
+#[tokio::test]
+async fn anonymous_readers_get_404_for_private_and_embargoed_items_everywhere() {
+    let fixture = fixture(|_| {}).await;
+    let items = seed_items(&fixture.state).await;
+    let app = &fixture.app;
+
+    for hidden in [&items.private, &items.embargoed] {
+        for path in [
+            format!("/api/v1/items/{hidden}"),
+            format!("/api/v1/items/{hidden}/raw"),
+            format!("/api/v1/items/{hidden}/download"),
+            format!("/api/v1/items/{hidden}/tags"),
+            format!("/api/v1/items/{hidden}/collections"),
+            format!("/api/v1/items/{hidden}/preview/thumb256"),
+            format!("/items/{hidden}"),
+        ] {
+            assert_eq!(
+                status_of(app, "GET", &path, None).await,
+                StatusCode::NOT_FOUND,
+                "{path}"
+            );
+        }
+        let range = Request::get(format!("/api/v1/items/{hidden}/raw"))
+            .header(header::RANGE, "bytes=0-3")
+            .body(Body::empty())
+            .expect("request");
+        let response = app.clone().oneshot(range).await.expect("range");
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "range download");
+        let head = app
+            .clone()
+            .oneshot(
+                Request::head(format!("/api/v1/items/{hidden}/raw"))
+                    .body(Body::empty())
+                    .expect("request"),
+            )
+            .await
+            .expect("head");
+        assert_eq!(head.status(), StatusCode::NOT_FOUND, "HEAD");
+    }
+
+    // Same body as a genuinely missing item: existence is not leaked.
+    let (_, missing) = call(app, "GET", "/api/v1/items/NOSUCHITEM", None, None).await;
+    let (_, hidden) = call(
+        app,
+        "GET",
+        &format!("/api/v1/items/{}", items.private),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(missing["title"], hidden["title"]);
+    assert_eq!(missing["status"], hidden["status"]);
+
+    // Public items still work, including ranged downloads.
+    assert_eq!(
+        status_of(app, "GET", &format!("/api/v1/items/{}", items.public), None).await,
+        StatusCode::OK
+    );
+    let response = app
+        .clone()
+        .oneshot(
+            Request::get(format!("/api/v1/items/{}/raw", items.public))
+                .header(header::RANGE, "bytes=0-3")
+                .body(Body::empty())
+                .expect("request"),
+        )
+        .await
+        .expect("range");
+    assert_eq!(response.status(), StatusCode::PARTIAL_CONTENT);
+}
+
+#[tokio::test]
+async fn unlisted_is_readable_by_id_but_absent_from_lists_and_search() {
+    let fixture = fixture(|_| {}).await;
+    let items = seed_items(&fixture.state).await;
+    let app = &fixture.app;
+
+    assert_eq!(
+        status_of(app, "GET", &format!("/api/v1/items/{}", items.unlisted), None).await,
+        StatusCode::OK
+    );
+    assert_eq!(
+        status_of(
+            app,
+            "GET",
+            &format!("/api/v1/items/{}/download", items.unlisted),
+            None
+        )
+        .await,
+        StatusCode::OK
+    );
+    assert_eq!(
+        status_of(app, "GET", &format!("/items/{}", items.unlisted), None).await,
+        StatusCode::OK
+    );
+
+    let (_, list) = call(app, "GET", "/api/v1/items", None, None).await;
+    assert_eq!(ids_of(&list), vec![items.public.clone()]);
+
+    let (_, found) = call(app, "GET", "/api/v1/search?q=needle", None, None).await;
+    assert_eq!(found["total"], 1);
+    assert_eq!(ids_of(&found), vec![items.public.clone()]);
+    let counted: i64 = found["facets"]["tags"]
+        .as_array()
+        .expect("tag facets")
+        .iter()
+        .map(|tag| tag["count"].as_i64().unwrap_or(0))
+        .sum();
+    assert_eq!(counted, 1, "facets only count listed items");
+
+    let (_, tags) = call(app, "GET", "/api/v1/tags", None, None).await;
+    assert_eq!(tags["tags"][0]["count"], 1);
+    assert_eq!(
+        status_of(app, "GET", "/tags/topic:audit", None).await,
+        StatusCode::OK
+    );
+    let html = app
+        .clone()
+        .oneshot(Request::get("/search?q=needle").body(Body::empty()).expect("request"))
+        .await
+        .expect("search page");
+    let bytes = axum::body::to_bytes(html.into_body(), 4 * 1024 * 1024)
+        .await
+        .expect("body");
+    let page = String::from_utf8_lossy(&bytes);
+    assert!(page.contains(&format!("/items/{}", items.public)));
+    for hidden in [&items.private, &items.unlisted, &items.embargoed] {
+        assert!(!page.contains(&format!("/items/{hidden}")), "{hidden} leaked");
+    }
+}
+
+#[tokio::test]
+async fn admin_and_curator_see_everything_viewer_and_uploader_do_not() {
+    let fixture = fixture(|_| {}).await;
+    let items = seed_items(&fixture.state).await;
+    let app = &fixture.app;
+    let admin = user_token(&fixture.state, "root", "admin", "admin").await;
+    let curator = user_token(&fixture.state, "carol", "curator", "write").await;
+    let uploader = user_token(&fixture.state, "ursula", "uploader", "write").await;
+    let viewer = user_token(&fixture.state, "vic", "viewer", "read").await;
+
+    for token in [&admin, &curator] {
+        for id in [&items.private, &items.embargoed, &items.unlisted] {
+            assert_eq!(
+                status_of(app, "GET", &format!("/api/v1/items/{id}"), Some(token)).await,
+                StatusCode::OK
+            );
+            assert_eq!(
+                status_of(app, "GET", &format!("/api/v1/items/{id}/raw"), Some(token)).await,
+                StatusCode::OK
+            );
+        }
+        let (_, list) = call(app, "GET", "/api/v1/items", Some(token), None).await;
+        assert_eq!(ids_of(&list).len(), 4);
+    }
+    for token in [&uploader, &viewer] {
+        for id in [&items.private, &items.embargoed] {
+            assert_eq!(
+                status_of(app, "GET", &format!("/api/v1/items/{id}"), Some(token)).await,
+                StatusCode::NOT_FOUND
+            );
+        }
+        let (_, list) = call(app, "GET", "/api/v1/items", Some(token), None).await;
+        assert_eq!(ids_of(&list).len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn uploaders_cannot_edit_items_curators_can() {
+    let fixture = fixture(|_| {}).await;
+    let items = seed_items(&fixture.state).await;
+    let app = &fixture.app;
+    let uploader = user_token(&fixture.state, "ursula", "uploader", "write").await;
+    let curator = user_token(&fixture.state, "carol", "curator", "write").await;
+    let path = format!("/api/v1/items/{}", items.public);
+
+    for (method, suffix, body) in [
+        ("PATCH", "", Some(json!({"title": "defaced"}))),
+        ("POST", "/pin", None),
+        ("POST", "/tags", Some(json!({"tag": "x:y"}))),
+        ("DELETE", "", None),
+    ] {
+        let (status, _) = call(
+            app,
+            method,
+            &format!("{path}{suffix}"),
+            Some(&uploader),
+            body,
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{method} {suffix}");
+    }
+    let (status, updated) = call(
+        app,
+        "PATCH",
+        &path,
+        Some(&curator),
+        Some(json!({"title": "renamed"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{updated}");
+    assert_eq!(updated["title"], "renamed");
+
+    // Creating things stays an uploader action.
+    let (status, _) = call(
+        app,
+        "POST",
+        "/api/v1/collections",
+        Some(&uploader),
+        Some(json!({"slug": "mine", "name": "Mine"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+}
+
+#[tokio::test]
+async fn uploads_belong_to_the_creating_user() {
+    let fixture = fixture(|_| {}).await;
+    let app = &fixture.app;
+    let alice = user_token(&fixture.state, "alice", "uploader", "write").await;
+    let bob = user_token(&fixture.state, "bob", "uploader", "write").await;
+    let admin = user_token(&fixture.state, "root", "admin", "admin").await;
+
+    let (status, created) = call(
+        app,
+        "POST",
+        "/api/v1/uploads",
+        Some(&alice),
+        Some(json!({"filename": "a.bin", "size_hint": 10})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let id = created["upload_id"].as_str().expect("id").to_string();
+    let owner: Option<String> = sqlx::query_scalar("SELECT user_id FROM uploads WHERE id = ?")
+        .bind(&id)
+        .fetch_one(&fixture.state.pool)
+        .await
+        .expect("owner");
+    assert!(owner.is_some(), "uploads.user_id is set");
+
+    let path = format!("/api/v1/uploads/{id}");
+    let chunk = |token: &str| {
+        let request = Request::builder()
+            .method("PATCH")
+            .uri(path.clone())
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .header(header::CONTENT_RANGE, "bytes 0-9/10")
+            .body(Body::from(vec![b'x'; 10]))
+            .expect("request");
+        let app = app.clone();
+        async move { app.oneshot(request).await.expect("response").status() }
+    };
+
+    // Bob: every verb is a 404, never a 403, so ids cannot be probed.
+    assert_eq!(status_of(app, "GET", &path, Some(&bob)).await, StatusCode::NOT_FOUND);
+    assert_eq!(chunk(&bob).await, StatusCode::NOT_FOUND);
+    assert_eq!(
+        status_of(app, "POST", &format!("{path}/complete"), Some(&bob)).await,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        status_of(app, "DELETE", &path, Some(&bob)).await,
+        StatusCode::NOT_FOUND
+    );
+
+    // The owner and an admin are fine.
+    assert_eq!(status_of(app, "GET", &path, Some(&alice)).await, StatusCode::OK);
+    assert_eq!(status_of(app, "GET", &path, Some(&admin)).await, StatusCode::OK);
+    assert_eq!(chunk(&alice).await, StatusCode::OK);
+    let (status, done) = call(
+        app,
+        "POST",
+        &format!("{path}/complete"),
+        Some(&alice),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{done}");
+
+    // Bob's attempt did not damage anything.
+    let (_, state) = call(app, "GET", &path, Some(&alice), None).await;
+    assert_eq!(state["state"], "complete");
+}
+
+#[tokio::test]
+async fn open_session_cap_and_byte_quota_are_enforced_per_user() {
+    let fixture = fixture(|config| {
+        config.uploads.max_open_per_user = 2;
+        config.uploads.user_quota_bytes = config.uploads.max_upload_bytes;
+    })
+    .await;
+    let app = &fixture.app;
+    let alice = user_token(&fixture.state, "alice", "uploader", "write").await;
+    let bob = user_token(&fixture.state, "bob", "uploader", "write").await;
+    let admin = user_token(&fixture.state, "root", "admin", "admin").await;
+    let create = |name: &'static str, size: u64| json!({"filename": name, "size_hint": size});
+
+    for name in ["1.bin", "2.bin"] {
+        let (status, body) = call(
+            app,
+            "POST",
+            "/api/v1/uploads",
+            Some(&alice),
+            Some(create(name, 10)),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+    }
+    let (status, _) = call(
+        app,
+        "POST",
+        "/api/v1/uploads",
+        Some(&alice),
+        Some(create("3.bin", 10)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "third open session");
+
+    // The cap is per user: Bob and the admin are unaffected.
+    let (status, _) = call(
+        app,
+        "POST",
+        "/api/v1/uploads",
+        Some(&bob),
+        Some(create("b.bin", 10)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    for index in 0..4 {
+        let (status, _) = call(
+            app,
+            "POST",
+            "/api/v1/uploads",
+            Some(&admin),
+            Some(create("admin.bin", 10 + index)),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "admin is exempt");
+    }
+
+    // Byte quota: Bob has declared 10 bytes; the cap is `max_upload_bytes`.
+    let max = fixture.state.config.uploads.max_upload_bytes;
+    let (status, body) = call(
+        app,
+        "POST",
+        "/api/v1/uploads",
+        Some(&bob),
+        Some(create("huge.bin", max)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{body}");
+}
+
+#[tokio::test]
+async fn takedown_audit_rows_name_the_signed_in_admin_and_cover_shared_blobs() {
+    let fixture = fixture(|_| {}).await;
+    let app = &fixture.app;
+    let first = ingest(&fixture.state, "dup one", b"same bytes").await;
+    let second = ingest(&fixture.state, "dup two", b"same bytes").await;
+    let admin = user_token(&fixture.state, "alice-admin", "admin", "admin").await;
+
+    let (status, created) = call(
+        app,
+        "POST",
+        "/api/v1/admin/takedowns",
+        Some(&admin),
+        Some(json!({"target_id": first, "requester": "claimant", "reason": "claim"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{created}");
+    let id = created["id"].as_str().expect("id").to_string();
+    let (status, applied) = call(
+        app,
+        "POST",
+        &format!("/api/v1/admin/takedowns/{id}/apply"),
+        Some(&admin),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{applied}");
+
+    for item in [&first, &second] {
+        assert_eq!(
+            status_of(
+                app,
+                "GET",
+                &format!("/api/v1/items/{item}/raw"),
+                Some(&admin)
+            )
+            .await,
+            StatusCode::NOT_FOUND,
+            "{item} stopped serving"
+        );
+    }
+    let rows = audit::for_target(&fixture.state.pool, "takedown", &id)
+        .await
+        .expect("audit");
+    assert!(rows.len() >= 2, "{rows:?}");
+    assert!(
+        rows.iter().all(|row| row.actor == "alice-admin"),
+        "audit actor is the signed-in user: {rows:?}"
+    );
+    let decided: Option<String> =
+        sqlx::query_scalar("SELECT decided_by FROM takedowns WHERE id = ?")
+            .bind(&id)
+            .fetch_one(&fixture.state.pool)
+            .await
+            .expect("decided_by");
+    assert_eq!(decided.as_deref(), Some("alice-admin"));
+}
+
+#[tokio::test]
+async fn single_operator_mode_is_audited_as_the_explicit_operator() {
+    // auth.enabled = false: everyone is the operator, named "admin" on purpose.
+    let fixture = fixture(|config| config.auth.enabled = false).await;
+    let app = &fixture.app;
+    let item = ingest(&fixture.state, "solo", b"solo bytes").await;
+    let (status, created) = call(
+        app,
+        "POST",
+        "/api/v1/admin/takedowns",
+        None,
+        Some(json!({"target_id": item, "requester": "c", "reason": "r"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{created}");
+    let id = created["id"].as_str().expect("id");
+    let rows = audit::for_target(&fixture.state.pool, "takedown", id)
+        .await
+        .expect("audit");
+    assert!(rows.iter().all(|row| row.actor == localwayback_auth::SINGLE_OPERATOR));
+    // Private items stay reachable for the operator, so the demo keeps working.
+    let other = ingest(&fixture.state, "solo two", b"solo two").await;
+    sqlx::query("UPDATE items SET visibility = 'private' WHERE id = ?")
+        .bind(&other)
+        .execute(&fixture.state.pool)
+        .await
+        .expect("private");
+    assert_eq!(
+        status_of(app, "GET", &format!("/api/v1/items/{other}"), None).await,
+        StatusCode::OK
+    );
+}

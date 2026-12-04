@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use localwayback_core::Access;
 use localwayback_core::jobs::{JobContext, JobHandler, JobOutcome, JobRegistry};
 use localwayback_core::repos::{blobs, items};
 use localwayback_preview::{
@@ -85,7 +86,7 @@ impl JobHandler for PreviewRenderHandler {
             }
         };
 
-        let item = match items::get_visible(&self.pool, &payload.item_id).await {
+        let item = match items::get_visible(&self.pool, &payload.item_id, Access::PRIVILEGED).await {
             Ok(Some(item)) => item,
             Ok(None) => return JobOutcome::Success,
             Err(err) => {

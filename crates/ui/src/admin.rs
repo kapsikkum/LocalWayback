@@ -23,7 +23,7 @@ use localwayback_admin::queries::{
     TierStorage,
 };
 use localwayback_admin::takedowns as takedown_ops;
-use localwayback_admin::{AdminError, AdminState, commands};
+use localwayback_admin::{Actor, AdminError, AdminState, commands};
 use localwayback_app::AppState;
 use localwayback_core::repos::items::OriginCheckRecord;
 use localwayback_core::repos::replicas::ReplicaRecord;
@@ -1965,9 +1965,11 @@ struct ActionForm {
 
 async fn retry_job(
     State(admin): State<Arc<AdminState>>,
+    actor: Actor,
     Path(id): Path<String>,
     Form(form): Form<ActionForm>,
 ) -> Response {
+    let admin = admin.with_actor(&actor);
     match commands::retry_job(&admin, &id).await {
         Ok(_) => redirect_to(form.next, &format!("/jobs?job={id}")),
         Err(err) => error_response(err),
@@ -1976,9 +1978,11 @@ async fn retry_job(
 
 async fn cancel_job(
     State(admin): State<Arc<AdminState>>,
+    actor: Actor,
     Path(id): Path<String>,
     Form(form): Form<ActionForm>,
 ) -> Response {
+    let admin = admin.with_actor(&actor);
     match commands::cancel_job(&admin, &id).await {
         Ok(_) => redirect_to(form.next, &format!("/jobs?job={id}")),
         Err(err) => error_response(err),
@@ -1987,9 +1991,11 @@ async fn cancel_job(
 
 async fn pause_kind(
     State(admin): State<Arc<AdminState>>,
+    actor: Actor,
     Path(kind): Path<String>,
     Form(form): Form<ActionForm>,
 ) -> Response {
+    let admin = admin.with_actor(&actor);
     match commands::pause_kind(&admin, &kind).await {
         Ok(_) => redirect_to(form.next, "/jobs"),
         Err(err) => error_response(err),
@@ -1998,16 +2004,23 @@ async fn pause_kind(
 
 async fn resume_kind(
     State(admin): State<Arc<AdminState>>,
+    actor: Actor,
     Path(kind): Path<String>,
     Form(form): Form<ActionForm>,
 ) -> Response {
+    let admin = admin.with_actor(&actor);
     match commands::resume_kind(&admin, &kind).await {
         Ok(_) => redirect_to(form.next, "/jobs"),
         Err(err) => error_response(err),
     }
 }
 
-async fn run_scrub(State(admin): State<Arc<AdminState>>, Form(form): Form<ActionForm>) -> Response {
+async fn run_scrub(
+    State(admin): State<Arc<AdminState>>,
+    actor: Actor,
+    Form(form): Form<ActionForm>,
+) -> Response {
+    let admin = admin.with_actor(&actor);
     match commands::enqueue_scrub(&admin, None, None, None).await {
         Ok(_) => redirect_to(form.next, "/admin/integrity"),
         Err(err) => error_response(err),
@@ -2016,8 +2029,10 @@ async fn run_scrub(State(admin): State<Arc<AdminState>>, Form(form): Form<Action
 
 async fn run_doctor(
     State(admin): State<Arc<AdminState>>,
+    actor: Actor,
     Form(form): Form<ActionForm>,
 ) -> Response {
+    let admin = admin.with_actor(&actor);
     match commands::enqueue_doctor(&admin).await {
         Ok(_) => redirect_to(form.next, "/admin/integrity"),
         Err(err) => error_response(err),
@@ -2026,9 +2041,11 @@ async fn run_doctor(
 
 async fn adopt_quarantine(
     State(admin): State<Arc<AdminState>>,
+    actor: Actor,
     Path(id): Path<String>,
     Form(form): Form<ActionForm>,
 ) -> Response {
+    let admin = admin.with_actor(&actor);
     match commands::adopt_quarantine(&admin, &id).await {
         Ok(_) => redirect_to(form.next, "/admin/integrity"),
         Err(err) => error_response(err),
@@ -2037,9 +2054,11 @@ async fn adopt_quarantine(
 
 async fn purge_quarantine(
     State(admin): State<Arc<AdminState>>,
+    actor: Actor,
     Path(id): Path<String>,
     Form(form): Form<ActionForm>,
 ) -> Response {
+    let admin = admin.with_actor(&actor);
     match commands::purge_quarantine(&admin, &id).await {
         Ok(_) => redirect_to(form.next, "/admin/integrity"),
         Err(err) => error_response(err),
@@ -2048,9 +2067,11 @@ async fn purge_quarantine(
 
 async fn verify_blob(
     State(admin): State<Arc<AdminState>>,
+    actor: Actor,
     Path(hash): Path<String>,
     Form(form): Form<ActionForm>,
 ) -> Response {
+    let admin = admin.with_actor(&actor);
     match commands::enqueue_blob_verify(&admin, &hash).await {
         Ok(_) => redirect_to(form.next, &format!("/admin/blobs/{hash}")),
         Err(err) => error_response(err),
@@ -2059,8 +2080,10 @@ async fn verify_blob(
 
 async fn create_backup(
     State(admin): State<Arc<AdminState>>,
+    actor: Actor,
     Form(form): Form<ActionForm>,
 ) -> Response {
+    let admin = admin.with_actor(&actor);
     match backup_ops::create(&admin).await {
         Ok(_) => redirect_to(form.next, "/admin/backups"),
         Err(err) => error_response(err),
@@ -2069,9 +2092,11 @@ async fn create_backup(
 
 async fn verify_backup(
     State(admin): State<Arc<AdminState>>,
+    actor: Actor,
     Path(id): Path<String>,
     Form(form): Form<ActionForm>,
 ) -> Response {
+    let admin = admin.with_actor(&actor);
     match backup_ops::verify(&admin, &id).await {
         Ok(_) => redirect_to(form.next, "/admin/backups"),
         Err(err) => error_response(err),
@@ -2080,9 +2105,11 @@ async fn verify_backup(
 
 async fn delete_backup(
     State(admin): State<Arc<AdminState>>,
+    actor: Actor,
     Path(id): Path<String>,
     Form(form): Form<ActionForm>,
 ) -> Response {
+    let admin = admin.with_actor(&actor);
     match backup_ops::delete(&admin, &id).await {
         Ok(_) => redirect_to(form.next, "/admin/backups"),
         Err(err) => error_response(err),
@@ -2100,8 +2127,10 @@ struct CreateTakedownForm {
 
 async fn create_takedown(
     State(admin): State<Arc<AdminState>>,
+    actor: Actor,
     Form(form): Form<CreateTakedownForm>,
 ) -> Response {
+    let admin = admin.with_actor(&actor);
     let request = takedown_ops::NewTakedown {
         target_type: "item".to_string(),
         target_id: form.target_id,
@@ -2126,9 +2155,11 @@ struct ApplyTakedownForm {
 
 async fn apply_takedown(
     State(admin): State<Arc<AdminState>>,
+    actor: Actor,
     Path(id): Path<String>,
     Form(form): Form<ApplyTakedownForm>,
 ) -> Response {
+    let admin = admin.with_actor(&actor);
     match takedown_ops::apply(&admin, &id, form.notice.as_deref()).await {
         Ok(_) => redirect_to(form.next, &format!("/admin/takedowns?takedown={id}")),
         Err(err) => error_response(err),
@@ -2143,9 +2174,11 @@ struct RejectTakedownForm {
 
 async fn reject_takedown(
     State(admin): State<Arc<AdminState>>,
+    actor: Actor,
     Path(id): Path<String>,
     Form(form): Form<RejectTakedownForm>,
 ) -> Response {
+    let admin = admin.with_actor(&actor);
     match takedown_ops::reject(&admin, &id, &form.reason).await {
         Ok(_) => redirect_to(form.next, &format!("/admin/takedowns?takedown={id}")),
         Err(err) => error_response(err),

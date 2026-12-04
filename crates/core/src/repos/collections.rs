@@ -3,6 +3,7 @@
 use serde::Serialize;
 use sqlx::{SqliteConnection, SqlitePool};
 
+use crate::access::Access;
 use crate::error::{CoreError, Result};
 use crate::ids::{new_id, now_ms};
 
@@ -37,17 +38,22 @@ pub struct CollectionSummary {
 }
 
 /// Collections with live membership counts, ordered by name.
-pub async fn list_with_counts(pool: &SqlitePool) -> Result<Vec<CollectionSummary>> {
-    let rows = sqlx::query_as::<_, CollectionSummary>(
+pub async fn list_with_counts(
+    pool: &SqlitePool,
+    access: Access,
+) -> Result<Vec<CollectionSummary>> {
+    let sql = format!(
         "SELECT c.id, c.parent_id, c.slug, c.name, c.description, c.default_tier,
                 c.visibility, c.created_at, c.updated_at,
                 COUNT(i.id) AS count, COALESCE(SUM(i.size_bytes), 0) AS bytes
          FROM collections c
          LEFT JOIN item_collections ic ON ic.collection_id = c.id
-         LEFT JOIN items i ON i.id = ic.item_id AND i.deleted_at IS NULL
+         LEFT JOIN items i ON i.id = ic.item_id AND {}
          GROUP BY c.id
          ORDER BY c.name ASC, c.id ASC",
-    )
+        access.item_clause("i", true)
+    );
+    let rows = sqlx::query_as::<_, CollectionSummary>(&sql)
     .fetch_all(pool)
     .await?;
     Ok(rows)
@@ -179,12 +185,18 @@ pub async fn detach_item(pool: &SqlitePool, item_id: &str, collection_id: &str) 
     Ok(())
 }
 
-pub async fn item_count(pool: &SqlitePool, collection_id: &str) -> Result<i64> {
-    let count: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM item_collections WHERE collection_id = ?")
-            .bind(collection_id)
-            .fetch_one(pool)
-            .await?;
+/// Items in a collection that the caller may list.
+pub async fn item_count(pool: &SqlitePool, collection_id: &str, access: Access) -> Result<i64> {
+    let sql = format!(
+        "SELECT COUNT(*) FROM item_collections ic
+         JOIN items i ON i.id = ic.item_id
+         WHERE ic.collection_id = ? AND {}",
+        access.item_clause("i", true)
+    );
+    let count: i64 = sqlx::query_scalar(&sql)
+        .bind(collection_id)
+        .fetch_one(pool)
+        .await?;
     Ok(count)
 }
 

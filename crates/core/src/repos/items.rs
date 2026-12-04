@@ -3,6 +3,7 @@
 use serde::Serialize;
 use sqlx::{QueryBuilder, Sqlite, SqliteConnection, SqlitePool};
 
+use crate::access::Access;
 use crate::error::{CoreError, Result};
 use crate::ids::{new_id, now_ms};
 
@@ -184,8 +185,17 @@ pub async fn get(pool: &SqlitePool, id: &str) -> Result<Option<ItemRecord>> {
     Ok(row)
 }
 
-pub async fn get_visible(pool: &SqlitePool, id: &str) -> Result<Option<ItemRecord>> {
-    let sql = format!("SELECT {ITEM_COLUMNS} FROM items WHERE id = ? AND deleted_at IS NULL");
+/// Fetch one live item the caller may read by ID. Private, embargoed and
+/// deleted rows return `None`, indistinguishable from a missing row.
+pub async fn get_visible(
+    pool: &SqlitePool,
+    id: &str,
+    access: Access,
+) -> Result<Option<ItemRecord>> {
+    let sql = format!(
+        "SELECT {ITEM_COLUMNS} FROM items WHERE id = ? AND {}",
+        access.item_clause("", false)
+    );
     let row = sqlx::query_as::<_, ItemRecord>(&sql)
         .bind(id)
         .fetch_optional(pool)
@@ -273,14 +283,17 @@ pub async fn update(
 pub async fn count_by_origin_in_collection(
     pool: &SqlitePool,
     collection_id: &str,
+    access: Access,
 ) -> Result<Vec<OriginStat>> {
-    let rows = sqlx::query_as::<_, OriginStat>(
+    let sql = format!(
         "SELECT i.origin, COUNT(*) AS count, COALESCE(SUM(i.size_bytes), 0) AS bytes
          FROM items i
          JOIN item_collections ic ON ic.item_id = i.id
-         WHERE ic.collection_id = ? AND i.deleted_at IS NULL
+         WHERE ic.collection_id = ? AND {}
          GROUP BY i.origin ORDER BY count DESC, i.origin ASC",
-    )
+        access.item_clause("i", true)
+    );
+    let rows = sqlx::query_as::<_, OriginStat>(&sql)
     .bind(collection_id)
     .fetch_all(pool)
     .await?;
@@ -293,11 +306,13 @@ pub async fn list(
     filter: &ItemFilter,
     cursor: Option<(i64, String)>,
     limit: i64,
+    access: Access,
 ) -> Result<ItemPage> {
     let limit = limit.clamp(1, 200);
     let mut query = QueryBuilder::<Sqlite>::new("SELECT ");
     query.push(ITEM_COLUMNS_I);
-    query.push(" FROM items i WHERE i.deleted_at IS NULL");
+    query.push(" FROM items i WHERE ");
+    query.push(access.item_clause("i", true));
 
     if let Some(origin) = &filter.origin {
         query.push(" AND i.origin = ").push_bind(origin);
@@ -368,13 +383,15 @@ pub async fn list_by_collection(
     collection_id: &str,
     limit: i64,
     offset: i64,
+    access: Access,
 ) -> Result<Vec<ItemRecord>> {
     let sql = format!(
         "SELECT {ITEM_COLUMNS_I}
          FROM items i
          JOIN item_collections ic ON ic.item_id = i.id
-         WHERE ic.collection_id = ? AND i.deleted_at IS NULL
-         ORDER BY i.created_at DESC, i.id DESC LIMIT ? OFFSET ?"
+         WHERE ic.collection_id = ? AND {}
+         ORDER BY i.created_at DESC, i.id DESC LIMIT ? OFFSET ?",
+        access.item_clause("i", true)
     );
     let rows = sqlx::query_as::<_, ItemRecord>(&sql)
         .bind(collection_id)
@@ -404,11 +421,52 @@ pub async fn count_by_origin(pool: &SqlitePool) -> Result<Vec<OriginStat>> {
     Ok(rows)
 }
 
+/// Item counts and bytes by origin among items the caller may list.
+pub async fn count_by_origin_visible(
+    pool: &SqlitePool,
+    access: Access,
+) -> Result<Vec<OriginStat>> {
+    let sql = format!(
+        "SELECT origin, COUNT(*) AS count, COALESCE(SUM(size_bytes), 0) AS bytes
+         FROM items WHERE {}
+         GROUP BY origin ORDER BY count DESC, origin ASC",
+        access.item_clause("", true)
+    );
+    let rows = sqlx::query_as::<_, OriginStat>(&sql).fetch_all(pool).await?;
+    Ok(rows)
+}
+
 pub async fn count(pool: &SqlitePool) -> Result<i64> {
-    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM items WHERE deleted_at IS NULL")
-        .fetch_one(pool)
-        .await?;
+    count_visible(pool, Access::PRIVILEGED).await
+}
+
+/// Number of items the caller may list.
+pub async fn count_visible(pool: &SqlitePool, access: Access) -> Result<i64> {
+    let sql = format!(
+        "SELECT COUNT(*) FROM items WHERE {}",
+        access.item_clause("", true)
+    );
+    let count: i64 = sqlx::query_scalar(&sql).fetch_one(pool).await?;
     Ok(count)
+}
+
+/// Live items sharing a blob that the caller may read by ID.
+pub async fn find_by_blob_visible(
+    pool: &SqlitePool,
+    blake3_hex: &str,
+    access: Access,
+) -> Result<Vec<ItemRecord>> {
+    let sql = format!(
+        "SELECT {ITEM_COLUMNS} FROM items
+         WHERE primary_blob_hash = ? AND {}
+         ORDER BY created_at DESC",
+        access.item_clause("", true)
+    );
+    let rows = sqlx::query_as::<_, ItemRecord>(&sql)
+        .bind(blake3_hex)
+        .fetch_all(pool)
+        .await?;
+    Ok(rows)
 }
 
 pub async fn find_by_blob(pool: &SqlitePool, blake3_hex: &str) -> Result<Vec<ItemRecord>> {

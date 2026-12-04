@@ -20,6 +20,12 @@ pub enum IngestError {
     #[error("upload exceeds the configured size limit")]
     TooLarge,
 
+    #[error("upload quota exceeded: {0}")]
+    QuotaExceeded(String),
+
+    #[error("too many open uploads: {0}")]
+    TooManyUploads(String),
+
     #[error("collection not found: {0}")]
     CollectionNotFound(String),
 

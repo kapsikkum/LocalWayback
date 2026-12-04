@@ -16,6 +16,7 @@ use crate::github::{
     AttachmentFetch, GitHubClient, JsonResponse, is_github_upstream, parse_comment, parse_issue,
 };
 use crate::mirror::Mirror;
+use crate::policy::GitPolicy;
 use crate::model::{GitRepoRecord, GitSourceRecord, SnapshotOutcome, ThreadSyncOutcome};
 use crate::store;
 
@@ -27,6 +28,7 @@ pub struct GitSettings {
     pub github_api_base: String,
     pub token: Option<String>,
     pub max_attachment_bytes: u64,
+    pub policy: GitPolicy,
 }
 
 impl std::fmt::Debug for GitSettings {
@@ -36,6 +38,7 @@ impl std::fmt::Debug for GitSettings {
             .field("github_api_base", &self.github_api_base)
             .field("token", &self.token.as_ref().map(|_| "<redacted>"))
             .field("max_attachment_bytes", &self.max_attachment_bytes)
+            .field("policy", &self.policy)
             .finish()
     }
 }
@@ -47,6 +50,7 @@ impl GitSettings {
             github_api_base: config.git.github_api_base.clone(),
             token: std::env::var("GIT_TOKEN").ok(),
             max_attachment_bytes: config.git.max_attachment_bytes,
+            policy: GitPolicy::from_config(&config.git),
         }
     }
 }
@@ -67,7 +71,7 @@ impl GitService {
         data_dir: impl Into<PathBuf>,
         settings: GitSettings,
     ) -> Self {
-        let mirror = Mirror::new(settings.binary.clone());
+        let mirror = Mirror::with_policy(settings.binary.clone(), settings.policy.clone());
         Self {
             pool,
             router,
@@ -91,11 +95,9 @@ impl GitService {
 
     /// Register a repository URL under a named source (creating it if needed).
     pub async fn add_repository(&self, url: &str, source_name: &str) -> Result<(String, bool)> {
-        if url.trim_start().starts_with('-') {
-            return Err(GitError::InvalidReference(url.to_string()));
-        }
-        let (owner, name) =
-            parse_repo_url(url).ok_or_else(|| GitError::InvalidReference(url.to_string()))?;
+        self.settings.policy.check_url(url)?;
+        let (owner, name) = parse_repo_url_with(url, &self.settings.policy)
+            .ok_or_else(|| GitError::InvalidReference(url.to_string()))?;
         let source_id = store::create_source(&self.pool, source_name, Some(url)).await?;
         let existing = store::repo_by_path(&self.pool, &source_id, &owner, &name).await?;
         if let Some(existing) = existing {
@@ -820,9 +822,16 @@ fn attachment_filename(url: &str) -> String {
     }
 }
 
-/// Parse `https://github.com/owner/repo(.git)`, `git@github.com:owner/repo.git`
-/// and plain filesystem paths ending in `owner/repo`.
+/// Parse `https://github.com/owner/repo(.git)` and `git@github.com:owner/repo.git`
+/// under the default policy (no local paths, no options, no helpers).
 pub fn parse_repo_url(url: &str) -> Option<(String, String)> {
+    parse_repo_url_with(url, &GitPolicy::default())
+}
+
+/// Parse an upstream URL, returning `None` for anything the policy refuses.
+/// With `allow_local`, plain filesystem paths ending in `owner/repo` parse too.
+pub fn parse_repo_url_with(url: &str, policy: &GitPolicy) -> Option<(String, String)> {
+    policy.check_url(url).ok()?;
     let trimmed = url.trim().trim_end_matches('/');
     let path = if let Some(rest) = trimmed.split_once("://").map(|(_, rest)| rest) {
         rest.split_once('/').map(|(_, path)| path)?

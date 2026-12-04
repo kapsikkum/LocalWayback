@@ -6,7 +6,9 @@ use std::time::Duration;
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode, header};
-use localwayback_admin::AdminState;
+use localwayback_admin::{Actor, AdminState, takedowns};
+use localwayback_core::Access;
+use localwayback_core::repos::audit;
 use localwayback_core::config::{Config, DatabaseConfig, SecretString};
 use localwayback_core::db;
 use localwayback_core::jobs::JobQueue;
@@ -314,7 +316,7 @@ async fn takedown_apply_tombstones_and_reject_keeps_serving() {
     assert_eq!(applied["status"], "applied");
     assert_eq!(applied["changed"], true);
 
-    let hidden = items::get_visible(&env.pool, &item_id)
+    let hidden = items::get_visible(&env.pool, &item_id, Access::PRIVILEGED)
         .await
         .expect("get visible");
     assert!(hidden.is_none(), "tombstoned item is not publicly visible");
@@ -350,7 +352,7 @@ async fn takedown_apply_tombstones_and_reject_keeps_serving() {
     .await;
     assert_eq!(status, StatusCode::OK, "{rejected}");
     assert_eq!(rejected["status"], "rejected");
-    let still_visible = items::get_visible(&env.pool, &keep_id)
+    let still_visible = items::get_visible(&env.pool, &keep_id, Access::PRIVILEGED)
         .await
         .expect("get visible")
         .expect("item stays visible");
@@ -362,4 +364,152 @@ async fn takedown_apply_tombstones_and_reject_keeps_serving() {
     assert!(dump.contains("takedown.create"), "{dump}");
     assert!(dump.contains("takedown.apply"), "{dump}");
     assert!(dump.contains("takedown.reject"), "{dump}");
+}
+
+#[tokio::test]
+async fn takedown_tombstones_every_item_sharing_the_blob_in_one_transaction() {
+    let env = env().await;
+    let app = app(env.state.clone());
+    let first = seed_item(&env, b"shared payload", "first.txt").await;
+    let second = seed_item(&env, b"shared payload", "second.txt").await;
+    let other = seed_item(&env, b"unrelated payload", "other.txt").await;
+
+    let (_, created) = request(
+        &app,
+        "POST",
+        "/api/v1/admin/takedowns",
+        Some(serde_json::json!({
+            "target_id": first,
+            "requester": "rights holder",
+            "reason": "claimed copyright"
+        })),
+    )
+    .await;
+    let takedown_id = created["id"].as_str().expect("takedown id").to_string();
+
+    let (status, preview) = request(
+        &app,
+        "GET",
+        &format!("/api/v1/admin/takedowns/{takedown_id}/preview"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let affected: Vec<String> = preview["affected_item_ids"]
+        .as_array()
+        .expect("affected")
+        .iter()
+        .map(|value| value.as_str().expect("id").to_string())
+        .collect();
+    assert_eq!(affected, vec![first.clone(), second.clone()]);
+    assert_eq!(preview["payload_served"], true);
+
+    let (status, applied) = request(
+        &app,
+        "POST",
+        &format!("/api/v1/admin/takedowns/{takedown_id}/apply"),
+        Some(serde_json::json!({"notice": "Removed for rights holder."})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{applied}");
+
+    for id in [&first, &second] {
+        assert!(
+            items::get_visible(&env.pool, id, Access::PRIVILEGED)
+                .await
+                .expect("visible")
+                .is_none(),
+            "{id} no longer serves"
+        );
+        let record = items::get(&env.pool, id)
+            .await
+            .expect("get")
+            .expect("row kept");
+        assert!(record.deleted_at.is_some());
+        assert_eq!(
+            record.takedown_notice.as_deref(),
+            Some("Removed for rights holder.")
+        );
+        assert!(record.primary_blob_hash.is_some(), "metadata retained");
+    }
+    let untouched = items::get(&env.pool, &other)
+        .await
+        .expect("get")
+        .expect("row");
+    assert!(untouched.deleted_at.is_none());
+    assert!(untouched.takedown_notice.is_none());
+
+    // The blob itself is not deleted.
+    let hash = blake3::hash(b"shared payload").to_hex().to_string();
+    assert!(blobs::get(&env.pool, &hash).await.expect("blob").is_some());
+
+    // The audit row is part of the same transaction and names every item.
+    let rows = audit::for_target(&env.pool, "takedown", &takedown_id)
+        .await
+        .expect("audit");
+    let apply = rows
+        .iter()
+        .find(|row| row.action == "takedown.apply")
+        .expect("apply audit row");
+    let detail = apply.detail_json.clone().unwrap_or_default();
+    assert!(detail.contains(&first) && detail.contains(&second), "{detail}");
+}
+
+#[tokio::test]
+async fn takedown_audit_rows_name_the_signed_in_actor() {
+    let env = env().await;
+    let item_id = seed_item(&env, b"actor payload", "actor.txt").await;
+    let jane = env.state.with_actor(&Actor("jane".to_string()));
+
+    let record = takedowns::create(
+        &jane,
+        &takedowns::NewTakedown {
+            target_type: "item".to_string(),
+            target_id: item_id.clone(),
+            requester: "claimant".to_string(),
+            reason: "reason".to_string(),
+            notice: None,
+        },
+    )
+    .await
+    .expect("create");
+    takedowns::apply(&jane, &record.id, None).await.expect("apply");
+
+    let applied = takedowns::get(&env.pool, &record.id).await.expect("get");
+    assert_eq!(applied.decided_by.as_deref(), Some("jane"));
+    let rows = audit::for_target(&env.pool, "takedown", &record.id)
+        .await
+        .expect("audit");
+    assert!(rows.len() >= 2);
+    assert!(rows.iter().all(|row| row.actor == "jane"), "{rows:?}");
+
+    // A rejection by someone else is attributed to them, and the default
+    // single-operator state is explicit.
+    let other = seed_item(&env, b"second actor payload", "second.txt").await;
+    let created = takedowns::create(
+        &env.state,
+        &takedowns::NewTakedown {
+            target_type: "item".to_string(),
+            target_id: other,
+            requester: "claimant".to_string(),
+            reason: "reason".to_string(),
+            notice: None,
+        },
+    )
+    .await
+    .expect("create");
+    let bob = env.state.with_actor(&Actor("bob".to_string()));
+    takedowns::reject(&bob, &created.id, "no basis")
+        .await
+        .expect("reject");
+    let rejected = takedowns::get(&env.pool, &created.id).await.expect("get");
+    assert_eq!(rejected.decided_by.as_deref(), Some("bob"));
+    let rows = audit::for_target(&env.pool, "takedown", &created.id)
+        .await
+        .expect("audit");
+    let create_row = rows.iter().find(|row| row.action == "takedown.create");
+    assert_eq!(
+        create_row.map(|row| row.actor.as_str()),
+        Some(localwayback_admin::SINGLE_OPERATOR)
+    );
 }

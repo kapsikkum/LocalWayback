@@ -38,6 +38,42 @@ pub struct AdminState {
     pub data_dir: Option<PathBuf>,
     /// Ring buffer fed by the process tracing layer.
     pub logs: Arc<LogBuffer>,
+    /// Name written to audit rows and `decided_by`. Defaults to
+    /// [`SINGLE_OPERATOR`]; request handlers replace it with the signed-in
+    /// user through [`AdminState::with_actor`].
+    pub actor: String,
+}
+
+/// Audit actor when no individual is signed in (`auth.enabled = false`, the
+/// CLI and background jobs). Deliberately not a real account name.
+pub const SINGLE_OPERATOR: &str = "admin";
+
+/// The caller of an admin request, set by the server's auth middleware.
+///
+/// As an extractor it falls back to [`SINGLE_OPERATOR`] when the middleware
+/// did not run; production routers are always mounted behind it.
+#[derive(Debug, Clone)]
+pub struct Actor(pub String);
+
+impl Actor {
+    pub fn single_operator() -> Self {
+        Self(SINGLE_OPERATOR.to_string())
+    }
+}
+
+impl<S: Send + Sync> axum::extract::FromRequestParts<S> for Actor {
+    type Rejection = std::convert::Infallible;
+
+    async fn from_request_parts(
+        parts: &mut axum::http::request::Parts,
+        _: &S,
+    ) -> Result<Self, Self::Rejection> {
+        Ok(parts
+            .extensions
+            .get::<Actor>()
+            .cloned()
+            .unwrap_or_else(Self::single_operator))
+    }
 }
 
 impl AdminState {
@@ -55,6 +91,7 @@ impl AdminState {
             config: None,
             data_dir: None,
             logs: logs::global(),
+            actor: SINGLE_OPERATOR.to_string(),
         })
     }
 
@@ -70,6 +107,13 @@ impl AdminState {
         let mut inner = (*self).clone();
         inner.data_dir = Some(config.storage.data_dir.clone());
         inner.config = Some(config);
+        Arc::new(inner)
+    }
+
+    /// A copy of this state whose audit rows name `actor`.
+    pub fn with_actor(self: &Arc<Self>, actor: &Actor) -> Arc<Self> {
+        let mut inner = (**self).clone();
+        inner.actor = actor.0.clone();
         Arc::new(inner)
     }
 

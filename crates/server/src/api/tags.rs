@@ -8,6 +8,7 @@ use axum::http::StatusCode;
 use serde::Deserialize;
 use serde_json::json;
 
+use localwayback_auth::Viewer;
 use localwayback_core::repos::tags::{self, TagCount};
 use localwayback_core::search;
 
@@ -22,23 +23,35 @@ pub struct ListQuery {
 
 pub async fn list(
     State(state): State<Arc<AppState>>,
+    Viewer(access): Viewer,
     Query(query): Query<ListQuery>,
 ) -> ApiResult<Json<serde_json::Value>> {
     let counts: Vec<TagCount> = tags::list_with_counts(
         &state.pool,
         query.namespace.as_deref(),
         query.limit.unwrap_or(100),
+        access,
     )
     .await?;
-    let namespaces = tags::namespaces(&state.pool).await?;
+    // Namespaces are derived from visible tags for public callers so a
+    // namespace used only by hidden items is not disclosed.
+    let namespaces = if access.is_privileged() {
+        tags::namespaces(&state.pool).await?
+    } else {
+        let mut derived: Vec<String> = counts.iter().map(|tag| tag.namespace.clone()).collect();
+        derived.sort();
+        derived.dedup();
+        derived
+    };
     Ok(Json(json!({ "tags": counts, "namespaces": namespaces })))
 }
 
 pub async fn for_item(
     State(state): State<Arc<AppState>>,
+    Viewer(access): Viewer,
     Path(id): Path<String>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    require_item(&state, &id).await?;
+    require_item(&state, &id, access).await?;
     let tags = tag_strings(tags::for_item(&state.pool, &id).await?);
     Ok(Json(json!({ "tags": tags })))
 }
@@ -54,10 +67,11 @@ pub struct AttachBody {
 
 pub async fn attach(
     State(state): State<Arc<AppState>>,
+    Viewer(access): Viewer,
     Path(id): Path<String>,
     Json(body): Json<AttachBody>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    require_item(&state, &id).await?;
+    require_item(&state, &id, access).await?;
     let mut requested = body.tags;
     if let Some(tag) = body.tag {
         requested.push(tag);
@@ -86,9 +100,10 @@ pub async fn attach(
 
 pub async fn detach(
     State(state): State<Arc<AppState>>,
+    Viewer(access): Viewer,
     Path((id, tag)): Path<(String, String)>,
 ) -> ApiResult<StatusCode> {
-    require_item(&state, &id).await?;
+    require_item(&state, &id, access).await?;
     tags::untag_item(&state.pool, &id, &tag).await?;
     search::refresh_item(&state.pool, &id).await?;
     Ok(StatusCode::NO_CONTENT)

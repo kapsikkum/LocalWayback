@@ -14,5 +14,5 @@ pub use import::{ImportOptions, ImportReport, import_dir};
 pub use sanitize::{SanitizedFilename, sanitize_filename};
 pub use service::{
     AppendResult, CompletedUpload, ContentRange, CreateUploadRequest, IngestOutcome, IngestRequest,
-    IngestService, SweepReport, UploadCreated, parse_content_range,
+    IngestService, SweepReport, UploadActor, UploadCreated, parse_content_range,
 };

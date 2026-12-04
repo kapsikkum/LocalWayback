@@ -20,7 +20,7 @@ use crate::config;
 use crate::error::AdminError;
 use crate::logs::LogFilter;
 use crate::queries::{self, AuditFilter, JobFilter};
-use crate::state::AdminState;
+use crate::state::{Actor, AdminState};
 use crate::takedowns;
 
 #[derive(Debug, Default, Deserialize)]
@@ -176,29 +176,37 @@ async fn job_detail(
 
 async fn retry_job(
     State(state): State<Arc<AdminState>>,
+    actor: Actor,
     Path(id): Path<String>,
 ) -> Result<Json<commands::JobAction>, AdminError> {
+    let state = state.with_actor(&actor);
     Ok(Json(commands::retry_job(&state, &id).await?))
 }
 
 async fn cancel_job(
     State(state): State<Arc<AdminState>>,
+    actor: Actor,
     Path(id): Path<String>,
 ) -> Result<Json<commands::JobAction>, AdminError> {
+    let state = state.with_actor(&actor);
     Ok(Json(commands::cancel_job(&state, &id).await?))
 }
 
 async fn pause_kind(
     State(state): State<Arc<AdminState>>,
+    actor: Actor,
     Path(kind): Path<String>,
 ) -> Result<Json<commands::JobKindAction>, AdminError> {
+    let state = state.with_actor(&actor);
     Ok(Json(commands::pause_kind(&state, &kind).await?))
 }
 
 async fn resume_kind(
     State(state): State<Arc<AdminState>>,
+    actor: Actor,
     Path(kind): Path<String>,
 ) -> Result<Json<commands::JobKindAction>, AdminError> {
+    let state = state.with_actor(&actor);
     Ok(Json(commands::resume_kind(&state, &kind).await?))
 }
 
@@ -226,8 +234,10 @@ async fn trash(
 
 async fn scrub(
     State(state): State<Arc<AdminState>>,
+    actor: Actor,
     body: Option<Json<ScrubRequest>>,
 ) -> Result<Json<commands::EnqueuedJob>, AdminError> {
+    let state = state.with_actor(&actor);
     let request = body.map(|Json(value)| value).unwrap_or_default();
     Ok(Json(
         commands::enqueue_scrub(&state, request.tier, request.sample_pct, request.limit).await?,
@@ -236,21 +246,27 @@ async fn scrub(
 
 async fn doctor(
     State(state): State<Arc<AdminState>>,
+    actor: Actor,
 ) -> Result<Json<commands::EnqueuedJob>, AdminError> {
+    let state = state.with_actor(&actor);
     Ok(Json(commands::enqueue_doctor(&state).await?))
 }
 
 async fn adopt_quarantine(
     State(state): State<Arc<AdminState>>,
+    actor: Actor,
     Path(id): Path<String>,
 ) -> Result<Json<commands::QuarantineAction>, AdminError> {
+    let state = state.with_actor(&actor);
     Ok(Json(commands::adopt_quarantine(&state, &id).await?))
 }
 
 async fn purge_quarantine(
     State(state): State<Arc<AdminState>>,
+    actor: Actor,
     Path(id): Path<String>,
 ) -> Result<Json<commands::QuarantineAction>, AdminError> {
+    let state = state.with_actor(&actor);
     Ok(Json(commands::purge_quarantine(&state, &id).await?))
 }
 
@@ -263,8 +279,10 @@ async fn blob(
 
 async fn blob_verify(
     State(state): State<Arc<AdminState>>,
+    actor: Actor,
     Path(hash): Path<String>,
 ) -> Result<Json<commands::EnqueuedJob>, AdminError> {
+    let state = state.with_actor(&actor);
     Ok(Json(commands::enqueue_blob_verify(&state, &hash).await?))
 }
 
@@ -330,21 +348,27 @@ async fn list_backups(State(state): State<Arc<AdminState>>) -> Result<Json<Value
 
 async fn create_backup(
     State(state): State<Arc<AdminState>>,
+    actor: Actor,
 ) -> Result<Json<backups::BackupRecord>, AdminError> {
+    let state = state.with_actor(&actor);
     Ok(Json(backups::create(&state).await?))
 }
 
 async fn verify_backup(
     State(state): State<Arc<AdminState>>,
+    actor: Actor,
     Path(id): Path<String>,
 ) -> Result<Json<backups::VerificationResult>, AdminError> {
+    let state = state.with_actor(&actor);
     Ok(Json(backups::verify(&state, &id).await?))
 }
 
 async fn delete_backup(
     State(state): State<Arc<AdminState>>,
+    actor: Actor,
     Path(id): Path<String>,
 ) -> Result<Json<backups::DeleteResult>, AdminError> {
+    let state = state.with_actor(&actor);
     Ok(Json(backups::delete(&state, &id).await?))
 }
 
@@ -377,8 +401,10 @@ async fn takedown_preview(
 
 async fn create_takedown(
     State(state): State<Arc<AdminState>>,
+    actor: Actor,
     Json(body): Json<CreateTakedownRequest>,
 ) -> Result<Json<takedowns::TakedownRecord>, AdminError> {
+    let state = state.with_actor(&actor);
     let request = takedowns::NewTakedown {
         target_type: body.target_type.unwrap_or_else(|| "item".to_string()),
         target_id: body.target_id,
@@ -391,9 +417,11 @@ async fn create_takedown(
 
 async fn apply_takedown(
     State(state): State<Arc<AdminState>>,
+    actor: Actor,
     Path(id): Path<String>,
     body: Option<Json<ApplyTakedownRequest>>,
 ) -> Result<Json<takedowns::TakedownAction>, AdminError> {
+    let state = state.with_actor(&actor);
     let notice = body.and_then(|Json(body)| body.notice);
     Ok(Json(
         takedowns::apply(&state, &id, notice.as_deref()).await?,
@@ -402,8 +430,10 @@ async fn apply_takedown(
 
 async fn reject_takedown(
     State(state): State<Arc<AdminState>>,
+    actor: Actor,
     Path(id): Path<String>,
     Json(body): Json<RejectTakedownRequest>,
 ) -> Result<Json<takedowns::TakedownAction>, AdminError> {
+    let state = state.with_actor(&actor);
     Ok(Json(takedowns::reject(&state, &id, &body.reason).await?))
 }

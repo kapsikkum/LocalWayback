@@ -7,6 +7,7 @@ use axum::Json;
 use axum::extract::{Multipart, Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
+use localwayback_auth::{Caller, Viewer};
 use localwayback_core::repos::collections::CollectionRecord;
 use localwayback_core::repos::items::{self, ItemFilter, ItemPage, ItemRecord};
 use localwayback_core::repos::{collections, tags};
@@ -36,6 +37,7 @@ pub struct ListQuery {
 
 pub async fn list(
     State(state): State<Arc<AppState>>,
+    Viewer(access): Viewer,
     Query(query): Query<ListQuery>,
 ) -> ApiResult<Json<ItemPage>> {
     let collection_id = match &query.collection {
@@ -63,7 +65,14 @@ pub async fn list(
         .as_deref()
         .map(items::decode_cursor)
         .transpose()?;
-    let page = items::list(&state.pool, &filter, cursor, query.limit.unwrap_or(50)).await?;
+    let page = items::list(
+        &state.pool,
+        &filter,
+        cursor,
+        query.limit.unwrap_or(50),
+        access,
+    )
+    .await?;
     Ok(Json(page))
 }
 
@@ -77,9 +86,10 @@ pub struct ItemDetail {
 
 pub async fn detail(
     State(state): State<Arc<AppState>>,
+    Viewer(access): Viewer,
     Path(id): Path<String>,
 ) -> ApiResult<Json<ItemDetail>> {
-    let item = item_or_404(&state, &id).await?;
+    let item = item_or_404(&state, &id, access).await?;
     let tags = tag_strings(tags::for_item(&state.pool, &id).await?);
     let collections = collections::for_item(&state.pool, &id).await?;
     Ok(Json(ItemDetail {
@@ -98,6 +108,7 @@ pub struct UpdateBody {
 
 pub async fn update(
     State(state): State<Arc<AppState>>,
+    Viewer(access): Viewer,
     Path(id): Path<String>,
     Json(body): Json<UpdateBody>,
 ) -> ApiResult<Json<ItemDetail>> {
@@ -116,7 +127,7 @@ pub async fn update(
         None => None,
     };
 
-    item_or_404(&state, &id).await?;
+    item_or_404(&state, &id, access).await?;
     let updated = items::update(
         &state.pool,
         &id,
@@ -129,7 +140,7 @@ pub async fn update(
         return Err(ApiError::not_found(format!("item {id}")));
     }
 
-    let item = item_or_404(&state, &id).await?;
+    let item = item_or_404(&state, &id, access).await?;
     let tags = tag_strings(tags::for_item(&state.pool, &id).await?);
     let collections = collections::for_item(&state.pool, &id).await?;
     Ok(Json(ItemDetail {
@@ -176,6 +187,7 @@ struct DirectUpload {
 /// ingested through the same pipeline as chunked uploads.
 pub async fn create(
     State(state): State<Arc<AppState>>,
+    Caller(principal): Caller,
     mut multipart: Multipart,
 ) -> ApiResult<Response> {
     let mut title: Option<String> = None;
@@ -311,7 +323,7 @@ pub async fn create(
         tags: tag_list,
         claimed_mime: claimed_mime.or(upload.content_type),
         size_hint: Some(upload.size),
-        actor: "api".to_string(),
+        actor: principal.actor_name(),
         ..IngestRequest::new(sanitized.display)
     };
     let result = state.ingest.ingest_stream(reader, request).await;

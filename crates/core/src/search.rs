@@ -7,6 +7,7 @@
 use serde::Serialize;
 use sqlx::{QueryBuilder, Sqlite, SqlitePool};
 
+use crate::access::Access;
 use crate::error::{CoreError, Result};
 use crate::repos::items::{ITEM_COLUMNS_I, ItemRecord};
 
@@ -100,6 +101,7 @@ pub async fn search(
     filter: &SearchFilter,
     limit: i64,
     offset: i64,
+    access: Access,
 ) -> Result<SearchPage> {
     let Some(query_text) = sanitize_query(raw_query) else {
         return Err(CoreError::InvalidInput(
@@ -116,7 +118,7 @@ pub async fn search(
           WHERE items_fts MATCH ",
     );
     query.push_bind(&query_text);
-    query.push(" AND i.deleted_at IS NULL");
+    query.push(" AND ").push(access.item_clause("i", true));
     apply_filters(&mut query, filter);
     query
         .push(" ORDER BY bm25(items_fts), i.id DESC LIMIT ")
@@ -130,43 +132,47 @@ pub async fn search(
          WHERE items_fts MATCH ",
     );
     count_query.push_bind(&query_text);
-    count_query.push(" AND i.deleted_at IS NULL");
+    count_query
+        .push(" AND ")
+        .push(access.item_clause("i", true));
     apply_filters(&mut count_query, filter);
     let total: i64 = count_query.build_query_scalar().fetch_one(pool).await?;
 
     Ok(SearchPage { items, total })
 }
 
-pub async fn facets(pool: &SqlitePool, raw_query: &str) -> Result<Facets> {
+pub async fn facets(pool: &SqlitePool, raw_query: &str, access: Access) -> Result<Facets> {
     let Some(query_text) = sanitize_query(raw_query) else {
         return Err(CoreError::InvalidInput(
             "search query has no searchable terms".to_string(),
         ));
     };
 
-    let origins = sqlx::query_as::<_, FacetCount>(
+    let visible = access.item_clause("i", true);
+
+    let origins = sqlx::query_as::<_, FacetCount>(&format!(
         "WITH matched AS (SELECT item_id FROM items_fts WHERE items_fts MATCH ?)
          SELECT i.origin AS key, NULL AS label, COUNT(*) AS count
          FROM items i JOIN matched m ON m.item_id = i.id
-         WHERE i.deleted_at IS NULL
-         GROUP BY i.origin ORDER BY count DESC, key ASC",
-    )
+         WHERE {visible}
+         GROUP BY i.origin ORDER BY count DESC, key ASC"
+    ))
     .bind(&query_text)
     .fetch_all(pool)
     .await?;
 
-    let media_kinds = sqlx::query_as::<_, FacetCount>(
+    let media_kinds = sqlx::query_as::<_, FacetCount>(&format!(
         "WITH matched AS (SELECT item_id FROM items_fts WHERE items_fts MATCH ?)
          SELECT COALESCE(i.media_kind, 'other') AS key, NULL AS label, COUNT(*) AS count
          FROM items i JOIN matched m ON m.item_id = i.id
-         WHERE i.deleted_at IS NULL
-         GROUP BY COALESCE(i.media_kind, 'other') ORDER BY count DESC, key ASC",
-    )
+         WHERE {visible}
+         GROUP BY COALESCE(i.media_kind, 'other') ORDER BY count DESC, key ASC"
+    ))
     .bind(&query_text)
     .fetch_all(pool)
     .await?;
 
-    let tags = sqlx::query_as::<_, FacetCount>(
+    let tags = sqlx::query_as::<_, FacetCount>(&format!(
         "WITH matched AS (SELECT item_id FROM items_fts WHERE items_fts MATCH ?)
          SELECT t.namespace || CASE WHEN t.namespace = '' THEN t.value ELSE ':' || t.value END AS key,
                 t.value AS label,
@@ -174,24 +180,24 @@ pub async fn facets(pool: &SqlitePool, raw_query: &str) -> Result<Facets> {
          FROM tags t
          JOIN item_tags it ON it.tag_id = t.id
          JOIN matched m ON m.item_id = it.item_id
-         JOIN items i ON i.id = it.item_id AND i.deleted_at IS NULL
+         JOIN items i ON i.id = it.item_id AND {visible}
          GROUP BY t.id, t.namespace, t.value
-         ORDER BY count DESC, key ASC LIMIT 100",
-    )
+         ORDER BY count DESC, key ASC LIMIT 100"
+    ))
     .bind(&query_text)
     .fetch_all(pool)
     .await?;
 
-    let collections = sqlx::query_as::<_, FacetCount>(
+    let collections = sqlx::query_as::<_, FacetCount>(&format!(
         "WITH matched AS (SELECT item_id FROM items_fts WHERE items_fts MATCH ?)
          SELECT c.slug AS key, c.name AS label, COUNT(*) AS count
          FROM collections c
          JOIN item_collections ic ON ic.collection_id = c.id
          JOIN matched m ON m.item_id = ic.item_id
-         JOIN items i ON i.id = ic.item_id AND i.deleted_at IS NULL
+         JOIN items i ON i.id = ic.item_id AND {visible}
          GROUP BY c.id, c.slug, c.name
-         ORDER BY count DESC, key ASC LIMIT 100",
-    )
+         ORDER BY count DESC, key ASC LIMIT 100"
+    ))
     .bind(&query_text)
     .fetch_all(pool)
     .await?;

@@ -1,6 +1,6 @@
 //! Append-only audit log.
 
-use sqlx::SqlitePool;
+use sqlx::{SqliteConnection, SqlitePool};
 
 use crate::error::Result;
 use crate::ids::{new_id, now_ms};
@@ -27,6 +27,30 @@ pub async fn append(
     detail_json: Option<&str>,
     ip: Option<&str>,
 ) -> Result<String> {
+    let mut conn = pool.acquire().await?;
+    append_tx(
+        &mut conn,
+        actor,
+        action,
+        target_type,
+        target_id,
+        detail_json,
+        ip,
+    )
+    .await
+}
+
+/// Append an audit entry on an open connection or transaction, so a state
+/// change and its audit row commit together.
+pub async fn append_tx(
+    conn: &mut SqliteConnection,
+    actor: &str,
+    action: &str,
+    target_type: Option<&str>,
+    target_id: Option<&str>,
+    detail_json: Option<&str>,
+    ip: Option<&str>,
+) -> Result<String> {
     let id = new_id();
     sqlx::query(
         "INSERT INTO audit_log
@@ -41,7 +65,7 @@ pub async fn append(
     .bind(detail_json)
     .bind(ip)
     .bind(now_ms())
-    .execute(pool)
+    .execute(conn)
     .await?;
     Ok(id)
 }

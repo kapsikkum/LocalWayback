@@ -8,6 +8,7 @@ use axum::http::StatusCode;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+use localwayback_auth::Viewer;
 use localwayback_core::repos::collections::{self, CollectionRecord};
 
 use crate::AppState;
@@ -87,13 +88,14 @@ pub struct CollectionDetail {
 
 pub async fn detail(
     State(state): State<Arc<AppState>>,
+    Viewer(access): Viewer,
     Path(id): Path<String>,
 ) -> ApiResult<Json<CollectionDetail>> {
     let collection = collections::get(&state.pool, &id)
         .await?
         .ok_or_else(|| ApiError::not_found(format!("collection {id}")))?;
     let children = collections::children(&state.pool, Some(&id)).await?;
-    let item_count = collections::item_count(&state.pool, &id).await?;
+    let item_count = collections::item_count(&state.pool, &id, access).await?;
     Ok(Json(CollectionDetail {
         collection,
         children,
@@ -164,9 +166,10 @@ pub async fn delete(
 
 pub async fn for_item(
     State(state): State<Arc<AppState>>,
+    Viewer(access): Viewer,
     Path(id): Path<String>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    require_item(&state, &id).await?;
+    require_item(&state, &id, access).await?;
     let collections = collections::for_item(&state.pool, &id).await?;
     Ok(Json(json!({ "collections": collections })))
 }
@@ -178,10 +181,11 @@ pub struct AttachBody {
 
 pub async fn attach(
     State(state): State<Arc<AppState>>,
+    Viewer(access): Viewer,
     Path(id): Path<String>,
     Json(body): Json<AttachBody>,
 ) -> ApiResult<StatusCode> {
-    require_item(&state, &id).await?;
+    require_item(&state, &id, access).await?;
     let collection_id = resolve_collection(&state.pool, &body.collection).await?;
     collections::attach_item(&state.pool, &id, &collection_id).await?;
     localwayback_core::search::refresh_item(&state.pool, &id).await?;
@@ -190,9 +194,10 @@ pub async fn attach(
 
 pub async fn detach(
     State(state): State<Arc<AppState>>,
+    Viewer(access): Viewer,
     Path((id, collection_id)): Path<(String, String)>,
 ) -> ApiResult<StatusCode> {
-    require_item(&state, &id).await?;
+    require_item(&state, &id, access).await?;
     collections::detach_item(&state.pool, &id, &collection_id).await?;
     localwayback_core::search::refresh_item(&state.pool, &id).await?;
     Ok(StatusCode::NO_CONTENT)

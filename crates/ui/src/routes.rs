@@ -10,6 +10,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::routing::get;
 use localwayback_app::AppState;
+use localwayback_auth::Viewer;
 use localwayback_core::repos::{blobs, collections, items, replicas, tags};
 use localwayback_core::search::{self, SearchFilter};
 use localwayback_export::{ExportFormat, ExportScope, ExportService};
@@ -147,15 +148,16 @@ fn internal(err: impl std::fmt::Display) -> Response {
 
 async fn index(
     State(state): State<Arc<AppState>>,
+    Viewer(access): Viewer,
     headers: HeaderMap,
     Query(query): Query<ThemeQuery>,
 ) -> Response {
     let result: Result<_, localwayback_core::CoreError> = async {
-        let item_count = items::count(&state.pool).await?;
-        let recent = items::list(&state.pool, &Default::default(), None, 8).await?;
-        let all_collections = collections::list_with_counts(&state.pool).await?;
-        let origins = items::count_by_origin(&state.pool).await?;
-        let mut tag_counts = tags::list_with_counts(&state.pool, None, 12).await?;
+        let item_count = items::count_visible(&state.pool, access).await?;
+        let recent = items::list(&state.pool, &Default::default(), None, 8, access).await?;
+        let all_collections = collections::list_with_counts(&state.pool, access).await?;
+        let origins = items::count_by_origin_visible(&state.pool, access).await?;
+        let mut tag_counts = tags::list_with_counts(&state.pool, None, 12, access).await?;
         tag_counts.retain(|tag| tag.count > 0);
         let mut tiers = Vec::new();
         for tier in &state.config.storage.tiers {
@@ -236,6 +238,7 @@ fn highlight_terms(query: &str) -> Vec<String> {
 
 async fn search(
     State(state): State<Arc<AppState>>,
+    Viewer(access): Viewer,
     headers: HeaderMap,
     Query(query): Query<SearchQuery>,
 ) -> Response {
@@ -259,7 +262,7 @@ async fn search(
             media_kind: query.media_kind.clone().filter(|value| !value.is_empty()),
             ..Default::default()
         };
-        let page = match search::search(&state.pool, trimmed, &filter, limit, offset).await {
+        let page = match search::search(&state.pool, trimmed, &filter, limit, offset, access).await {
             Ok(page) => page,
             Err(localwayback_core::CoreError::InvalidInput(_)) => search::SearchPage {
                 items: Vec::new(),
@@ -267,7 +270,7 @@ async fn search(
             },
             Err(err) => return internal(err),
         };
-        let facets = match search::facets(&state.pool, trimmed).await {
+        let facets = match search::facets(&state.pool, trimmed, access).await {
             Ok(facets) => facets,
             Err(localwayback_core::CoreError::InvalidInput(_)) => Default::default(),
             Err(err) => return internal(err),
@@ -366,6 +369,7 @@ async fn search(
 
 async fn item(
     State(state): State<Arc<AppState>>,
+    Viewer(access): Viewer,
     headers: HeaderMap,
     Path(id): Path<String>,
     Query(query): Query<ThemeQuery>,
@@ -374,6 +378,11 @@ async fn item(
         let Some(record) = items::get(&state.pool, &id).await? else {
             return Ok(None);
         };
+        // Private and embargoed items, including their takedown tombstones,
+        // are indistinguishable from a missing item for this caller.
+        if !access.can_read_state(&record) {
+            return Ok(None);
+        }
         if record.deleted_at.is_some() && record.takedown_notice.is_none() {
             // An ordinary soft delete stays a 404. Only a takedown leaves a
             // public tombstone with a notice.
@@ -391,7 +400,7 @@ async fn item(
             if let Some(blob) = blobs::get(&state.pool, hash).await? {
                 sha256 = Some(blob.sha256_hex);
             }
-            related = items::find_by_blob(&state.pool, hash).await?;
+            related = items::find_by_blob_visible(&state.pool, hash, access).await?;
             replica_rows = replicas::list_for_blob(&state.pool, hash).await?;
         }
         related.retain(|candidate| candidate.id != id);
@@ -680,12 +689,13 @@ async fn load_more_preview(
 
 async fn collections_page(
     State(state): State<Arc<AppState>>,
+    Viewer(access): Viewer,
     headers: HeaderMap,
     Query(query): Query<ThemeQuery>,
 ) -> Response {
     let result: Result<_, localwayback_core::CoreError> = async {
-        let all = collections::list_with_counts(&state.pool).await?;
-        let recent = items::list(&state.pool, &Default::default(), None, 8).await?;
+        let all = collections::list_with_counts(&state.pool, access).await?;
+        let recent = items::list(&state.pool, &Default::default(), None, 8, access).await?;
         let total: i64 = all.iter().map(|collection| collection.count).sum();
         Ok((all, recent, total))
     }
@@ -720,6 +730,7 @@ async fn collections_page(
 
 async fn collection_page(
     State(state): State<Arc<AppState>>,
+    Viewer(access): Viewer,
     headers: HeaderMap,
     Path(slug): Path<String>,
     Query(query): Query<ThemeQuery>,
@@ -734,14 +745,14 @@ async fn collection_page(
             },
         };
         let ancestors = collections::ancestors(&state.pool, &found.id).await?;
-        let all = collections::list_with_counts(&state.pool).await?;
+        let all = collections::list_with_counts(&state.pool, access).await?;
         let children = all
             .iter()
             .filter(|candidate| candidate.parent_id.as_deref() == Some(found.id.as_str()))
             .map(view::CollectionView::from_summary)
             .collect::<Vec<_>>();
-        let items = items::list_by_collection(&state.pool, &found.id, 50, 0).await?;
-        let origins = items::count_by_origin_in_collection(&state.pool, &found.id).await?;
+        let items = items::list_by_collection(&state.pool, &found.id, 50, 0, access).await?;
+        let origins = items::count_by_origin_in_collection(&state.pool, &found.id, access).await?;
         let count = all
             .iter()
             .find(|candidate| candidate.id == found.id)
@@ -809,6 +820,7 @@ async fn collection_page(
 
 async fn tag_page(
     State(state): State<Arc<AppState>>,
+    Viewer(access): Viewer,
     headers: HeaderMap,
     Path(tag): Path<String>,
     Query(query): Query<ThemeQuery>,
@@ -818,13 +830,17 @@ async fn tag_page(
         let Some(_found) = tags::get_by_name(&state.pool, namespace, value).await? else {
             return Ok(None);
         };
-        let related = tags::co_occurring(&state.pool, namespace, value, 24).await?;
+        // A tag only attached to items this caller cannot list does not exist for them.
+        let count = tags::item_count(&state.pool, namespace, value, access).await?;
+        if count == 0 && !access.is_privileged() {
+            return Ok(None);
+        }
+        let related = tags::co_occurring(&state.pool, namespace, value, 24, access).await?;
         let filter = items::ItemFilter {
             tag: Some((namespace.to_string(), value.to_string())),
             ..Default::default()
         };
-        let page = items::list(&state.pool, &filter, None, 50).await?;
-        let count = tags::item_count(&state.pool, namespace, value).await?;
+        let page = items::list(&state.pool, &filter, None, 50, access).await?;
         let tag_view = view::TagView {
             name: view::tag_name(namespace, value),
             namespace: namespace.to_string(),
@@ -939,6 +955,7 @@ fn export_service(state: &AppState) -> Arc<ExportService> {
 
 async fn export_page(
     State(state): State<Arc<AppState>>,
+    Viewer(access): Viewer,
     headers: HeaderMap,
     Query(query): Query<ExportQuery>,
 ) -> Response {
@@ -985,7 +1002,7 @@ async fn export_page(
         Ok(estimate) => estimate,
         Err(err) => return internal(err),
     };
-    let collections = match collections::list_with_counts(&state.pool).await {
+    let collections = match collections::list_with_counts(&state.pool, access).await {
         Ok(rows) => rows,
         Err(err) => return internal(err),
     };

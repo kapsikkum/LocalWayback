@@ -938,6 +938,13 @@ pub struct GitConfig {
     pub github_api_base: String,
     /// Attachments larger than this are recorded and skipped, not downloaded.
     pub max_attachment_bytes: u64,
+    /// Transports `git` may use to reach an upstream: any of `https`, `http`,
+    /// `ssh`, `git`. Passed to git as `GIT_ALLOW_PROTOCOL` and checked before
+    /// a repository is registered or synced.
+    pub allowed_protocols: Vec<String>,
+    /// Allow local filesystem paths and `file://` upstreams. Off by default:
+    /// a path can expose any repository readable by the service account.
+    pub allow_local: bool,
 }
 
 impl Default for GitConfig {
@@ -946,6 +953,11 @@ impl Default for GitConfig {
             binary: PathBuf::from("git"),
             github_api_base: "https://api.github.com".to_string(),
             max_attachment_bytes: 20 * 1024 * 1024,
+            allowed_protocols: ["https", "http", "ssh", "git"]
+                .iter()
+                .map(|protocol| (*protocol).to_string())
+                .collect(),
+            allow_local: false,
         }
     }
 }
@@ -1031,6 +1043,17 @@ impl GitConfig {
             return Err(CoreError::Config(
                 "git.max_attachment_bytes must be greater than zero".to_string(),
             ));
+        }
+        for protocol in &self.allowed_protocols {
+            if !matches!(
+                protocol.trim().to_ascii_lowercase().as_str(),
+                "https" | "http" | "ssh" | "git"
+            ) {
+                return Err(CoreError::Config(format!(
+                    "git.allowed_protocols entry {protocol:?} must be one of https, http, ssh, git \
+                     (local paths are governed by git.allow_local)"
+                )));
+            }
         }
         Ok(())
     }
@@ -1206,6 +1229,12 @@ pub struct UploadConfig {
     pub max_direct_bytes: u64,
     /// Lifetime of an unfinished upload.
     pub expires_hours: u64,
+    /// Open (unfinished, unexpired) upload sessions one user may hold at once.
+    /// Admins and the auth-disabled operator are exempt.
+    pub max_open_per_user: u32,
+    /// Bytes one user may upload in total: declared size of open sessions
+    /// plus the size of completed ones. Admins are exempt.
+    pub user_quota_bytes: u64,
 }
 
 impl Default for UploadConfig {
@@ -1216,6 +1245,8 @@ impl Default for UploadConfig {
             max_upload_bytes: 10 * 1024 * 1024 * 1024,
             max_direct_bytes: 8 * 1024 * 1024,
             expires_hours: 24,
+            max_open_per_user: 32,
+            user_quota_bytes: 1024 * 1024 * 1024 * 1024,
         }
     }
 }
@@ -1245,6 +1276,16 @@ impl UploadConfig {
         if !(1..=720).contains(&self.expires_hours) {
             return Err(CoreError::Config(
                 "uploads.expires_hours must be 1..=720".to_string(),
+            ));
+        }
+        if self.max_open_per_user == 0 {
+            return Err(CoreError::Config(
+                "uploads.max_open_per_user must be at least 1".to_string(),
+            ));
+        }
+        if self.user_quota_bytes < self.max_upload_bytes {
+            return Err(CoreError::Config(
+                "uploads.user_quota_bytes must be >= uploads.max_upload_bytes".to_string(),
             ));
         }
         Ok(())

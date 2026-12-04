@@ -2,8 +2,12 @@
 
 use std::fmt;
 
+use localwayback_core::Access;
 use localwayback_core::domain::UserRole;
 use serde::Serialize;
+
+/// Audit actor for the single-operator mode (`auth.enabled = false`).
+pub const SINGLE_OPERATOR: &str = "admin";
 
 /// How the caller proved identity.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -19,6 +23,9 @@ pub enum AuthVia {
 pub enum RequiredAccess {
     Read,
     Write,
+    /// Edit or delete existing items and collections: `curator` or better,
+    /// with a `write` scope for tokens.
+    Curate,
     Admin,
 }
 
@@ -26,7 +33,7 @@ impl RequiredAccess {
     fn scope(self) -> &'static str {
         match self {
             Self::Read => "read",
-            Self::Write => "write",
+            Self::Write | Self::Curate => "write",
             Self::Admin => "admin",
         }
     }
@@ -35,6 +42,7 @@ impl RequiredAccess {
         match self {
             Self::Read => UserRole::Viewer,
             Self::Write => UserRole::Uploader,
+            Self::Curate => UserRole::Curator,
             Self::Admin => UserRole::Admin,
         }
     }
@@ -82,6 +90,26 @@ impl AuthPrincipal {
             scopes: None,
             via: AuthVia::Anonymous,
             csrf: None,
+        }
+    }
+
+    /// What this caller may read: admins and curators see every item, the
+    /// rest only public, unembargoed ones. Auth-disabled callers are admins.
+    pub fn access(&self) -> Access {
+        Access::for_role(self.role)
+    }
+
+    /// Name written to audit rows. A signed-in caller is audited under its
+    /// username. The single-operator caller (`auth.enabled = false`) is
+    /// audited as [`SINGLE_OPERATOR`], an explicit placeholder, never as a
+    /// real account.
+    pub fn actor_name(&self) -> String {
+        if self.authenticated {
+            self.name.clone()
+        } else if self.is_admin() {
+            SINGLE_OPERATOR.to_string()
+        } else {
+            "anonymous".to_string()
         }
     }
 
@@ -150,6 +178,26 @@ mod tests {
         assert!(principal(UserRole::Uploader, None).allows(RequiredAccess::Write));
         assert!(!principal(UserRole::Curator, None).allows(RequiredAccess::Admin));
         assert!(principal(UserRole::Admin, None).allows(RequiredAccess::Admin));
+    }
+
+    #[test]
+    fn curate_needs_curator_and_write_scope() {
+        assert!(!principal(UserRole::Uploader, None).allows(RequiredAccess::Curate));
+        assert!(principal(UserRole::Curator, None).allows(RequiredAccess::Curate));
+        assert!(principal(UserRole::Admin, None).allows(RequiredAccess::Curate));
+        assert!(!principal(UserRole::Curator, Some(vec!["read"])).allows(RequiredAccess::Curate));
+        assert!(principal(UserRole::Curator, Some(vec!["write"])).allows(RequiredAccess::Curate));
+    }
+
+    #[test]
+    fn access_and_actor_follow_the_caller() {
+        assert!(principal(UserRole::Admin, None).access().is_privileged());
+        assert!(!principal(UserRole::Uploader, None).access().is_privileged());
+        assert_eq!(principal(UserRole::Admin, None).actor_name(), "u");
+        assert_eq!(AuthPrincipal::anonymous(true).actor_name(), SINGLE_OPERATOR);
+        assert!(AuthPrincipal::anonymous(true).access().is_privileged());
+        assert_eq!(AuthPrincipal::anonymous(false).actor_name(), "anonymous");
+        assert!(!AuthPrincipal::anonymous(false).access().is_privileged());
     }
 
     #[test]

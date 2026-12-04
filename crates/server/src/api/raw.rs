@@ -14,6 +14,8 @@ use axum::http::header::{
 };
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
+use localwayback_auth::Viewer;
+use localwayback_core::Access;
 use localwayback_core::repos::items::ItemRecord;
 use localwayback_storage::{ByteRange, StorageError};
 use tokio_util::io::ReaderStream;
@@ -189,34 +191,38 @@ fn payload_csp(mime: &str) -> &'static str {
 
 pub async fn raw(
     State(state): State<Arc<AppState>>,
+    Viewer(access): Viewer,
     Path(id): Path<String>,
     headers: HeaderMap,
 ) -> Response {
-    serve(state, id, headers, false, Method::GET).await
+    serve(state, id, headers, false, Method::GET, access).await
 }
 
 pub async fn raw_head(
     State(state): State<Arc<AppState>>,
+    Viewer(access): Viewer,
     Path(id): Path<String>,
     headers: HeaderMap,
 ) -> Response {
-    serve(state, id, headers, false, Method::HEAD).await
+    serve(state, id, headers, false, Method::HEAD, access).await
 }
 
 pub async fn download(
     State(state): State<Arc<AppState>>,
+    Viewer(access): Viewer,
     Path(id): Path<String>,
     headers: HeaderMap,
 ) -> Response {
-    serve(state, id, headers, true, Method::GET).await
+    serve(state, id, headers, true, Method::GET, access).await
 }
 
 pub async fn download_head(
     State(state): State<Arc<AppState>>,
+    Viewer(access): Viewer,
     Path(id): Path<String>,
     headers: HeaderMap,
 ) -> Response {
-    serve(state, id, headers, true, Method::HEAD).await
+    serve(state, id, headers, true, Method::HEAD, access).await
 }
 
 async fn serve(
@@ -225,8 +231,9 @@ async fn serve(
     headers: HeaderMap,
     attachment: bool,
     method: Method,
+    access: Access,
 ) -> Response {
-    match serve_inner(state, &id, &headers, attachment, method).await {
+    match serve_inner(state, &id, &headers, attachment, method, access).await {
         Ok(response) => response,
         Err(error) => error.into_response(),
     }
@@ -238,8 +245,9 @@ async fn serve_inner(
     headers: &HeaderMap,
     attachment: bool,
     method: Method,
+    access: Access,
 ) -> ApiResult<Response> {
-    let item = item_or_404(&state, id).await?;
+    let item = item_or_404(&state, id, access).await?;
     let Some(blob_hash) = item.primary_blob_hash.clone() else {
         return Err(ApiError::not_found(format!("item {id} has no payload")));
     };
@@ -335,6 +343,20 @@ async fn serve_inner(
             header_value(upstream),
         ));
     }
+    // Only a real capture time is reported: the blob must be the stored payload
+    // of capture rows that all agree on one `captured_at`. Plain uploads, IA
+    // items and WARC containers have no single capture time, so the header is
+    // omitted for them rather than guessed.
+    match captured_at_header(&state.pool, &blob_hash).await {
+        Ok(Some(value)) => response_headers.push((
+            axum::http::HeaderName::from_static("x-lw-captured-at"),
+            header_value(&value),
+        )),
+        Ok(None) => {}
+        Err(err) => {
+            tracing::warn!(blob = %blob_hash, error = %err, "capture time lookup failed");
+        }
+    }
     if status == StatusCode::PARTIAL_CONTENT {
         response_headers.push((
             CONTENT_RANGE,
@@ -387,6 +409,32 @@ async fn serve_inner(
         response.headers_mut().insert(name, value);
     }
     Ok(response)
+}
+
+/// RFC 3339 UTC capture time for a payload blob, when exactly one is known.
+async fn captured_at_header(
+    pool: &sqlx::SqlitePool,
+    blob_hash: &str,
+) -> Result<Option<String>, sqlx::Error> {
+    let (min, max): (Option<i64>, Option<i64>) = sqlx::query_as(
+        "SELECT MIN(captured_at), MAX(captured_at) FROM web_captures
+         WHERE payload_blob_hash = ? AND captured_at IS NOT NULL",
+    )
+    .bind(blob_hash)
+    .fetch_one(pool)
+    .await?;
+    Ok(match (min, max) {
+        (Some(min), Some(max)) if min == max => format_capture_time(min),
+        _ => None,
+    })
+}
+
+/// `captured_at` is stored in epoch milliseconds.
+fn format_capture_time(epoch_ms: i64) -> Option<String> {
+    time::OffsetDateTime::from_unix_timestamp(epoch_ms.div_euclid(1000))
+        .ok()?
+        .format(&time::format_description::well_known::Rfc3339)
+        .ok()
 }
 
 fn header_value(value: &str) -> HeaderValue {
@@ -443,6 +491,18 @@ mod tests {
         assert_eq!(
             parse_range(Some("bytes=0-0"), 0),
             RangeRequest::Unsatisfiable
+        );
+    }
+
+    #[test]
+    fn capture_time_is_rfc3339_utc() {
+        assert_eq!(
+            format_capture_time(1_457_049_600_000).as_deref(),
+            Some("2016-03-04T00:00:00Z")
+        );
+        assert_eq!(
+            format_capture_time(0).as_deref(),
+            Some("1970-01-01T00:00:00Z")
         );
     }
 
