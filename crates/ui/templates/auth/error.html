@@ -1,0 +1,23 @@
+{% extends "base.html" %}
+{% block title %}{{ status }} {{ title }} · LocalWayback{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1 class="t-title">{{ status }} · {{ title }}</h1>
+    <p class="lede">{{ detail }}</p>
+  </div>
+</div>
+
+<section class="panel">
+  <div class="panel-h"><h2><svg class="i"><use href="#{% if status == 403 %}i-lock{% else %}i-shield{% endif %}"/></svg>Access denied</h2></div>
+  <div class="panel-b stack">
+{% if status == 401 %}
+    <p>This page needs a signed-in account. Log in and the request will be retried from the archive.</p>
+    <div class="row"><a class="btn btn-primary" href="/login">Log in</a><a class="btn" href="/">Back to the archive</a></div>
+{% else %}
+    <p>The account is signed in but its role does not include this action. Ask an administrator to raise the role or issue a token with the required scope.</p>
+    <div class="row"><a class="btn" href="/">Back to the archive</a><a class="btn" href="/search">Search</a></div>
+{% endif %}
+  </div>
+</section>
+{% endblock %}

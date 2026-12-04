@@ -12,7 +12,9 @@ path = "src/main.rs"
 [dependencies]
 anyhow.workspace = true
 clap.workspace = true
+libc.workspace = true
 localwayback-app = { path = "../app" }
+localwayback-auth = { path = "../auth" }
 localwayback-core = { path = "../core" }
 localwayback-admin = { path = "../admin" }
 localwayback-ingest = { path = "../ingest" }

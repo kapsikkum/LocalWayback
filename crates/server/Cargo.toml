@@ -19,6 +19,7 @@ hyper-util.workspace = true
 localwayback-core = { path = "../core" }
 localwayback-admin = { path = "../admin" }
 localwayback-app = { path = "../app" }
+localwayback-auth = { path = "../auth" }
 localwayback-ingest = { path = "../ingest" }
 localwayback-preview = { path = "../preview" }
 localwayback-storage = { path = "../storage" }

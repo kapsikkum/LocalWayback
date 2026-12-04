@@ -10,6 +10,7 @@ description = "Shared application state for the LocalWayback server and UI"
 
 [dependencies]
 async-trait.workspace = true
+localwayback-auth = { path = "../auth" }
 localwayback-core = { path = "../core" }
 localwayback-ingest = { path = "../ingest" }
 localwayback-preview = { path = "../preview" }

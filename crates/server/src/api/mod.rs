@@ -1,5 +1,6 @@
 //! `/api/v1` JSON surface for Phase 2.
 
+pub mod auth;
 pub mod collections;
 pub mod items;
 pub mod preview;
@@ -137,6 +138,9 @@ impl From<IngestError> for ApiError {
 
 pub fn router() -> Router<Arc<AppState>> {
     Router::new()
+        .route("/api/v1/auth/login", post(auth::login))
+        .route("/api/v1/auth/logout", post(auth::logout))
+        .route("/api/v1/auth/me", get(auth::me))
         .route("/api/v1/items", get(items::list).post(items::create))
         .route("/api/v1/items/{id}", get(items::detail))
         .route("/api/v1/items/{id}/raw", get(raw::raw).head(raw::raw_head))

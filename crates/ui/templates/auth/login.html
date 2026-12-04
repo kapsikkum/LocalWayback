@@ -1,0 +1,44 @@
+{% extends "base.html" %}
+{% block title %}Log in · LocalWayback{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1 class="t-title">Log in</h1>
+    <p class="lede">Use the account created with <span class="mono">localwayback user add</span>.</p>
+  </div>
+</div>
+
+<div class="cols-aside aside-420">
+<section class="panel" aria-labelledby="h-login">
+  <div class="panel-h"><h2 id="h-login"><svg class="i"><use href="#i-lock"/></svg>Account</h2></div>
+  <div class="panel-b stack">
+{% if let Some(message) = error %}
+    <div class="alert alert-bad"><svg class="i"><use href="#i-alert"/></svg><div class="grow">{{ message }}</div></div>
+{% endif %}
+    <form method="post" action="/login" class="stack">
+      <input type="hidden" name="next" value="{{ next }}">
+      <div class="field">
+        <label for="username">Username</label>
+        <input class="input" id="username" name="username" value="{{ username }}" autocomplete="username" required autofocus>
+      </div>
+      <div class="field">
+        <label for="password">Password</label>
+        <input class="input" id="password" name="password" type="password" autocomplete="current-password" required minlength="12">
+      </div>
+      <div class="row">
+        <button class="btn btn-primary" type="submit">Log in</button>
+        <a class="btn btn-ghost" href="/">Back to the archive</a>
+      </div>
+    </form>
+  </div>
+</section>
+
+<section class="panel">
+  <div class="panel-h"><h2><svg class="i"><use href="#i-info"/></svg>Self-hosted access</h2></div>
+  <div class="panel-b stack-sm">
+    <p>Public reads do not need an account when the deployment keeps <span class="mono">server.public_read = true</span>. Uploading, editing and the admin console require a role with the matching permission.</p>
+    <p class="t-2">Passwords are stored as Argon2id hashes. Sessions stay in an HttpOnly cookie and are never written to logs.</p>
+  </div>
+</section>
+</div>
+{% endblock %}

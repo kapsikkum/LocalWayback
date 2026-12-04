@@ -159,6 +159,14 @@ impl Config {
         self.auth.validate()?;
         self.uploads.validate()?;
         self.preview.validate()?;
+        if !self.auth.enabled && !self.bind_addr()?.ip().is_loopback() {
+            return Err(CoreError::Config(format!(
+                "auth.enabled = false is only allowed on a loopback bind; \
+                 server.bind {:?} is reachable from the network. Enable auth or \
+                 bind to 127.0.0.1 / ::1",
+                self.server.bind
+            )));
+        }
         if self.uploads.max_chunk_bytes.saturating_add(1_048_576)
             > self.server.request_body_limit_bytes
         {
@@ -186,6 +194,10 @@ impl Config {
 #[serde(default, deny_unknown_fields)]
 pub struct ServerConfig {
     pub bind: String,
+    /// Public origin used for Secure cookies and absolute links.
+    pub base_url: String,
+    /// Allow unauthenticated reads when auth is enabled.
+    pub public_read: bool,
     /// Number of concurrent job handlers.
     pub workers: usize,
     pub request_body_limit_bytes: u64,
@@ -198,6 +210,8 @@ impl Default for ServerConfig {
     fn default() -> Self {
         Self {
             bind: "127.0.0.1:8420".to_string(),
+            base_url: "http://127.0.0.1:8420".to_string(),
+            public_read: true,
             workers: 4,
             request_body_limit_bytes: 16 * 1024 * 1024,
             header_read_timeout_secs: 15,
@@ -215,6 +229,28 @@ impl ServerConfig {
                 self.bind
             ))
         })?;
+        if self.base_url.trim().is_empty() {
+            return Err(CoreError::Config(
+                "server.base_url must not be empty".to_string(),
+            ));
+        }
+        if !(self.base_url.starts_with("http://") || self.base_url.starts_with("https://")) {
+            return Err(CoreError::Config(format!(
+                "server.base_url {:?} must start with http:// or https://",
+                redact_url(&self.base_url)
+            )));
+        }
+        if self
+            .base_url
+            .split_once("://")
+            .map(|(_, rest)| rest.split('/').next().unwrap_or_default())
+            .unwrap_or_default()
+            .contains('@')
+        {
+            return Err(CoreError::Config(
+                "server.base_url must not embed credentials".to_string(),
+            ));
+        }
         if !(1..=1024).contains(&self.workers) {
             return Err(CoreError::Config(format!(
                 "server.workers must be between 1 and 1024, got {}",
@@ -688,21 +724,54 @@ fn default_placement_mode() -> PlacementMode {
     PlacementMode::HotThenReplicate
 }
 
-/// Authentication policy. Phase 2 has no auth middleware: `enabled = false`
-/// is the only accepted value, and the server logs a warning at startup.
-#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+/// Authentication policy.
+///
+/// `enabled = false` keeps the single-operator mode: every request is
+/// anonymous and the admin console is open. That mode is only safe on a
+/// loopback bind, which [`Config::validate`] enforces.
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct AuthConfig {
     pub enabled: bool,
+    /// Idle session lifetime in hours, refreshed on each authenticated request.
+    pub session_idle_hours: u64,
+    /// Hard session lifetime in days, never extended.
+    pub session_absolute_days: u64,
+    /// Per-IP login attempts allowed in a rolling minute.
+    pub login_attempts_per_minute: u32,
+}
+
+impl Default for AuthConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            session_idle_hours: 72,
+            session_absolute_days: 30,
+            login_attempts_per_minute: 10,
+        }
+    }
 }
 
 impl AuthConfig {
     fn validate(&self) -> Result<()> {
-        if self.enabled {
+        if self.session_idle_hours == 0 {
             return Err(CoreError::Config(
-                "auth.enabled = true is not implemented until Phase 3; only \
-                 auth.enabled = false is accepted in this build"
-                    .to_string(),
+                "auth.session_idle_hours must be greater than zero".to_string(),
+            ));
+        }
+        if self.session_absolute_days == 0 {
+            return Err(CoreError::Config(
+                "auth.session_absolute_days must be greater than zero".to_string(),
+            ));
+        }
+        if self.session_idle_hours > self.session_absolute_days.saturating_mul(24) {
+            return Err(CoreError::Config(
+                "auth.session_idle_hours must not exceed auth.session_absolute_days".to_string(),
+            ));
+        }
+        if !(1..=1000).contains(&self.login_attempts_per_minute) {
+            return Err(CoreError::Config(
+                "auth.login_attempts_per_minute must be between 1 and 1000".to_string(),
             ));
         }
         Ok(())
@@ -1064,15 +1133,39 @@ default = { write = ["hot"], replicate = [], mode = "hot_then_replicate" }
     }
 
     #[test]
-    fn auth_must_be_disabled_in_phase_2() {
+    fn auth_enabled_is_accepted() {
         let mut config = Config::from_toml_str(MINIMAL).expect("valid");
         config.auth.enabled = true;
+        assert!(config.validate().is_ok());
+    }
+
+    #[test]
+    fn auth_disabled_requires_a_loopback_bind() {
+        let mut config = Config::from_toml_str(MINIMAL).expect("valid");
+        config.auth.enabled = false;
+        config.server.bind = "0.0.0.0:8420".to_string();
         let message = config
             .validate()
             .err()
             .map(|err| err.to_string())
             .unwrap_or_default();
-        assert!(message.contains("auth.enabled = true"), "{message}");
+        assert!(message.contains("loopback bind"), "{message}");
+
+        // With auth enabled, a public bind is fine.
+        config.auth.enabled = true;
+        assert!(config.validate().is_ok());
+    }
+
+    #[test]
+    fn base_url_must_be_http() {
+        let mut config = Config::from_toml_str(MINIMAL).expect("valid");
+        config.server.base_url = "ftp://example.com".to_string();
+        let message = config
+            .validate()
+            .err()
+            .map(|err| err.to_string())
+            .unwrap_or_default();
+        assert!(message.contains("server.base_url"), "{message}");
     }
 
     #[test]

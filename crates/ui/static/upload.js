@@ -52,6 +52,18 @@
       .filter(function (tag) { return tag.length > 0; });
   }
 
+  function csrf() {
+    const match = document.cookie.match(/(?:^|; )lw_csrf=([^;]+)/);
+    return match ? decodeURIComponent(match[1]) : "";
+  }
+
+  function mutationHeaders(extra) {
+    const headers = Object.assign({}, extra || {});
+    const token = csrf();
+    if (token) headers["x-csrf-token"] = token;
+    return headers;
+  }
+
   function remembered(file) {
     try {
       const saved = JSON.parse(sessionStorage.getItem(storageKey) || "null");
@@ -99,7 +111,7 @@
   async function startUpload(file) {
     const response = await fetch("/api/v1/uploads", {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: mutationHeaders({ "content-type": "application/json" }),
       body: JSON.stringify({
         filename: file.name,
         size_hint: file.size,
@@ -124,9 +136,9 @@
     const end = Math.min(file.size, start + chunkSize);
     const response = await fetch("/api/v1/uploads/" + encodeURIComponent(id), {
       method: "PATCH",
-      headers: {
+      headers: mutationHeaders({
         "content-range": "bytes " + start + "-" + (end - 1) + "/" + file.size
-      },
+      }),
       body: file.slice(start, end)
     });
     return json(response);
@@ -134,7 +146,8 @@
 
   async function complete(id) {
     const response = await fetch("/api/v1/uploads/" + encodeURIComponent(id) + "/complete", {
-      method: "POST"
+      method: "POST",
+      headers: mutationHeaders()
     });
     return json(response);
   }

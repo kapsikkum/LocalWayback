@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "crates/core",
+    "crates/auth",
     "crates/storage",
     "crates/server",
     "crates/cli",
@@ -22,6 +23,7 @@ authors = ["LocalWayback contributors"]
 
 [workspace.dependencies]
 anyhow = "1"
+argon2 = "0.6"
 askama = "0.14"
 async-trait = "0.1"
 axum = { version = "0.8", features = ["multipart"] }

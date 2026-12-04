@@ -5,6 +5,7 @@
 //! render fixture data and are isolated in `content.rs` until their backends land.
 
 pub mod admin;
+pub mod auth;
 pub mod content;
 pub mod fixtures;
 pub mod routes;
@@ -24,6 +25,7 @@ pub use routes::fallback;
 pub fn router(state: Arc<AppState>) -> Router {
     routes::router()
         .with_state(state.clone())
+        .merge(auth::router().with_state(state.clone()))
         .merge(admin::router(state.clone()))
         .merge(content::router())
         .merge(upload::router().with_state(state.clone()))

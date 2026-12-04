@@ -1,28 +1,571 @@
-//! Authentication placeholder.
+//! Authentication middleware and HTML chrome injection.
 //!
-//! Phase 2 runs with `auth.enabled = false` only (enforced by config
-//! validation) and logs a startup warning. Mutating routes are deliberately
-//! shaped so an auth middleware can be layered here in Phase 3 without changing
-//! handlers: this middleware resolves a principal into request extensions.
+//! The policy is intentionally small and explicit:
+//!
+//! * Public reads stay public when `server.public_read = true`.
+//! * Every mutation needs `uploader` or better (and a `write` scope for tokens).
+//! * `/admin` and `/api/v1/admin` need `admin` (and an `admin` scope for tokens).
+//! * Cookie-authenticated mutations need a double-submit CSRF token; bearer
+//!   requests are exempt because browsers never attach them implicitly.
+//! * With `auth.enabled = false` every caller is the single-operator admin,
+//!   which config validation only permits on a loopback bind.
 
-use axum::extract::Request;
+use std::sync::Arc;
+
+use axum::body::{Body, to_bytes};
+use axum::extract::{Request, State};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::Next;
-use axum::response::Response;
+use axum::response::{IntoResponse, Response};
+use localwayback_app::AppState;
+use localwayback_auth::cookie::{clear_cookies, cookie_value};
+use localwayback_auth::{AuthVia, CSRF_COOKIE, RequiredAccess, SESSION_COOKIE};
+use serde_json::json;
 
-#[derive(Debug, Clone)]
-pub struct AuthPrincipal {
-    pub authenticated: bool,
-    pub name: String,
+/// Re-export so the server API and tests can name the caller.
+pub use localwayback_auth::AuthPrincipal;
+pub use localwayback_auth::AuthPrincipal as Principal;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Need {
+    Public,
+    Read,
+    Auth,
+    Write,
+    Admin,
 }
 
-/// Resolve the caller. In Phase 2 every request is anonymous; Phase 3 replaces
-/// this with cookie sessions / bearer tokens.
-pub async fn placeholder(mut request: Request, next: Next) -> Response {
-    // This middleware is the Phase 3 attachment point. Until then every caller
-    // is anonymous, and config validation refuses `auth.enabled = true`.
-    request.extensions_mut().insert(AuthPrincipal {
-        authenticated: false,
-        name: "anonymous".to_string(),
-    });
-    next.run(request).await
+pub async fn middleware(
+    State(state): State<Arc<AppState>>,
+    mut request: Request,
+    next: Next,
+) -> Response {
+    let path = request.uri().path().to_string();
+    let api = path.starts_with("/api/");
+    let method = request.method().clone();
+    let headers = request.headers().clone();
+
+    if !state.auth.enabled() {
+        let principal = AuthPrincipal::anonymous(true);
+        request.extensions_mut().insert(principal.clone());
+        let response = next.run(request).await;
+        return with_principal(response, principal);
+    }
+
+    let mut clear_session = false;
+    let principal = if api && let Some(bearer) = bearer_token(&headers) {
+        match state.auth.authenticate_bearer(&bearer).await {
+            Ok(Some(principal)) => principal,
+            Ok(None) => {
+                return attach(
+                    error_response(
+                        &headers,
+                        &path,
+                        StatusCode::UNAUTHORIZED,
+                        status_title(StatusCode::UNAUTHORIZED),
+                        "Bearer token is invalid or expired",
+                        AuthPrincipal::anonymous(false),
+                        false,
+                        state.auth.secure_cookies(),
+                    ),
+                    AuthPrincipal::anonymous(false),
+                );
+            }
+            Err(err) => {
+                tracing::error!(error = %err, "bearer token lookup failed");
+                return attach(
+                    error_response(
+                        &headers,
+                        &path,
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        status_title(StatusCode::INTERNAL_SERVER_ERROR),
+                        "token lookup failed",
+                        AuthPrincipal::anonymous(false),
+                        false,
+                        state.auth.secure_cookies(),
+                    ),
+                    AuthPrincipal::anonymous(false),
+                );
+            }
+        }
+    } else if let Some(raw) = cookie_value(&headers, SESSION_COOKIE) {
+        match state.auth.authenticate_cookie(&raw).await {
+            Ok(Some(principal)) => principal,
+            Ok(None) => {
+                clear_session = true;
+                AuthPrincipal::anonymous(false)
+            }
+            Err(err) => {
+                tracing::error!(error = %err, "session lookup failed");
+                AuthPrincipal::anonymous(false)
+            }
+        }
+    } else {
+        AuthPrincipal::anonymous(false)
+    };
+
+    let need = need_for(&path, &method);
+    let allowed = match need {
+        Need::Public => true,
+        Need::Read => principal.authenticated || state.auth.public_read(),
+        Need::Auth => principal.authenticated,
+        Need::Write => principal.allows(RequiredAccess::Write),
+        Need::Admin => principal.allows(RequiredAccess::Admin),
+    };
+
+    if !allowed {
+        let status = if principal.authenticated {
+            StatusCode::FORBIDDEN
+        } else {
+            StatusCode::UNAUTHORIZED
+        };
+        let detail = if principal.authenticated {
+            format!(
+                "{} requires a role or token scope this account does not have",
+                path
+            )
+        } else {
+            "sign in to continue".to_string()
+        };
+        let response = error_response(
+            &headers,
+            &path,
+            status,
+            status_title(status),
+            &detail,
+            principal.clone(),
+            clear_session,
+            state.auth.secure_cookies(),
+        );
+        return attach(response, principal);
+    }
+
+    // Double-submit CSRF for cookie-authenticated mutations. Login is exempt
+    // (there is no session yet) and bearer requests never need it.
+    if is_mutation(&method)
+        && path != "/api/v1/auth/login"
+        && path != "/login"
+        && principal.via == AuthVia::Session
+    {
+        let (mut request, submitted) = read_form_csrf(
+            request,
+            usize::try_from(state.config.server.request_body_limit_bytes).unwrap_or(usize::MAX),
+        )
+        .await;
+        let header_token = headers
+            .get("x-csrf-token")
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_string);
+        let cookie_token = cookie_value(&headers, CSRF_COOKIE);
+        let expected = principal.csrf.clone().unwrap_or_default();
+        let supplied = header_token.or(submitted).unwrap_or_default();
+        let ok = !expected.is_empty()
+            && cookie_token.as_deref() == Some(expected.as_str())
+            && constant_time_eq(&supplied, &expected);
+        if !ok {
+            let response = error_response(
+                &headers,
+                &path,
+                StatusCode::FORBIDDEN,
+                status_title(StatusCode::FORBIDDEN),
+                "CSRF token missing or invalid",
+                principal.clone(),
+                false,
+                state.auth.secure_cookies(),
+            );
+            return attach(response, principal);
+        }
+
+        request.extensions_mut().insert(principal.clone());
+        let response = next.run(request).await;
+        return with_principal_maybe_clear(response, principal, clear_session, &state);
+    }
+
+    request.extensions_mut().insert(principal.clone());
+    let mut response = next.run(request).await;
+    if clear_session {
+        for cookie in clear_cookies(state.auth.secure_cookies()) {
+            if let Ok(value) = HeaderValue::from_str(&cookie) {
+                response.headers_mut().append(header::SET_COOKIE, value);
+            }
+        }
+    }
+    with_principal(response, principal)
+}
+
+fn with_principal(mut response: Response, principal: AuthPrincipal) -> Response {
+    response.extensions_mut().insert(principal);
+    response
+}
+
+fn with_principal_maybe_clear(
+    mut response: Response,
+    principal: AuthPrincipal,
+    clear_session: bool,
+    state: &AppState,
+) -> Response {
+    if clear_session {
+        for cookie in clear_cookies(state.auth.secure_cookies()) {
+            if let Ok(value) = HeaderValue::from_str(&cookie) {
+                response.headers_mut().append(header::SET_COOKIE, value);
+            }
+        }
+    }
+    response.extensions_mut().insert(principal);
+    response
+}
+
+fn attach(response: Response, principal: AuthPrincipal) -> Response {
+    with_principal(response, principal)
+}
+
+fn bearer_token(headers: &HeaderMap) -> Option<String> {
+    let value = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
+    let token = value
+        .strip_prefix("Bearer ")
+        .or_else(|| value.strip_prefix("bearer "))?;
+    let token = token.trim();
+    if token.is_empty() {
+        None
+    } else {
+        Some(token.to_string())
+    }
+}
+
+fn is_mutation(method: &Method) -> bool {
+    !matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS)
+}
+
+fn need_for(path: &str, method: &Method) -> Need {
+    if matches!(
+        path,
+        "/healthz" | "/readyz" | "/metrics" | "/login" | "/logout" | "/api/v1/auth/login"
+    ) || path.starts_with("/static/")
+    {
+        return Need::Public;
+    }
+    if path.starts_with("/api/v1/auth/") {
+        return Need::Auth;
+    }
+    if path == "/admin" || path.starts_with("/admin/") || path.starts_with("/api/v1/admin") {
+        return Need::Admin;
+    }
+    if path == "/upload" || path.starts_with("/api/v1/uploads") {
+        return Need::Write;
+    }
+    if is_mutation(method) {
+        return Need::Write;
+    }
+    Need::Read
+}
+
+fn status_title(status: StatusCode) -> &'static str {
+    match status {
+        StatusCode::UNAUTHORIZED => "Authentication required",
+        StatusCode::FORBIDDEN => "Forbidden",
+        StatusCode::TOO_MANY_REQUESTS => "Too many requests",
+        _ => "Request failed",
+    }
+}
+
+fn error_response(
+    request_headers: &HeaderMap,
+    path: &str,
+    status: StatusCode,
+    title: &'static str,
+    detail: &str,
+    principal: AuthPrincipal,
+    clear_session: bool,
+    secure: bool,
+) -> Response {
+    let mut response = if path.starts_with("/api/") {
+        let payload = json!({
+            "type": "about:blank",
+            "title": title,
+            "status": status.as_u16(),
+            "detail": detail,
+        });
+        (
+            status,
+            [(header::CONTENT_TYPE, "application/problem+json")],
+            axum::Json(payload),
+        )
+            .into_response()
+    } else {
+        localwayback_ui::auth::render_error(request_headers, status, title, detail)
+    };
+    if status == StatusCode::UNAUTHORIZED {
+        response.headers_mut().insert(
+            header::WWW_AUTHENTICATE,
+            HeaderValue::from_static("Bearer realm=\"localwayback\""),
+        );
+    }
+    if clear_session {
+        for cookie in clear_cookies(secure) {
+            if let Ok(value) = HeaderValue::from_str(&cookie) {
+                response.headers_mut().append(header::SET_COOKIE, value);
+            }
+        }
+    }
+    response.extensions_mut().insert(principal);
+    response
+}
+
+/// Read a urlencoded or multipart body to find `csrf_token`, then rebuild the
+/// request. The hidden field is injected into every form by [`chrome`]; upload
+/// bodies are bounded by `server.request_body_limit_bytes`.
+async fn read_form_csrf(request: Request, limit: usize) -> (Request, Option<String>) {
+    let content_type = request
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default()
+        .to_string();
+    let urlencoded = content_type.starts_with("application/x-www-form-urlencoded");
+    let multipart = content_type.starts_with("multipart/form-data");
+    if !urlencoded && !multipart {
+        return (request, None);
+    }
+
+    let (parts, body) = request.into_parts();
+    let bytes = match to_bytes(body, limit).await {
+        Ok(bytes) => bytes,
+        Err(_) => return (Request::from_parts(parts, Body::empty()), None),
+    };
+    let token = if urlencoded {
+        String::from_utf8_lossy(&bytes).split('&').find_map(|pair| {
+            let (key, value) = pair.split_once('=')?;
+            if key == "csrf_token" {
+                Some(percent_decode(value))
+            } else {
+                None
+            }
+        })
+    } else {
+        multipart_csrf(&bytes)
+    };
+    (Request::from_parts(parts, Body::from(bytes)), token)
+}
+
+/// Find the injected hidden field without pulling in a multipart parser.
+fn multipart_csrf(bytes: &[u8]) -> Option<String> {
+    let marker: &[u8] = b"name=\"csrf_token\"";
+    let crlf2: &[u8] = b"\r\n\r\n";
+    let lf2: &[u8] = b"\n\n";
+    let crlf: &[u8] = b"\r\n";
+    let start = bytes
+        .windows(marker.len())
+        .position(|window| window == marker)?;
+    let rest = &bytes[start + marker.len()..];
+    let value_start = rest
+        .windows(crlf2.len())
+        .position(|window| window == crlf2)
+        .map(|index| index + crlf2.len())
+        .or_else(|| {
+            rest.windows(lf2.len())
+                .position(|window| window == lf2)
+                .map(|index| index + lf2.len())
+        })?;
+    let value = &rest[value_start..];
+    let end = value
+        .windows(crlf.len())
+        .position(|window| window == crlf)
+        .or_else(|| value.iter().position(|byte| *byte == b'\n'))
+        .unwrap_or(value.len());
+    String::from_utf8(value[..end].to_vec()).ok()
+}
+
+fn percent_decode(value: &str) -> String {
+    let value = value.replace('+', " ");
+    let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%'
+            && index + 2 < bytes.len()
+            && let Ok(pair) = std::str::from_utf8(&bytes[index + 1..index + 3])
+            && let Ok(byte) = u8::from_str_radix(pair, 16)
+        {
+            out.push(byte);
+            index += 3;
+            continue;
+        }
+        out.push(bytes[index]);
+        index += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn constant_time_eq(left: &str, right: &str) -> bool {
+    if left.len() != right.len() {
+        return false;
+    }
+    left.bytes()
+        .zip(right.bytes())
+        .fold(0u8, |acc, (a, b)| acc | (a ^ b))
+        == 0
+}
+
+/// Inject login/logout chrome, the admin link and CSRF fields into rendered
+/// HTML. Responses are small server-rendered pages, so buffering is cheap.
+pub async fn chrome(request: Request, next: Next) -> Response {
+    let path = request.uri().path().to_string();
+    let response = next.run(request).await;
+    let Some(principal) = response.extensions().get::<AuthPrincipal>().cloned() else {
+        return response;
+    };
+    let is_html = response
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.starts_with("text/html"));
+    if !is_html {
+        return response;
+    }
+
+    let (mut parts, body) = response.into_parts();
+    let Ok(bytes) = to_bytes(body, 64 * 1024 * 1024).await else {
+        return Response::from_parts(parts, Body::empty());
+    };
+    let Ok(mut html) = String::from_utf8(bytes.to_vec()) else {
+        return Response::from_parts(parts, Body::from(bytes));
+    };
+
+    html = html.replace("<!--auth-head-->", &auth_head_fragment(&principal));
+    html = html.replace(
+        "<!--auth-admin-nav-->",
+        &admin_nav_fragment(&principal, &path),
+    );
+    html = html.replace(
+        "<!--auth-subnav-admin-->",
+        &subnav_admin_fragment(&principal, &path),
+    );
+    if principal.via == AuthVia::Session
+        && let Some(csrf) = principal.csrf.as_deref()
+    {
+        html = inject_csrf(&html, csrf);
+    }
+
+    parts.headers.remove(header::CONTENT_LENGTH);
+    Response::from_parts(parts, Body::from(html))
+}
+
+fn auth_head_fragment(principal: &AuthPrincipal) -> String {
+    if principal.authenticated {
+        let name = escape_html(&principal.name);
+        let role = escape_html(principal.role.as_str());
+        let csrf = principal.csrf.as_deref().unwrap_or_default();
+        format!(
+            "<span class=\"head-user\" title=\"{role}\"><svg class=\"i\"><use href=\"#i-user\"/></svg><span class=\"who\">{name}</span></span>\
+             <form method=\"post\" action=\"/logout\" class=\"head-user\"><input type=\"hidden\" name=\"csrf_token\" value=\"{csrf}\"><button class=\"btn btn-ghost btn-sm\" type=\"submit\">Log out</button></form>"
+        )
+    } else {
+        "<a class=\"head-user\" href=\"/login\"><svg class=\"i\"><use href=\"#i-lock\"/></svg><span class=\"who\">Log in</span></a>".to_string()
+    }
+}
+
+fn admin_nav_fragment(principal: &AuthPrincipal, path: &str) -> String {
+    if !principal.is_admin() {
+        return String::new();
+    }
+    let current = if path == "/admin" || path.starts_with("/admin/") {
+        " aria-current=\"page\""
+    } else {
+        ""
+    };
+    format!(
+        "<a href=\"/admin\"{current}><svg class=\"i\"><use href=\"#i-dash\"/></svg><span>Admin</span></a>"
+    )
+}
+
+fn subnav_admin_fragment(principal: &AuthPrincipal, path: &str) -> String {
+    if !principal.is_admin() {
+        return String::new();
+    }
+    let users_current = if path == "/admin/users" {
+        " aria-current=\"page\""
+    } else {
+        ""
+    };
+    let takedown_current = if path == "/admin/takedowns" {
+        " aria-current=\"page\""
+    } else {
+        ""
+    };
+    format!(
+        "<a href=\"/admin/users\"{users_current}><svg class=\"i\"><use href=\"#i-users\"/></svg>Users and quotas</a>\
+         <a href=\"/admin/takedowns\"{takedown_current}><svg class=\"i\"><use href=\"#i-lock\"/></svg>Takedowns</a>"
+    )
+}
+
+/// Add a hidden CSRF field to every POST form so server-rendered forms work
+/// without touching each template.
+fn inject_csrf(html: &str, csrf: &str) -> String {
+    let marker = "<form method=\"post\"";
+    let field = format!(
+        "<input type=\"hidden\" name=\"csrf_token\" value=\"{}\">",
+        escape_html(csrf)
+    );
+    let mut out = String::with_capacity(html.len() + field.len());
+    let mut rest = html;
+    while let Some(index) = rest.find(marker) {
+        let (before, after) = rest.split_at(index);
+        out.push_str(before);
+        if let Some(end) = after.find('>') {
+            out.push_str(&after[..=end]);
+            out.push_str(&field);
+            rest = &after[end + 1..];
+        } else {
+            out.push_str(after);
+            rest = "";
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+fn escape_html(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for ch in value.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classifies_routes() {
+        assert_eq!(need_for("/", &Method::GET), Need::Read);
+        assert_eq!(need_for("/api/v1/items", &Method::POST), Need::Write);
+        assert_eq!(need_for("/admin/users", &Method::GET), Need::Admin);
+        assert_eq!(need_for("/api/v1/admin/stats", &Method::GET), Need::Admin);
+        assert_eq!(need_for("/login", &Method::POST), Need::Public);
+        assert_eq!(need_for("/logout", &Method::POST), Need::Public);
+        assert_eq!(need_for("/api/v1/auth/me", &Method::GET), Need::Auth);
+        assert_eq!(need_for("/upload", &Method::GET), Need::Write);
+    }
+
+    #[test]
+    fn injects_csrf_after_opening_form_tag() {
+        let html = "<form method=\"post\" action=\"/x\"><button>go</button></form>";
+        let out = inject_csrf(html, "abc");
+        assert!(
+            out.contains("<form method=\"post\" action=\"/x\"><input type=\"hidden\" name=\"csrf_token\" value=\"abc\">")
+        );
+    }
+
+    #[test]
+    fn escapes_user_names() {
+        assert_eq!(escape_html("<b>&"), "&lt;b&gt;&amp;");
+    }
 }

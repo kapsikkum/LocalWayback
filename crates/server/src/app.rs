@@ -66,9 +66,12 @@ pub fn build_app(state: Arc<AppState>, settings: &ServeSettings) -> Router {
         api = api.merge(localwayback_admin::router(admin_state));
     }
 
-    let html = localwayback_ui::router(state);
+    let html = localwayback_ui::router(state.clone());
     api.merge(html)
-        .layer(middleware::from_fn(crate::auth::placeholder))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            crate::auth::middleware,
+        ))
         .layer(DefaultBodyLimit::max(settings.body_limit_bytes))
         .layer(RequestBodyLimitLayer::new(settings.body_limit_bytes))
         .layer(TimeoutLayer::with_status_code(
@@ -76,6 +79,7 @@ pub fn build_app(state: Arc<AppState>, settings: &ServeSettings) -> Router {
             settings.request_timeout,
         ))
         .layer(TraceLayer::new_for_http())
+        .layer(middleware::from_fn(crate::auth::chrome))
 }
 
 async fn healthz(State(state): State<Arc<AppState>>) -> Response {
@@ -184,8 +188,8 @@ pub async fn serve(
         })?;
     if !state.auth_enabled {
         warn!(
-            "auth.enabled = false: mutating /api/v1 routes are unauthenticated \
-             (middleware slot is ready)"
+            "auth.enabled = false: single-operator mode, every caller acts as admin; \
+             config validation only allows this on a loopback bind"
         );
     }
     if state.config.admin.enabled && !state.auth_enabled {
@@ -217,7 +221,17 @@ pub async fn serve(
                         continue;
                     }
                 };
-                let service = hyper_util::service::TowerToHyperService::new(app.clone());
+                let peer_ip = peer.ip();
+                let inner = hyper_util::service::TowerToHyperService::new(app.clone());
+                let service = hyper::service::service_fn(
+                    move |mut request: hyper::Request<hyper::body::Incoming>| {
+                        request
+                            .extensions_mut()
+                            .insert(localwayback_auth::PeerAddr(peer_ip));
+                        let inner = inner.clone();
+                        async move { hyper::service::Service::call(&inner, request).await }
+                    },
+                );
                 let connection = builder.serve_connection_with_upgrades(
                     hyper_util::rt::TokioIo::new(stream),
                     service,
@@ -315,10 +329,16 @@ mod tests {
             )
             .await
             .expect("response");
-        assert_eq!(response.status(), StatusCode::OK);
+        let status = response.status();
         let body = axum::body::to_bytes(response.into_body(), 64 * 1024)
             .await
             .expect("body");
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "readyz body: {}",
+            String::from_utf8_lossy(&body)
+        );
         let json: serde_json::Value = serde_json::from_slice(&body).expect("json");
         assert_eq!(json["ready"], true);
         assert_eq!(json["db_ok"], true);

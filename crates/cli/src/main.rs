@@ -12,7 +12,7 @@ use localwayback_app::preview::build_preview_service;
 use localwayback_core::config::Config;
 use localwayback_core::db;
 use localwayback_core::jobs::{JobQueue, JobRegistry, JobRunner, RunnerConfig};
-use localwayback_core::repos::{collections, replicas, tiers};
+use localwayback_core::repos::{collections, replicas, tiers, users};
 use localwayback_core::search;
 use localwayback_ingest::jobs::register_ingest_jobs;
 use localwayback_ingest::{ImportOptions, IngestService, import_dir};
@@ -79,6 +79,50 @@ enum Command {
     Config {
         #[command(subcommand)]
         command: ConfigCommand,
+    },
+    /// Manage local accounts.
+    User {
+        #[command(subcommand)]
+        command: UserCommand,
+    },
+    /// Manage API bearer tokens.
+    Token {
+        #[command(subcommand)]
+        command: TokenCommand,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum UserCommand {
+    /// Create an account. Prompts for a password on the terminal.
+    Add {
+        username: String,
+        /// admin | curator | uploader | viewer
+        #[arg(long, default_value = "viewer")]
+        role: String,
+    },
+    /// Replace a password. Prompts on the terminal.
+    Passwd { username: String },
+    /// List accounts without password material.
+    List,
+    /// Disable an account and revoke its sessions.
+    Disable { username: String },
+}
+
+#[derive(Debug, Subcommand)]
+enum TokenCommand {
+    /// Create a bearer token. The secret is printed once.
+    Create {
+        #[arg(long)]
+        user: String,
+        #[arg(long)]
+        name: String,
+        /// Comma-separated: read, write, admin
+        #[arg(long, default_value = "read")]
+        scopes: String,
+        /// Lifetime in days; omit for a non-expiring token.
+        #[arg(long)]
+        expires_days: Option<u64>,
     },
 }
 
@@ -214,6 +258,24 @@ async fn run() -> Result<()> {
         Command::Config {
             command: ConfigCommand::Check,
         } => config_check(cli.config.as_deref()),
+        Command::User { command } => match command {
+            UserCommand::Add { username, role } => {
+                user_add(cli.config.as_deref(), &username, &role).await
+            }
+            UserCommand::Passwd { username } => user_passwd(cli.config.as_deref(), &username).await,
+            UserCommand::List => user_list(cli.config.as_deref()).await,
+            UserCommand::Disable { username } => {
+                user_disable(cli.config.as_deref(), &username).await
+            }
+        },
+        Command::Token { command } => match command {
+            TokenCommand::Create {
+                user,
+                name,
+                scopes,
+                expires_days,
+            } => token_create(cli.config.as_deref(), &user, &name, &scopes, expires_days).await,
+        },
     }
 }
 
@@ -309,7 +371,8 @@ async fn serve(config_path: Option<&Path>, bind_override: Option<String>) -> Res
 
     if !config.auth.enabled {
         warn!(
-            "auth.enabled = false: mutating /api/v1 routes are unauthenticated (middleware slot is ready)"
+            "auth.enabled = false: single-operator mode, every caller acts as admin; \
+             config validation only allows this on a loopback bind"
         );
     }
     let ingest = IngestService::new(
@@ -668,6 +731,161 @@ fn config_check(config_path: Option<&Path>) -> Result<()> {
         );
     }
     Ok(())
+}
+
+async fn user_add(config_path: Option<&Path>, username: &str, role: &str) -> Result<()> {
+    let config = load_config(config_path)?;
+    prepare_dirs(&config)?;
+    let pool = open_pool(&config).await?;
+    let role: localwayback_core::domain::UserRole = role
+        .parse()
+        .map_err(|err: localwayback_core::CoreError| anyhow!("{err}"))?;
+
+    let password = prompt_password("Password")?;
+    let confirm = prompt_password("Confirm password")?;
+    if password != confirm {
+        bail!("passwords do not match");
+    }
+    let hash = localwayback_auth::hash_password(&password)
+        .map_err(|err| anyhow!("{err}"))?
+        .into_string();
+    let id = users::create(&pool, username, Some(&hash), role.as_str()).await?;
+    println!("created user {username} ({}) id={id}", role.as_str());
+    println!("password: set. It was never written to disk in plaintext.");
+    Ok(())
+}
+
+async fn user_passwd(config_path: Option<&Path>, username: &str) -> Result<()> {
+    let config = load_config(config_path)?;
+    prepare_dirs(&config)?;
+    let pool = open_pool(&config).await?;
+    let user = users::get_by_username(&pool, username)
+        .await?
+        .ok_or_else(|| anyhow!("user {username:?} does not exist"))?;
+    let password = prompt_password("New password")?;
+    let confirm = prompt_password("Confirm new password")?;
+    if password != confirm {
+        bail!("passwords do not match");
+    }
+    let hash = localwayback_auth::hash_password(&password)
+        .map_err(|err| anyhow!("{err}"))?
+        .into_string();
+    users::set_password(&pool, username, &hash).await?;
+    localwayback_auth::delete_sessions_for_user(&pool, &user.id).await?;
+    println!("password updated for {username}; existing sessions were revoked");
+    Ok(())
+}
+
+async fn user_list(config_path: Option<&Path>) -> Result<()> {
+    let config = load_config(config_path)?;
+    prepare_dirs(&config)?;
+    let pool = open_pool(&config).await?;
+    let rows = users::list(&pool).await?;
+    if rows.is_empty() {
+        println!("no users");
+        return Ok(());
+    }
+    println!(
+        "{:<26} {:<24} {:<9} {:<8} last_login",
+        "id", "username", "role", "disabled"
+    );
+    for user in rows {
+        println!(
+            "{:<26} {:<24} {:<9} {:<8} {}",
+            user.id,
+            user.username,
+            user.role,
+            if user.disabled { "yes" } else { "no" },
+            user.last_login_at
+                .map(|ms| ms.to_string())
+                .unwrap_or_else(|| "-".to_string())
+        );
+    }
+    Ok(())
+}
+
+async fn user_disable(config_path: Option<&Path>, username: &str) -> Result<()> {
+    let config = load_config(config_path)?;
+    prepare_dirs(&config)?;
+    let pool = open_pool(&config).await?;
+    let user = users::get_by_username(&pool, username)
+        .await?
+        .ok_or_else(|| anyhow!("user {username:?} does not exist"))?;
+    users::set_disabled(&pool, username, true).await?;
+    localwayback_auth::delete_sessions_for_user(&pool, &user.id).await?;
+    println!("disabled {username}; its sessions were revoked");
+    Ok(())
+}
+
+async fn token_create(
+    config_path: Option<&Path>,
+    username: &str,
+    name: &str,
+    scopes: &str,
+    expires_days: Option<u64>,
+) -> Result<()> {
+    let config = load_config(config_path)?;
+    prepare_dirs(&config)?;
+    let pool = open_pool(&config).await?;
+    let user = users::get_by_username(&pool, username)
+        .await?
+        .ok_or_else(|| anyhow!("user {username:?} does not exist"))?;
+    let scopes: Vec<String> = scopes
+        .split(',')
+        .map(str::trim)
+        .filter(|scope| !scope.is_empty())
+        .map(str::to_string)
+        .collect();
+    let expires_at = expires_days.map(|days| {
+        localwayback_core::ids::now_ms().saturating_add(
+            i64::try_from(days)
+                .unwrap_or(i64::MAX / 86_400_000)
+                .saturating_mul(86_400_000),
+        )
+    });
+    let created =
+        localwayback_auth::create_token(&pool, &user.id, name, &scopes, expires_at).await?;
+    println!("token id: {}", created.id);
+    println!("scopes: {}", created.scopes.join(","));
+    println!("token (shown once, store it now):");
+    println!("{}", created.token);
+    Ok(())
+}
+
+/// Read a password without echoing it when stdin is a terminal. Piped stdin is
+/// accepted so provisioning scripts can avoid argv entirely.
+fn prompt_password(label: &str) -> Result<String> {
+    use std::io::{IsTerminal, Write};
+
+    let stdin = std::io::stdin();
+    if !stdin.is_terminal() {
+        let mut line = String::new();
+        std::io::BufRead::read_line(&mut stdin.lock(), &mut line)?;
+        return Ok(line.trim_end_matches(['\r', '\n']).to_string());
+    }
+
+    eprint!("{label}: ");
+    std::io::stderr().flush()?;
+    let fd = libc::STDIN_FILENO;
+    let mut term: libc::termios = unsafe { std::mem::zeroed() };
+    let restore = unsafe { libc::tcgetattr(fd, &mut term) } == 0;
+    let original = term;
+    if restore {
+        term.c_lflag &= !(libc::ECHO as libc::tcflag_t);
+        unsafe {
+            libc::tcsetattr(fd, libc::TCSAFLUSH, &term);
+        }
+    }
+    let mut line = String::new();
+    let result = std::io::BufRead::read_line(&mut stdin.lock(), &mut line);
+    if restore {
+        unsafe {
+            libc::tcsetattr(fd, libc::TCSAFLUSH, &original);
+        }
+    }
+    eprintln!();
+    result?;
+    Ok(line.trim_end_matches(['\r', '\n']).to_string())
 }
 
 fn spawn_signal_handler(shutdown: CancellationToken) -> tokio::task::JoinHandle<()> {

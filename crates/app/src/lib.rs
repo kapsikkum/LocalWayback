@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 pub mod jobs;
 pub mod preview;
 
+use localwayback_auth::AuthService;
 use localwayback_core::config::Config;
 use localwayback_core::ids::now_ms;
 use localwayback_core::jobs::JobQueue;
@@ -27,6 +28,8 @@ pub struct AppState {
     pub config: Arc<Config>,
     pub data_dir: PathBuf,
     pub auth_enabled: bool,
+    /// Password, session, token and login-rate-limit state.
+    pub auth: Arc<AuthService>,
     pub started_at_ms: i64,
     pub metrics: Metrics,
     /// The process-local job queue when the caller started one.
@@ -47,6 +50,12 @@ impl AppState {
         jobs: Option<Arc<JobQueue>>,
         previews: Option<Arc<PreviewService>>,
     ) -> Arc<Self> {
+        let auth = AuthService::new(
+            pool.clone(),
+            config.auth.clone(),
+            config.server.base_url.clone(),
+            config.server.public_read,
+        );
         Arc::new(Self {
             pool,
             router,
@@ -54,6 +63,7 @@ impl AppState {
             config,
             data_dir,
             auth_enabled,
+            auth,
             started_at_ms: now_ms(),
             metrics: Metrics::default(),
             jobs,

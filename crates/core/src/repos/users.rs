@@ -5,7 +5,7 @@ use sqlx::SqlitePool;
 use crate::error::{CoreError, Result};
 use crate::ids::{new_id, now_ms};
 
-#[derive(Debug, Clone, sqlx::FromRow)]
+#[derive(Clone, sqlx::FromRow)]
 pub struct UserRecord {
     pub id: String,
     pub username: String,
@@ -17,6 +17,29 @@ pub struct UserRecord {
     pub disabled: bool,
     pub created_at: i64,
     pub last_login_at: Option<i64>,
+}
+
+impl std::fmt::Debug for UserRecord {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("UserRecord")
+            .field("id", &self.id)
+            .field("username", &self.username)
+            .field(
+                "password_hash",
+                &self.password_hash.as_ref().map(|_| "<redacted>"),
+            )
+            .field("role", &self.role)
+            .field("quota_bytes", &self.quota_bytes)
+            .field("used_bytes", &self.used_bytes)
+            .field(
+                "totp_secret",
+                &self.totp_secret.as_ref().map(|_| "<redacted>"),
+            )
+            .field("disabled", &self.disabled)
+            .field("created_at", &self.created_at)
+            .field("last_login_at", &self.last_login_at)
+            .finish()
+    }
 }
 
 pub async fn create(
@@ -92,4 +115,40 @@ pub async fn count(pool: &SqlitePool) -> Result<i64> {
         .fetch_one(pool)
         .await?;
     Ok(count)
+}
+
+/// Replace a user's Argon2id PHC string.
+pub async fn set_password(pool: &SqlitePool, username: &str, password_hash: &str) -> Result<()> {
+    let result = sqlx::query("UPDATE users SET password_hash = ? WHERE username = ?")
+        .bind(password_hash)
+        .bind(username)
+        .execute(pool)
+        .await?;
+    if result.rows_affected() == 0 {
+        return Err(CoreError::NotFound(format!("user {username:?}")));
+    }
+    Ok(())
+}
+
+/// Enable or disable an account.
+pub async fn set_disabled(pool: &SqlitePool, username: &str, disabled: bool) -> Result<()> {
+    let result = sqlx::query("UPDATE users SET disabled = ? WHERE username = ?")
+        .bind(disabled)
+        .bind(username)
+        .execute(pool)
+        .await?;
+    if result.rows_affected() == 0 {
+        return Err(CoreError::NotFound(format!("user {username:?}")));
+    }
+    Ok(())
+}
+
+/// Record a successful login.
+pub async fn mark_login(pool: &SqlitePool, user_id: &str) -> Result<()> {
+    sqlx::query("UPDATE users SET last_login_at = ? WHERE id = ?")
+        .bind(now_ms())
+        .bind(user_id)
+        .execute(pool)
+        .await?;
+    Ok(())
 }

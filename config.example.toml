@@ -10,6 +10,10 @@
 
 [server]
 bind = "127.0.0.1:8420"
+# Public origin, used for Secure cookies behind a TLS proxy.
+base_url = "http://127.0.0.1:8420"
+# Allow anonymous reads while auth is enabled (per-item visibility still applies).
+public_read = true
 workers = 4
 request_body_limit_bytes = 16_777_216
 header_read_timeout_secs = 15
@@ -74,10 +78,14 @@ level = "info"      # applied in Phase 2; LW_LOG/RUST_LOG currently wins
 format = "pretty"   # pretty | json
 
 [auth]
-# Phase 2 has no auth middleware. `true` is rejected at startup with a clear
-# error; the API is unauthenticated only while this stays false (a warning is
-# logged at startup). Phase 3 mounts real session/token middleware here.
-enabled = false
+# true enables cookie sessions, bearer tokens and role checks. false keeps the
+# single-operator mode (every caller acts as admin) and is only accepted when
+# bind is a loopback address. Create the first account with
+# `localwayback user add --role admin`.
+enabled = true
+session_idle_hours = 72
+session_absolute_days = 30
+login_attempts_per_minute = 10
 
 [admin]
 # The admin console and `/api/v1/admin` are enabled by default for local,
