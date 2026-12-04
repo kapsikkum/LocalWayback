@@ -87,6 +87,8 @@ pub struct GitRepo {
     pub threads: Vec<ThreadRow>,
     pub commits: Vec<CommitRow>,
     pub replicas: Vec<Replica>,
+    pub wiki_pages: Vec<RepoWikiPage>,
+    pub wiki_href: &'static str,
 }
 
 #[derive(Serialize)]
@@ -96,6 +98,12 @@ pub struct Tabs {
     pub pulls: u32,
     pub releases: u32,
     pub wiki: u32,
+}
+
+#[derive(Serialize)]
+pub struct RepoWikiPage {
+    pub name: &'static str,
+    pub href: &'static str,
 }
 
 #[derive(Serialize)]
@@ -754,6 +762,33 @@ fn git_repo() -> GitRepo {
                 verified_at: "2026-11-29 22:41",
             },
         ],
+        wiki_pages: vec![
+            RepoWikiPage {
+                name: "Installation",
+                href: "/git/github/mrk-dev/zinepress/wiki/installation",
+            },
+            RepoWikiPage {
+                name: "Scanning workflow",
+                href: "/git/github/mrk-dev/zinepress/wiki/scanning-workflow",
+            },
+            RepoWikiPage {
+                name: "Colour management",
+                href: "/git/github/mrk-dev/zinepress/wiki/colour-management",
+            },
+            RepoWikiPage {
+                name: "Troubleshooting",
+                href: "/git/github/mrk-dev/zinepress/wiki/troubleshooting",
+            },
+            RepoWikiPage {
+                name: "Licensing FAQ",
+                href: "/git/github/mrk-dev/zinepress/wiki/licensing-faq",
+            },
+            RepoWikiPage {
+                name: "Contributor guide",
+                href: "/git/github/mrk-dev/zinepress/wiki/contributor-guide",
+            },
+        ],
+        wiki_href: "/git/github/mrk-dev/zinepress/wiki/installation",
     }
 }
 

@@ -185,3 +185,45 @@ pub struct ThreadSyncOutcome {
     pub not_modified: bool,
     pub next_cursor: Option<String>,
 }
+
+/// Result of mirroring `<owner>/<repo>.wiki.git`. `available = false` means the
+/// upstream has no wiki (or it could not be reached); that is recorded in
+/// `git_sync_state` and never fails the repository sync.
+#[derive(Debug, Clone, Default)]
+pub struct WikiSyncOutcome {
+    pub available: bool,
+    pub pages: usize,
+    pub updated: usize,
+    pub vanished: usize,
+    pub missing_reason: Option<String>,
+}
+
+/// A deterministic positive 63-bit number for a name. Used where the provider
+/// has no stable local ordinal (wiki pages) and as a release-id fallback.
+pub fn stable_local_number(text: &str) -> i64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in text.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    let positive = hash & 0x7fff_ffff_ffff_ffff;
+    if positive == 0 { 1 } else { positive as i64 }
+}
+
+/// A URL-safe, case-insensitive slug for a wiki page name.
+pub fn wiki_slug(name: &str) -> String {
+    let mut slug = String::new();
+    let mut pending_dash = false;
+    for ch in name.chars().flat_map(char::to_lowercase) {
+        if ch.is_ascii_alphanumeric() || ch == '_' || ch == '.' {
+            if pending_dash && !slug.is_empty() {
+                slug.push('-');
+            }
+            pending_dash = false;
+            slug.push(ch);
+        } else {
+            pending_dash = true;
+        }
+    }
+    slug
+}

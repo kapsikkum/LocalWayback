@@ -9,6 +9,7 @@ publish = false
 description = "LocalWayback server-rendered archive UI"
 
 [dependencies]
+ammonia = "4"
 askama.workspace = true
 axum.workspace = true
 bytes.workspace = true
@@ -25,6 +26,7 @@ localwayback-preview = { path = "../preview" }
 localwayback-storage = { path = "../storage" }
 localwayback-torrent = { path = "../torrent" }
 mime_guess.workspace = true
+pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
 rust-embed.workspace = true
 serde.workspace = true
 serde_json.workspace = true

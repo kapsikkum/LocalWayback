@@ -3,6 +3,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -471,6 +472,283 @@ async fn oversized_attachment_is_skipped_with_reason() {
         attachments[0].skip_reason
     );
     assert!(attachments[0].blob_hash.is_none());
+}
+
+#[derive(Clone)]
+struct ReleaseMock {
+    body: Arc<Mutex<Value>>,
+    requests: Arc<AtomicUsize>,
+    etag: bool,
+}
+
+async fn mock_releases(State(mock): State<ReleaseMock>, headers: HeaderMap) -> Response {
+    mock.requests.fetch_add(1, Ordering::SeqCst);
+    if mock.etag
+        && headers
+            .get(header::IF_NONE_MATCH)
+            .and_then(|value| value.to_str().ok())
+            == Some("\"rel-1\"")
+    {
+        return StatusCode::NOT_MODIFIED.into_response();
+    }
+    let body = mock.body.lock().unwrap().clone();
+    let mut response = Json(body).into_response();
+    if mock.etag {
+        response
+            .headers_mut()
+            .insert(header::ETAG, "\"rel-1\"".parse().unwrap());
+    }
+    response
+}
+
+async fn release_server(body: Value, etag: bool) -> (String, Arc<Mutex<Value>>, Arc<AtomicUsize>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base = format!("http://{addr}");
+    let body = Arc::new(Mutex::new(body));
+    let requests = Arc::new(AtomicUsize::new(0));
+    let mock = ReleaseMock {
+        body: body.clone(),
+        requests: requests.clone(),
+        etag,
+    };
+    let app = Router::new()
+        .route("/repos/acme/widgets/releases", get(mock_releases))
+        .with_state(mock);
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    (base, body, requests)
+}
+
+fn release_payload(id: i64, name: &str, body: &str) -> Value {
+    json!([{
+        "id": id,
+        "tag_name": name,
+        "name": name,
+        "body": body,
+        "draft": false,
+        "prerelease": false,
+        "author": { "login": "octocat" },
+        "created_at": "2026-01-01T00:00:00Z",
+        "published_at": "2026-01-02T00:00:00Z",
+        "assets": [{
+            "name": "widgets.tar.gz",
+            "size": 128,
+            "content_type": "application/gzip",
+            "browser_download_url": "https://github.com/acme/widgets/releases/download/v1/widgets.tar.gz"
+        }]
+    }])
+}
+
+async fn enable_source_options(env: &Env, repo_id: &str, options: &str) {
+    let repo = store::get_repo(&env.pool, repo_id)
+        .await
+        .expect("repo")
+        .expect("repo row");
+    sqlx::query("UPDATE git_sources SET options_json = ? WHERE id = ?")
+        .bind(options)
+        .bind(&repo.source_id)
+        .execute(&env.pool)
+        .await
+        .expect("options");
+}
+
+#[tokio::test]
+async fn releases_are_opt_in_upserted_and_flagged_when_vanished() {
+    let (base, body, requests) =
+        release_server(release_payload(5001, "v1.0.0", "Notes"), false).await;
+    let env = env(Some(base)).await;
+    let (repo_id, _) = env
+        .service
+        .add_repository("https://github.com/acme/widgets", "gh")
+        .await
+        .unwrap();
+
+    // The shipped options leave releases off: no HTTP request at all.
+    let outcome = env.service.sync_releases(&repo_id).await.expect("disabled");
+    assert_eq!(requests.load(Ordering::SeqCst), 0);
+    assert_eq!(outcome.fetched, 0);
+    assert!(
+        store::threads(&env.pool, &repo_id, "release")
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    enable_source_options(&env, &repo_id, r#"{"include_releases":true}"#).await;
+    let first = env.service.sync_releases(&repo_id).await.expect("sync");
+    assert_eq!(first.fetched, 1);
+    assert_eq!(first.attachments_skipped, 1, "asset over the 64 byte cap");
+    assert_eq!(requests.load(Ordering::SeqCst), 1);
+    let thread = store::thread_by_number(&env.pool, &repo_id, "release", 5001)
+        .await
+        .unwrap()
+        .expect("release row");
+    assert_eq!(thread.title, "v1.0.0");
+    assert_eq!(thread.state.as_deref(), Some("published"));
+    assert_eq!(thread.author.as_deref(), Some("octocat"));
+    let assets = store::thread_attachments(&env.pool, &thread.id)
+        .await
+        .unwrap();
+    assert_eq!(assets.len(), 1);
+    assert_eq!(assets[0].status, "skipped");
+    assert_eq!(assets[0].filename, "widgets.tar.gz");
+    assert!(assets[0].blob_hash.is_none());
+
+    *body.lock().unwrap() = release_payload(5001, "v1.0.0", "Updated notes");
+    let second = env.service.sync_releases(&repo_id).await.expect("update");
+    assert_eq!(second.fetched, 1);
+    let updated = store::thread_by_number(&env.pool, &repo_id, "release", 5001)
+        .await
+        .unwrap()
+        .expect("release row");
+    assert_eq!(updated.body_md.as_deref(), Some("Updated notes"));
+    assert_eq!(
+        store::threads(&env.pool, &repo_id, "release")
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+
+    *body.lock().unwrap() = json!([]);
+    let third = env.service.sync_releases(&repo_id).await.expect("vanish");
+    assert_eq!(third.vanished, 1);
+    let vanished = store::thread_by_number(&env.pool, &repo_id, "release", 5001)
+        .await
+        .unwrap()
+        .expect("kept release");
+    assert_eq!(vanished.vanished_upstream, 1);
+    assert_eq!(vanished.title, "v1.0.0");
+}
+
+#[tokio::test]
+async fn release_etag_prevents_a_second_payload() {
+    let (base, _body, requests) =
+        release_server(release_payload(5002, "v2.0.0", "Notes"), true).await;
+    let env = env(Some(base)).await;
+    let (repo_id, _) = env
+        .service
+        .add_repository("https://github.com/acme/widgets", "gh")
+        .await
+        .unwrap();
+    enable_source_options(&env, &repo_id, r#"{"include_releases":true}"#).await;
+    env.service.sync_releases(&repo_id).await.expect("first");
+    let second = env.service.sync_releases(&repo_id).await.expect("second");
+    assert!(second.not_modified);
+    assert_eq!(requests.load(Ordering::SeqCst), 2);
+}
+
+fn fixture_wiki(base: &Path) -> (PathBuf, PathBuf) {
+    let work = base.join("wikisrc");
+    std::fs::create_dir_all(&work).expect("wiki work");
+    run(&work, &["init", "--initial-branch=main"]);
+    run(
+        &work,
+        &["config", "user.email", "archivist@example.invalid"],
+    );
+    run(&work, &["config", "user.name", "Archivist"]);
+    std::fs::write(work.join("Home.md"), "# Home\n\nWelcome.\n").unwrap();
+    std::fs::write(work.join("Installation.md"), "# Install\n\nRun it.\n").unwrap();
+    std::fs::write(work.join("_Sidebar.md"), "- navigation\n").unwrap();
+    run(&work, &["add", "."]);
+    run(&work, &["commit", "-m", "wiki pages"]);
+    let bare = base.join("repo.wiki.git");
+    run(
+        base,
+        &[
+            "clone",
+            "--bare",
+            work.to_str().unwrap(),
+            bare.to_str().unwrap(),
+        ],
+    );
+    (work, bare)
+}
+
+#[tokio::test]
+async fn wiki_pages_are_indexed_with_stable_numbers_and_a_missing_wiki_is_harmless() {
+    let base = tempfile::tempdir().expect("base");
+    let (work, bare) = fixture_wiki(base.path());
+    let env = env(None).await;
+    let (repo_id, _) = env
+        .service
+        .add_repository(base.path().join("repo").to_str().unwrap(), "fixtures")
+        .await
+        .unwrap();
+    enable_source_options(&env, &repo_id, r#"{"include_wiki":true}"#).await;
+
+    let first = env.service.sync_wiki(&repo_id).await.expect("wiki");
+    assert!(first.available);
+    assert_eq!(first.pages, 2, "top-level .md pages, no _Sidebar");
+    let home = store::wiki_page_by_slug(&env.pool, &repo_id, "home")
+        .await
+        .unwrap()
+        .expect("home page");
+    assert_eq!(home.title, "Home");
+    assert!(
+        home.body_md
+            .as_deref()
+            .unwrap_or_default()
+            .contains("Welcome")
+    );
+    let home_number = home.number;
+
+    std::fs::write(work.join("Zzz.md"), "# Last\n").unwrap();
+    run(&work, &["add", "."]);
+    run(&work, &["commit", "-m", "add page"]);
+    run(&work, &["push", bare.to_str().unwrap(), "main"]);
+    let second = env.service.sync_wiki(&repo_id).await.expect("wiki again");
+    assert_eq!(second.pages, 3);
+    let still_home = store::wiki_page_by_slug(&env.pool, &repo_id, "home")
+        .await
+        .unwrap()
+        .expect("home page");
+    assert_eq!(
+        still_home.number, home_number,
+        "page numbering must be stable"
+    );
+
+    // A repository with no wiki is recorded and does not fail.
+    let missing = env
+        .service
+        .add_repository(base.path().join("no-wiki").to_str().unwrap(), "fixtures")
+        .await
+        .unwrap();
+    enable_source_options(&env, &missing.0, r#"{"include_wiki":true}"#).await;
+    let outcome = env
+        .service
+        .sync_wiki(&missing.0)
+        .await
+        .expect("missing wiki");
+    assert!(!outcome.available);
+    assert!(outcome.missing_reason.is_some());
+    let state = store::sync_state(&env.pool, &missing.0, "wiki")
+        .await
+        .unwrap();
+    assert_eq!(state.last_status.as_deref(), Some("missing"));
+}
+
+#[test]
+fn wiki_numbers_and_slugs_are_deterministic() {
+    assert_eq!(
+        localwayback_git::stable_local_number("Home"),
+        localwayback_git::stable_local_number("Home")
+    );
+    assert!(localwayback_git::stable_local_number("Home") > 0);
+    assert_ne!(
+        localwayback_git::stable_local_number("Home"),
+        localwayback_git::stable_local_number("Installation")
+    );
+    assert_eq!(
+        localwayback_git::wiki_slug("Scanning workflow"),
+        "scanning-workflow"
+    );
+    assert_eq!(
+        localwayback_git::wiki_slug("Licensing FAQ"),
+        "licensing-faq"
+    );
 }
 
 #[test]

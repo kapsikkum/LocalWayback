@@ -31,6 +31,22 @@ All notable changes to LocalWayback are recorded here. Phases follow `PLAN.md`
   reconstruction, two-loss recovery, three-loss refusal, shard padding, missing
   data/parity shard repair, corruption detection, source restoration, delete,
   disabled path and job dry-run/failure.
+## Unreleased — git releases and wiki
+
+### Added — releases and wiki archival
+- `git sync --releases` archives GitHub releases into `git_threads`
+  (`kind='release'`) with provider ids, raw JSON, draft/prerelease/published
+  state and conditional requests; asset downloads honour the existing byte cap
+  and host allowlist, and skipped assets keep their name/size/URL.
+- `git sync --wiki` mirrors `<owner>/<repo>.wiki.git` and lists top-level
+  `*.md` pages as `kind='wiki_page'` with stable page numbers and slugs. A
+  missing wiki is recorded in `git_sync_state` and never fails the repo sync.
+- `/git/{source}/{owner}/{repo}/releases` and `/wiki/{page}` now read real rows
+  with sanitised Markdown, honest empty/404 states, and real release/wiki tab
+  and `/git` index counts.
+- Tests: release opt-in/no-HTTP, upsert/update/vanished, ETag reuse, wiki page
+  numbering/slugs, missing wiki, UI empty state, release-body sanitisation and
+  tab counts. ee16287 (Archive git releases and wiki pages)
 
 ## Unreleased — Wayback replay
 

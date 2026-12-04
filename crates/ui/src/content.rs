@@ -11,6 +11,7 @@ use localwayback_app::AppState;
 use localwayback_torrent::gate;
 
 use askama::Template;
+use askama::filters::Safe;
 use axum::{
     Router,
     body::Body,
@@ -23,13 +24,15 @@ use axum::{
 use localwayback_core::domain::Origin;
 use localwayback_core::ids::new_id;
 use localwayback_core::repos::replicas;
-use localwayback_git::{browse, store as git_store};
+use localwayback_git::{browse, store as git_store, wiki_slug};
 use localwayback_ingest::IngestRequest;
 use rust_embed::RustEmbed;
 use tokio_util::io::ReaderStream;
 use tower_http::set_header::SetResponseHeaderLayer;
 
 use serde::Serialize;
+
+use pulldown_cmark::{Options as MdOptions, Parser as MdParser, html as md_html};
 
 use fixture_data::{ContentState as Fixtures, GitRepo, Issue, Pull, Releases, Wiki};
 use localwayback_ia::{
@@ -279,6 +282,13 @@ struct LiveTabs {
 }
 
 #[derive(Serialize)]
+struct LiveWikiNav {
+    name: String,
+    href: String,
+    current: bool,
+}
+
+#[derive(Serialize)]
 struct LiveGitRepo {
     source: String,
     owner: String,
@@ -304,6 +314,8 @@ struct LiveGitRepo {
     threads: Vec<LiveThreadRow>,
     commits: Vec<LiveCommitRow>,
     replicas: Vec<LiveReplica>,
+    wiki_pages: Vec<LiveWikiNav>,
+    wiki_href: String,
 }
 
 #[derive(Serialize)]
@@ -421,6 +433,63 @@ struct LivePull {
     refs: Vec<LivePullRef>,
 }
 
+#[derive(Serialize)]
+struct LiveReleaseAsset {
+    name: String,
+    size: String,
+    state_kind: String,
+    state_label: String,
+    note: String,
+    href: String,
+}
+
+struct LiveRelease {
+    tag: String,
+    name: String,
+    published: String,
+    author: String,
+    state_kind: String,
+    state_label: String,
+    body: Safe<String>,
+    assets: Vec<LiveReleaseAsset>,
+    footer: String,
+}
+
+struct LiveReleases {
+    source: String,
+    owner: String,
+    repo: String,
+    items: Vec<LiveRelease>,
+}
+
+struct LiveWikiPage {
+    source: String,
+    owner: String,
+    repo: String,
+    title: String,
+    body: Safe<String>,
+    snapshot: String,
+    wiki_url: String,
+    pages: Vec<LiveWikiNav>,
+    page_count: u32,
+}
+
+#[derive(Template)]
+#[template(path = "content/git_releases_live.html")]
+struct LiveReleasesTmpl<'a> {
+    theme: &'static str,
+    nav: &'static str,
+    releases: &'a LiveReleases,
+}
+
+#[derive(Template)]
+#[template(path = "content/git_wiki_live.html")]
+struct LiveWikiTmpl<'a> {
+    theme: &'static str,
+    nav: &'static str,
+    wiki: &'a LiveWikiPage,
+}
+
 #[derive(Template)]
 #[template(path = "content/git_repo.html")]
 struct LiveGitRepoTmpl<'a> {
@@ -438,6 +507,8 @@ struct GitIndexRow {
     description: String,
     head: String,
     last_fetch: Option<i64>,
+    releases: i64,
+    wiki: i64,
 }
 
 #[derive(Template)]
@@ -456,9 +527,14 @@ async fn git_index(
     if let Some(app) = state.app()
         && let Ok(repos) = git_store::list_repos(&app.pool).await
     {
-        rows = repos
-            .into_iter()
-            .map(|repo| GitIndexRow {
+        for repo in repos {
+            let releases = git_store::count_threads(&app.pool, &repo.id, "release")
+                .await
+                .unwrap_or(0);
+            let wiki = git_store::count_threads(&app.pool, &repo.id, "wiki_page")
+                .await
+                .unwrap_or(0);
+            rows.push(GitIndexRow {
                 source_name: repo.source_name,
                 source_kind: repo.source_kind,
                 owner: repo.owner,
@@ -469,8 +545,10 @@ async fn git_index(
                     .map(|sha| sha.chars().take(8).collect())
                     .unwrap_or_default(),
                 last_fetch: repo.last_fetch_at,
-            })
-            .collect();
+                releases,
+                wiki,
+            });
+        }
     }
     render(GitIndexTmpl {
         theme,
@@ -493,18 +571,6 @@ struct LivePullTmpl<'a> {
     theme: &'static str,
     nav: &'static str,
     pull: &'a LivePull,
-}
-
-#[derive(Template)]
-#[template(path = "content/git_placeholder.html")]
-struct GitPlaceholderTmpl {
-    theme: &'static str,
-    nav: &'static str,
-    owner: String,
-    repo: String,
-    source: String,
-    heading: &'static str,
-    detail: &'static str,
 }
 
 const DAY: &[time::format_description::FormatItem<'static>] =
@@ -553,6 +619,33 @@ fn label_list(labels_json: &str) -> Vec<LiveLabel> {
             text,
         })
         .collect()
+}
+
+/// Render Markdown to sanitised HTML. The result is wrapped in Askama's `Safe`
+/// so the template does not escape it; ammonia removes scripts, event handlers,
+/// javascript: URLs and relative links before that.
+fn markdown_html(source: &str) -> Safe<String> {
+    let source: String = source.chars().take(1_048_576).collect();
+    if source.trim().is_empty() {
+        return Safe(String::new());
+    }
+    let mut options = MdOptions::empty();
+    options.insert(MdOptions::ENABLE_TABLES);
+    options.insert(MdOptions::ENABLE_STRIKETHROUGH);
+    options.insert(MdOptions::ENABLE_TASKLISTS);
+    options.insert(MdOptions::ENABLE_FOOTNOTES);
+    let parser = MdParser::new_ext(&source, options);
+    let mut rendered = String::new();
+    md_html::push_html(&mut rendered, parser);
+    let cleaned = ammonia::Builder::default()
+        .url_relative(ammonia::UrlRelative::Deny)
+        .clean(&rendered)
+        .to_string();
+    Safe(cleaned)
+}
+
+fn wiki_href(source: &str, owner: &str, repo: &str, slug: &str) -> String {
+    format!("/git/{source}/{owner}/{repo}/wiki/{slug}")
 }
 
 async fn find_repo(
@@ -641,10 +734,47 @@ async fn git_repo_live(
     let pulls = git_store::count_threads(&app.pool, &record.id, "pull_request")
         .await
         .unwrap_or(0);
+    let releases = git_store::count_threads(&app.pool, &record.id, "release")
+        .await
+        .unwrap_or(0);
+    let wiki = git_store::count_threads(&app.pool, &record.id, "wiki_page")
+        .await
+        .unwrap_or(0);
+    let mut wiki_pages: Vec<LiveWikiNav> = git_store::threads(&app.pool, &record.id, "wiki_page")
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .map(|thread| {
+            let slug = thread
+                .external_id
+                .clone()
+                .unwrap_or_else(|| wiki_slug(&thread.title));
+            LiveWikiNav {
+                name: thread.title,
+                href: wiki_href(&record.source_name, &record.owner, &record.name, &slug),
+                current: false,
+            }
+        })
+        .collect();
+    wiki_pages.sort_by(|left, right| {
+        left.name
+            .to_ascii_lowercase()
+            .cmp(&right.name.to_ascii_lowercase())
+    });
+    let wiki_href = wiki_pages
+        .first()
+        .map(|page| page.href.clone())
+        .unwrap_or_else(|| {
+            format!(
+                "/git/{}/{}/{}",
+                record.source_name, record.owner, record.name
+            )
+        });
     let threads = git_store::all_threads(&app.pool, &record.id)
         .await
         .unwrap_or_default()
         .into_iter()
+        .filter(|thread| thread.kind == "issue" || thread.kind == "pull_request")
         .map(|thread| {
             let gone = thread.vanished_upstream != 0;
             let (kind, state_kind, state_label) = if gone {
@@ -761,8 +891,8 @@ async fn git_repo_live(
                 .unwrap_or_default(),
             issues: u32::try_from(issues).unwrap_or(0),
             pulls: u32::try_from(pulls).unwrap_or(0),
-            releases: 0,
-            wiki: 0,
+            releases: u32::try_from(releases).unwrap_or(0),
+            wiki: u32::try_from(wiki).unwrap_or(0),
         },
         snapshots: snapshots
             .iter()
@@ -781,6 +911,8 @@ async fn git_repo_live(
         threads,
         commits,
         replicas,
+        wiki_pages,
+        wiki_href,
     };
     render(LiveGitRepoTmpl {
         theme,
@@ -1102,33 +1234,176 @@ async fn git_pull_live(
     })
 }
 
-async fn git_placeholder(
-    app: Arc<AppState>,
+async fn git_releases_live(
+    state: &ContentState,
     theme: &'static str,
     source: &str,
     owner: &str,
     repo: &str,
-    heading: &'static str,
-    detail: &'static str,
 ) -> Response {
-    if find_repo(&ContentState::live(app.clone()), source, owner, repo)
-        .await
-        .is_none()
-    {
+    let Some((app, record)) = find_repo(state, source, owner, repo).await else {
         return not_found(
             theme,
             "Repository not archived",
             "There is no snapshot for this repository in the archive.",
         );
+    };
+    let rows = git_store::threads(&app.pool, &record.id, "release")
+        .await
+        .unwrap_or_default();
+    let mut items = Vec::new();
+    for thread in rows {
+        let raw: serde_json::Value = thread
+            .raw_json
+            .as_deref()
+            .and_then(|raw| serde_json::from_str(raw).ok())
+            .unwrap_or(serde_json::Value::Null);
+        let tag = raw
+            .get("tag_name")
+            .and_then(serde_json::Value::as_str)
+            .filter(|tag| !tag.is_empty())
+            .unwrap_or(&thread.title)
+            .to_string();
+        let (state_kind, state_label) = if thread.vanished_upstream != 0 {
+            ("warn", "vanished upstream".to_string())
+        } else {
+            match thread.state.as_deref() {
+                Some("draft") => ("warn", "draft".to_string()),
+                Some("prerelease") => ("warn", "prerelease".to_string()),
+                Some("published") => ("ok", "published".to_string()),
+                Some(other) => ("none", other.to_string()),
+                None => ("none", "unknown".to_string()),
+            }
+        };
+        let mut assets = Vec::new();
+        for attachment in git_store::thread_attachments(&app.pool, &thread.id)
+            .await
+            .unwrap_or_default()
+        {
+            let (asset_kind, asset_label) = match attachment.status.as_str() {
+                "archived" => ("ok", "archived".to_string()),
+                "failed" => ("warn", "failed".to_string()),
+                other => ("warn", other.to_string()),
+            };
+            let href = if attachment.status == "archived" {
+                format!(
+                    "/git/{}/{}/{}/attachments/{}",
+                    record.source_name, record.owner, record.name, attachment.id
+                )
+            } else {
+                String::new()
+            };
+            assets.push(LiveReleaseAsset {
+                name: attachment.filename,
+                size: attachment
+                    .size_bytes
+                    .map(|size| fmt_bytes(u64::try_from(size).unwrap_or(0)))
+                    .unwrap_or_default(),
+                state_kind: asset_kind.to_string(),
+                state_label: asset_label,
+                note: attachment.skip_reason.unwrap_or_default(),
+                href,
+            });
+        }
+        let published = fmt_ms(
+            thread.updated_at_upstream.or(thread.created_at_upstream),
+            DAY,
+        );
+        let asset_count = assets.len();
+        items.push(LiveRelease {
+            tag,
+            name: thread.title,
+            published: published.clone(),
+            author: thread
+                .author
+                .clone()
+                .unwrap_or_else(|| "unknown".to_string()),
+            state_kind: state_kind.to_string(),
+            state_label,
+            body: markdown_html(thread.body_md.as_deref().unwrap_or_default()),
+            assets,
+            footer: format!(
+                "Published {published} · snapshot {} · {asset_count} asset(s)",
+                fmt_ms(Some(thread.snapshot_at), DAY)
+            ),
+        });
     }
-    render(GitPlaceholderTmpl {
+    let view = LiveReleases {
+        source: record.source_name,
+        owner: record.owner,
+        repo: record.name,
+        items,
+    };
+    render(LiveReleasesTmpl {
         theme,
         nav: "git",
-        owner: owner.to_string(),
-        repo: repo.to_string(),
-        source: source.to_string(),
-        heading,
-        detail,
+        releases: &view,
+    })
+}
+
+async fn git_wiki_live(
+    state: &ContentState,
+    theme: &'static str,
+    source: &str,
+    owner: &str,
+    repo: &str,
+    page: &str,
+) -> Response {
+    let Some((app, record)) = find_repo(state, source, owner, repo).await else {
+        return not_found(
+            theme,
+            "Repository not archived",
+            "There is no snapshot for this repository in the archive.",
+        );
+    };
+    let slug = wiki_slug(page);
+    let thread = git_store::wiki_page_by_slug(&app.pool, &record.id, &slug)
+        .await
+        .ok()
+        .flatten();
+    let Some(thread) = thread else {
+        return not_found(
+            theme,
+            "Wiki page not archived",
+            "That wiki page is not in this snapshot.",
+        );
+    };
+    let mut pages: Vec<LiveWikiNav> = git_store::threads(&app.pool, &record.id, "wiki_page")
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .map(|item| {
+            let item_slug = item
+                .external_id
+                .clone()
+                .unwrap_or_else(|| wiki_slug(&item.title));
+            LiveWikiNav {
+                name: item.title,
+                href: wiki_href(&record.source_name, &record.owner, &record.name, &item_slug),
+                current: item.id == thread.id,
+            }
+        })
+        .collect();
+    pages.sort_by(|left, right| {
+        left.name
+            .to_ascii_lowercase()
+            .cmp(&right.name.to_ascii_lowercase())
+    });
+    let view = LiveWikiPage {
+        source: record.source_name.clone(),
+        owner: record.owner.clone(),
+        repo: record.name.clone(),
+        title: thread.title,
+        body: markdown_html(thread.body_md.as_deref().unwrap_or_default()),
+        snapshot: fmt_ms(Some(thread.snapshot_at), MINUTE),
+        wiki_url: localwayback_git::wiki_upstream_url(&record.upstream_url),
+        page_count: u32::try_from(pages.len()).unwrap_or(0),
+        pages,
+    };
+    render(LiveWikiTmpl {
+        theme,
+        nav: "git",
+        wiki: &view,
     })
 }
 
@@ -1323,17 +1598,8 @@ async fn git_releases(
     Extension(Theme(theme)): Extension<Theme>,
     Path((source, owner, repo)): Path<(String, String, String)>,
 ) -> Response {
-    if let Some(app) = state.app() {
-        return git_placeholder(
-            app.clone(),
-            theme,
-            &source,
-            &owner,
-            &repo,
-            "Releases",
-            "Release metadata and assets are not implemented yet.",
-        )
-        .await;
+    if state.app().is_some() {
+        return git_releases_live(&state, theme, &source, &owner, &repo).await;
     }
     if !matches_repo(&state, &source, &owner, &repo) {
         return not_found(
@@ -1362,17 +1628,8 @@ async fn git_wiki(
     Extension(Theme(theme)): Extension<Theme>,
     Path((source, owner, repo, page)): Path<(String, String, String, String)>,
 ) -> Response {
-    if let Some(app) = state.app() {
-        return git_placeholder(
-            app.clone(),
-            theme,
-            &source,
-            &owner,
-            &repo,
-            "Wiki",
-            "Wiki pages are not implemented yet.",
-        )
-        .await;
+    if state.app().is_some() {
+        return git_wiki_live(&state, theme, &source, &owner, &repo, &page).await;
     }
     if !matches_repo(&state, &source, &owner, &repo) {
         return not_found(

@@ -136,6 +136,33 @@ impl JobHandler for GitThreadSyncHandler {
                     "attachments_skipped": outcome.attachments_skipped,
                 }))
                 .await;
+                if cursor.is_none() {
+                    match self.service.sync_releases(repo_id).await {
+                        Ok(releases) if releases.fetched > 0 || releases.updated > 0 => info!(
+                            repo_id,
+                            fetched = releases.fetched,
+                            updated = releases.updated,
+                            vanished = releases.vanished,
+                            "git releases sync finished"
+                        ),
+                        Ok(_) => {}
+                        Err(err) => {
+                            tracing::warn!(repo_id, error = %err, "git releases sync failed");
+                        }
+                    }
+                    match self.service.sync_wiki(repo_id).await {
+                        Ok(wiki) => info!(
+                            repo_id,
+                            available = wiki.available,
+                            pages = wiki.pages,
+                            updated = wiki.updated,
+                            "git wiki sync finished"
+                        ),
+                        Err(err) => {
+                            tracing::warn!(repo_id, error = %err, "git wiki sync failed");
+                        }
+                    }
+                }
                 JobOutcome::Success
             }
             Err(GitError::RateLimited { reset_at }) => JobOutcome::Retry {

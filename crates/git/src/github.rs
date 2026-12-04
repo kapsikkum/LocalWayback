@@ -14,7 +14,7 @@ use time::format_description::well_known::Rfc3339;
 use tracing::{debug, warn};
 
 use crate::error::{GitError, Result};
-use crate::model::{ParsedComment, ParsedThread, RateLimit};
+use crate::model::{ParsedComment, ParsedThread, RateLimit, stable_local_number};
 
 const USER_AGENT_VALUE: &str = "LocalWayback/0.4 (+https://localwayback.invalid)";
 pub const DEFAULT_API_BASE: &str = "https://api.github.com";
@@ -166,6 +166,19 @@ impl GitHubClient {
             .await
     }
 
+    /// Release list, newest first. `per_page=100` keeps the number of calls low;
+    /// drafts and prereleases are included for a token with push access.
+    pub async fn releases(
+        &self,
+        owner: &str,
+        repo: &str,
+        etag: Option<&str>,
+        page: u32,
+    ) -> Result<JsonResponse> {
+        let path = format!("/repos/{owner}/{repo}/releases?per_page=100&page={page}");
+        self.json_response(self.get(&path, etag).await?, true).await
+    }
+
     async fn json_response(
         &self,
         response: reqwest::Response,
@@ -265,6 +278,30 @@ impl GitHubClient {
         same_provider || target.host_str() == Some("github.com")
     }
 
+    /// Release-asset URLs come from provider JSON, not from a rendered body.
+    /// Still refuse anything that is not the configured provider, github.com or
+    /// its download hosts, and keep https/no-port/no-userinfo for the latter.
+    pub fn allows_asset_url(&self, url: &str) -> bool {
+        let (Ok(target), Ok(base)) = (reqwest::Url::parse(url), reqwest::Url::parse(&self.base))
+        else {
+            return false;
+        };
+        let same_provider = target.host_str() == base.host_str()
+            && target.port_or_known_default() == base.port_or_known_default();
+        if same_provider {
+            return matches!(target.scheme(), "https" | "http");
+        }
+        if target.scheme() != "https" || target.port().is_some() || !target.username().is_empty() {
+            return false;
+        }
+        let Some(host) = target.host_str().map(str::to_ascii_lowercase) else {
+            return false;
+        };
+        host == "github.com"
+            || host == "githubusercontent.com"
+            || host.ends_with(".githubusercontent.com")
+    }
+
     pub fn max_attachment_bytes(&self) -> u64 {
         self.max_attachment_bytes
     }
@@ -332,6 +369,71 @@ pub fn parse_issue(value: &Value) -> Option<ParsedThread> {
         updated_at: parse_time(value.get("updated_at")),
         closed_at: parse_time(value.get("closed_at")),
         comment_count: value.get("comments").and_then(Value::as_i64).unwrap_or(0),
+        raw: value.clone(),
+    })
+}
+
+pub fn parse_release(value: &Value) -> Option<ParsedThread> {
+    let tag = value
+        .get("tag_name")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let name = value
+        .get("name")
+        .and_then(Value::as_str)
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or(&tag)
+        .to_string();
+    let external_id = value.get("id").map(|id| match id {
+        Value::Number(number) => number.to_string(),
+        Value::String(text) => text.clone(),
+        _ => String::new(),
+    });
+    let number = value
+        .get("id")
+        .and_then(Value::as_i64)
+        .filter(|id| *id > 0)
+        .unwrap_or_else(|| stable_local_number(external_id.as_deref().unwrap_or(name.as_str())));
+    let draft = value.get("draft").and_then(Value::as_bool).unwrap_or(false);
+    let prerelease = value
+        .get("prerelease")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let state = if draft {
+        "draft"
+    } else if prerelease {
+        "prerelease"
+    } else {
+        "published"
+    };
+    let created_at = parse_time(value.get("created_at"));
+    let published_at = parse_time(value.get("published_at"));
+    Some(ParsedThread {
+        number,
+        external_id,
+        kind: "release".to_string(),
+        title: if name.is_empty() {
+            "release".to_string()
+        } else {
+            name
+        },
+        body: value
+            .get("body")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        state: Some(state.to_string()),
+        author: value
+            .get("author")
+            .and_then(|author| author.get("login"))
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        labels: Vec::new(),
+        milestone: None,
+        created_at,
+        updated_at: published_at.or(created_at),
+        closed_at: None,
+        comment_count: 0,
         raw: value.clone(),
     })
 }

@@ -514,6 +514,27 @@ pub async fn thread_by_number(
     Ok(row)
 }
 
+pub async fn wiki_page_by_slug(
+    pool: &SqlitePool,
+    repo_id: &str,
+    slug: &str,
+) -> Result<Option<GitThreadRecord>> {
+    let row = sqlx::query_as::<_, GitThreadRecord>(
+        "SELECT id, repo_id, kind, number, external_id, title, body_md,
+                body_html_snapshot, state, author, labels_json, milestone,
+                created_at_upstream, updated_at_upstream, closed_at_upstream,
+                snapshot_at, raw_json, vanished_upstream, deleted_upstream,
+                comment_count, last_synced_at, etag
+         FROM git_threads
+         WHERE repo_id = ? AND kind = 'wiki_page' AND external_id = ?",
+    )
+    .bind(repo_id)
+    .bind(slug)
+    .fetch_optional(pool)
+    .await?;
+    Ok(row)
+}
+
 pub async fn threads(pool: &SqlitePool, repo_id: &str, kind: &str) -> Result<Vec<GitThreadRecord>> {
     let rows = sqlx::query_as::<_, GitThreadRecord>(
         "SELECT id, repo_id, kind, number, external_id, title, body_md,
@@ -584,6 +605,23 @@ pub async fn attachment_by_id(pool: &SqlitePool, id: &str) -> Result<Option<GitA
          FROM git_thread_attachments WHERE id = ?",
     )
     .bind(id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(row)
+}
+
+pub async fn attachment_for_url(
+    pool: &SqlitePool,
+    thread_id: &str,
+    original_url: &str,
+) -> Result<Option<GitAttachmentRecord>> {
+    let row = sqlx::query_as::<_, GitAttachmentRecord>(
+        "SELECT id, thread_id, event_id, filename, blob_hash, original_url,
+                size_bytes, status, skip_reason, created_at
+         FROM git_thread_attachments WHERE thread_id = ? AND original_url = ?",
+    )
+    .bind(thread_id)
+    .bind(original_url)
     .fetch_optional(pool)
     .await?;
     Ok(row)

@@ -17,7 +17,10 @@ pub mod store;
 pub use error::{GitError, Result};
 pub use model::{
     GitAttachmentRecord, GitRepoRecord, GitSnapshotRecord, GitSourceRecord, GitThreadEventRecord,
-    GitThreadRecord, SnapshotOutcome, ThreadSyncOutcome,
+    GitThreadRecord, SnapshotOutcome, ThreadSyncOutcome, WikiSyncOutcome, stable_local_number,
+    wiki_slug,
 };
 pub use policy::GitPolicy;
-pub use service::{GitService, GitSettings, parse_repo_url, parse_repo_url_with};
+pub use service::{
+    GitService, GitSettings, parse_repo_url, parse_repo_url_with, wiki_upstream_url,
+};

@@ -1,0 +1,52 @@
+{% extends "base.html" %}
+{% import "partials/ui.html" as ui %}
+{% block title %}Wiki · {{ wiki.title }} · LocalWayback{% endblock %}
+{% block content %}
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/git/{{ wiki.source }}/{{ wiki.owner }}/{{ wiki.repo }}">{{ wiki.owner }}/{{ wiki.repo }}</a><span class="sep-dot"></span><span>Wiki</span></nav>
+<div class="page-head">
+<div>
+<h1 class="t-title">{{ wiki.title }}</h1>
+<p class="lede"><span class="mono">{{ wiki.owner }}/{{ wiki.repo }}</span> · page captured from the mirrored wiki repository.</p>
+</div>
+<div class="row"><a class="btn" href="/git/{{ wiki.source }}/{{ wiki.owner }}/{{ wiki.repo }}"><svg class="i"><use href="#i-git-branch"/></svg>Repository</a></div>
+</div>
+<div class="cols-aside">
+<div class="stack">
+<section class="panel">
+<div class="panel-h">
+<h2><svg class="i"><use href="#i-book"/></svg>Page</h2>
+</div>
+<div class="panel-b stack">
+<div class="markdown-body">{{ wiki.body }}</div>
+</div>
+<div class="panel-f">Captured {{ wiki.snapshot }} UTC · Markdown rendered at read time and sanitised</div>
+</section>
+</div>
+<aside class="stack">
+<section class="panel">
+<div class="panel-h">
+<h2><svg class="i"><use href="#i-book"/></svg>Wiki pages</h2>
+</div>
+<div class="panel-b facets">{% for p in wiki.pages %}<a class="check{% if p.current %} is-on{% endif %}" href="{{ p.href }}"><span class="name">{{ p.name }}</span></a>{% endfor %}</div>
+<div class="panel-f">{{ wiki.page_count }} page(s) archived</div>
+</section>
+<section class="panel">
+<div class="panel-h">
+<h2><svg class="i"><use href="#i-info"/></svg>Provenance</h2>
+</div>
+<div class="panel-b stack">
+<dl class="kv">
+<dt>source</dt>
+<dd><span class="mono">{{ wiki.wiki_url }}</span></dd>
+<dt>snapshot</dt>
+<dd>{{ wiki.snapshot }}</dd>
+<dt>pages</dt>
+<dd>{{ wiki.page_count }}</dd>
+<dt>render</dt>
+<dd>Markdown rendered at read time</dd>
+</dl>
+</div>
+</section>
+</aside>
+</div>
+{% endblock %}

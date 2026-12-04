@@ -187,6 +187,26 @@ impl Mirror {
         Ok(status.success())
     }
 
+    /// File names at a revision, recursively. Used for wiki page listings.
+    pub async fn list_files(&self, bare: &Path, rev: &str) -> Result<Vec<String>> {
+        let output = self
+            .command(&["ls-tree", "-r", "--name-only", rev], Some(bare))
+            .await?;
+        Ok(output
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .map(str::to_string)
+            .collect())
+    }
+
+    /// Read one text file at a revision. Wiki pages are Markdown; invalid UTF-8
+    /// is replaced rather than failing the whole sync.
+    pub async fn show_file(&self, bare: &Path, rev: &str, path: &str) -> Result<String> {
+        let spec = format!("{rev}:{path}");
+        self.command(&["show", &spec], Some(bare)).await
+    }
+
     /// `git rev-parse --all` output, sorted. Used by restore tests.
     pub async fn all_revisions(&self, repo: &Path) -> Result<Vec<String>> {
         let output = self.command(&["rev-parse", "--all"], Some(repo)).await?;

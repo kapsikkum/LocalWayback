@@ -120,6 +120,18 @@ async fn get(state: Arc<AppState>, path: &str) -> (StatusCode, String) {
     (status, String::from_utf8(body.to_vec()).unwrap())
 }
 
+async fn repo_id(state: &Arc<AppState>) -> String {
+    let source = store::source_by_name(&state.pool, "github")
+        .await
+        .expect("source")
+        .expect("github source");
+    store::repo_by_path(&state.pool, &source.id, "acme", "widgets")
+        .await
+        .expect("repo")
+        .expect("widgets repo")
+        .id
+}
+
 #[tokio::test]
 async fn live_git_routes_render_database_rows() {
     let (_dir, state) = app().await;
@@ -135,7 +147,90 @@ async fn live_git_routes_render_database_rows() {
 
     let (status, html) = get(state.clone(), "/git/github/acme/widgets/releases").await;
     assert_eq!(status, StatusCode::OK);
-    assert!(html.contains("Not implemented yet"));
+    assert!(html.contains("No releases were archived for this repository."));
+    assert!(!html.to_ascii_lowercase().contains("not implemented"));
+}
+
+#[tokio::test]
+async fn live_releases_and_wiki_render_real_rows_and_new_tab_counts() {
+    let (_dir, state) = app().await;
+    let repo_id = repo_id(&state).await;
+    let release = ParsedThread {
+        number: 9001,
+        external_id: Some("9001".into()),
+        kind: "release".into(),
+        title: "v2.0.0".into(),
+        body: Some("## Notes\n\n- fixed\n\n<script>alert('release')</script>".into()),
+        state: Some("prerelease".into()),
+        author: Some("octocat".into()),
+        labels: Vec::new(),
+        milestone: None,
+        created_at: Some(1_790_848_800_000),
+        updated_at: Some(1_790_848_800_000),
+        closed_at: None,
+        comment_count: 0,
+        raw: serde_json::json!({ "tag_name": "v2.0.0", "name": "v2.0.0" }),
+    };
+    store::upsert_thread(
+        &state.pool,
+        &repo_id,
+        &release,
+        release.body.as_deref(),
+        1_790_848_800_000,
+    )
+    .await
+    .expect("release");
+    let wiki = ParsedThread {
+        number: localwayback_git::stable_local_number("Installation"),
+        external_id: Some("installation".into()),
+        kind: "wiki_page".into(),
+        title: "Installation".into(),
+        body: Some("# Build\n\n<script>alert('wiki')</script>".into()),
+        state: Some("present".into()),
+        author: None,
+        labels: Vec::new(),
+        milestone: None,
+        created_at: None,
+        updated_at: None,
+        closed_at: None,
+        comment_count: 0,
+        raw: serde_json::json!({ "page": "Installation" }),
+    };
+    store::upsert_thread(
+        &state.pool,
+        &repo_id,
+        &wiki,
+        wiki.body.as_deref(),
+        1_790_848_800_000,
+    )
+    .await
+    .expect("wiki");
+
+    let (status, html) = get(state.clone(), "/git/github/acme/widgets/releases").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(html.contains("v2.0.0"));
+    assert!(html.contains("octocat"));
+    assert!(html.contains("prerelease"));
+    assert!(html.contains("Notes"));
+    assert!(!html.contains("<script>alert('release')"));
+
+    let (status, html) = get(state.clone(), "/git/github/acme/widgets/wiki/installation").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(html.contains("Installation"));
+    assert!(html.contains("Build"));
+    assert!(!html.contains("<script>alert('wiki')"));
+
+    let (status, html) = get(state, "/git/github/acme/widgets").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        html.contains("Releases <span class=\"count\">1</span>"),
+        "release tab count must match rows"
+    );
+    assert!(
+        html.contains("Wiki <span class=\"count\">1</span>"),
+        "wiki tab count must match rows"
+    );
+    assert!(html.contains("/git/github/acme/widgets/wiki/installation"));
 }
 
 #[tokio::test]
@@ -143,6 +238,9 @@ async fn live_git_routes_404_for_unknown_rows() {
     let (_dir, state) = app().await;
     let (status, _) = get(state.clone(), "/git/github/acme/missing").await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, html) = get(state.clone(), "/git/github/acme/widgets/wiki/missing").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert!(html.contains("Wiki page not archived"));
     let (status, _) = get(state, "/git/github/acme/widgets/issues/999").await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 }

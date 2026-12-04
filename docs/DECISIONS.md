@@ -553,6 +553,7 @@ The format-risk report is deliberately conservative: it matches a static list
 of obsolete formats by filename extension or stored MIME. It does not claim
 magic-byte detection or a Siegfried sidecar yet; an item with neither field is
 not classified rather than guessed.
+
 ## D052 — Parity is an explicit, opt-in set of ordinary blobs
 
 `[parity] enabled` defaults to false and no background job creates a set: every
@@ -575,3 +576,17 @@ reconstruction hashes back to `parity_sets.blob_hash`, and a set's `state` never
 substitutes for `blob_replicas` health. Deleting a set removes parity only; the
 source and any shard content referenced by an item, trash row or another set
 are left in place.
+## D053 — Releases and wikis reuse `git_threads`
+
+Releases are `git_threads.kind = 'release'` with `number` taken from the provider
+release id (a deterministic FNV-1a local number is the fallback), so a re-sync is
+an upsert and a vanished release is flagged, never deleted. Release assets use
+the existing attachment table and byte cap; assets whose host is not the
+configured provider (or `github.com`/its download hosts) or that exceed the cap
+are recorded as skipped, and their name/size/URL stays in `raw_json`. Wiki pages
+are `kind = 'wiki_page'` from a shallow top-level `*.md` listing of the mirrored
+`<repo>.wiki.git`; `number` is a deterministic FNV-1a hash of the page name and
+`external_id` is a URL slug, so adding a page does not renumber existing ones.
+Page paths and history are kept in the wiki mirror. `include_releases` and
+`include_wiki` live in `git_sources.options_json` (both false by default) and a
+disabled kind makes no provider or git call. ee16287 (Archive git releases and wiki pages)

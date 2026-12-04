@@ -2131,6 +2131,7 @@ dependencies = [
 name = "localwayback-ui"
 version = "0.4.0"
 dependencies = [
+ "ammonia",
  "askama",
  "axum",
  "blake3",
@@ -2151,6 +2152,7 @@ dependencies = [
  "localwayback-testing",
  "localwayback-torrent",
  "mime_guess",
+ "pulldown-cmark",
  "rust-embed",
  "serde",
  "serde_json",

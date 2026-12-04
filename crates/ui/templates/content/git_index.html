@@ -23,7 +23,7 @@
   <div class="panel-h"><h2>Mirrored</h2><span class="t-xs t-3">{{ repos.len() }} repositories</span></div>
   <div class="tbl-wrap">
     <table class="tbl">
-      <thead><tr><th>Repository</th><th>Source</th><th>Head</th><th>Last fetch</th></tr></thead>
+      <thead><tr><th>Repository</th><th>Source</th><th>Head</th><th class="num">Releases</th><th class="num">Wiki</th><th>Last fetch</th></tr></thead>
       <tbody>
       {% for repo in repos %}
         <tr>
@@ -31,6 +31,8 @@
             {% if !repo.description.is_empty() %}<span class="sub">{{ repo.description }}</span>{% endif %}</td>
           <td><span class="mono">{{ repo.source_kind }}</span></td>
           <td><span class="sha">{{ repo.head }}</span></td>
+          <td class="num">{{ repo.releases }}</td>
+          <td class="num">{{ repo.wiki }}</td>
           <td class="t-3">{% if let Some(ts) = repo.last_fetch %}<span class="mono">{{ ts }}</span>{% else %}never{% endif %}</td>
         </tr>
       {% endfor %}

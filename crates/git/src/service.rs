@@ -14,13 +14,31 @@ use tracing::{info, warn};
 use crate::error::{GitError, Result};
 use crate::github::{
     AttachmentFetch, GitHubClient, JsonResponse, is_github_upstream, parse_comment, parse_issue,
+    parse_release,
 };
 use crate::mirror::Mirror;
-use crate::model::{GitRepoRecord, GitSourceRecord, SnapshotOutcome, ThreadSyncOutcome};
+use crate::model::{
+    GitRepoRecord, GitSourceRecord, ParsedThread, SnapshotOutcome, ThreadSyncOutcome,
+    WikiSyncOutcome, stable_local_number, wiki_slug,
+};
 use crate::policy::GitPolicy;
 use crate::store;
 
 const PAGE_LIMIT: u32 = 20;
+
+/// Per-source switches, stored in `git_sources.options_json`. They default to
+/// false so a mirror never makes extra provider calls unless the operator opts in.
+#[derive(Debug, Default, serde::Deserialize)]
+struct SourceOptions {
+    #[serde(default)]
+    include_releases: bool,
+    #[serde(default)]
+    include_wiki: bool,
+}
+
+fn source_options(source: &GitSourceRecord) -> SourceOptions {
+    serde_json::from_str(&source.options_json).unwrap_or_default()
+}
 
 #[derive(Clone)]
 pub struct GitSettings {
@@ -415,6 +433,510 @@ impl GitService {
         Ok(outcome)
     }
 
+    /// Archive GitHub releases and (subject to the attachment policy) their assets.
+    ///
+    /// Release numbers come from the provider id, so a re-sync updates the same
+    /// row. Releases that disappear upstream are flagged, never deleted.
+    pub async fn sync_releases(&self, repo_id: &str) -> Result<ThreadSyncOutcome> {
+        let repo = self.repo(repo_id).await?;
+        let source = self.source(&repo.source_id).await?;
+        if !source_options(&source).include_releases {
+            store::put_sync_state(
+                &self.pool, repo_id, "releases", None, None, None, "disabled", None, None,
+            )
+            .await?;
+            return Ok(ThreadSyncOutcome::default());
+        }
+        if !is_github_upstream(&repo.upstream_url) {
+            return Err(GitError::Provider(format!(
+                "{} is not a GitHub repository; release archival needs GitHub REST",
+                repo.upstream_url
+            )));
+        }
+        let token = self.token_for_source(&source).await?;
+        let client = GitHubClient::new(
+            &self.settings.github_api_base,
+            token,
+            self.settings.max_attachment_bytes,
+        );
+        let state = store::sync_state(&self.pool, repo_id, "releases").await?;
+        let mut page = 1;
+        let mut outcome = ThreadSyncOutcome::default();
+        let mut seen_numbers = Vec::new();
+        let mut first_etag: Option<String> = None;
+        let mut last_rate = serde_json::Value::Null;
+
+        while page <= PAGE_LIMIT {
+            let etag = if page == 1 {
+                state.etag.as_deref()
+            } else {
+                None
+            };
+            let response = client.releases(&repo.owner, &repo.name, etag, page).await?;
+            match response {
+                JsonResponse::NotModified => {
+                    outcome.not_modified = true;
+                    store::put_sync_state(
+                        &self.pool,
+                        repo_id,
+                        "releases",
+                        state.etag.as_deref(),
+                        Some(now_ms()),
+                        None,
+                        "not_modified",
+                        None,
+                        None,
+                    )
+                    .await?;
+                    return Ok(outcome);
+                }
+                JsonResponse::NotFound => {
+                    store::put_sync_state(
+                        &self.pool,
+                        repo_id,
+                        "releases",
+                        state.etag.as_deref(),
+                        None,
+                        None,
+                        "not_found",
+                        Some("repository returned 404"),
+                        None,
+                    )
+                    .await?;
+                    self.mark_repo_gone(repo_id).await?;
+                    return Ok(outcome);
+                }
+                JsonResponse::Ok {
+                    body,
+                    etag,
+                    next_page,
+                    rate,
+                } => {
+                    if page == 1 {
+                        first_etag = etag;
+                    }
+                    last_rate = rate.to_json();
+                    let items = body.as_array().cloned().unwrap_or_default();
+                    for item in &items {
+                        let Some(parsed) = parse_release(item) else {
+                            continue;
+                        };
+                        seen_numbers.push(parsed.number);
+                        match store::upsert_thread(
+                            &self.pool,
+                            repo_id,
+                            &parsed,
+                            parsed.body.as_deref(),
+                            now_ms(),
+                        )
+                        .await
+                        {
+                            Ok((thread_id, _)) => {
+                                outcome.updated += 1;
+                                match self
+                                    .archive_release_assets(&client, &thread_id, &parsed.raw)
+                                    .await
+                                {
+                                    Ok((archived, skipped)) => {
+                                        outcome.attachments_archived += archived;
+                                        outcome.attachments_skipped += skipped;
+                                    }
+                                    Err(err) => warn!(
+                                        repo_id,
+                                        release = %parsed.number,
+                                        error = %err,
+                                        "release assets could not be archived"
+                                    ),
+                                }
+                            }
+                            Err(err) => warn!(
+                                repo_id,
+                                release = %parsed.number,
+                                error = %err,
+                                "release sync failed for one item"
+                            ),
+                        }
+                    }
+                    outcome.fetched += items.len();
+                    match next_page {
+                        Some(next) if next > page && next <= PAGE_LIMIT => page = next,
+                        _ => break,
+                    }
+                }
+            }
+        }
+
+        for thread in store::threads(&self.pool, repo_id, "release").await? {
+            if seen_numbers.contains(&thread.number) || thread.vanished_upstream != 0 {
+                continue;
+            }
+            store::mark_vanished(&self.pool, &thread.id).await?;
+            outcome.vanished += 1;
+            let detail = serde_json::json!({
+                "number": thread.number,
+                "title": thread.title,
+                "kind": "release",
+            })
+            .to_string();
+            let _ = audit::append(
+                &self.pool,
+                "git_sync",
+                "git_thread_vanished",
+                Some("git_thread"),
+                Some(&thread.id),
+                Some(&detail),
+                None,
+            )
+            .await;
+        }
+
+        store::put_sync_state(
+            &self.pool,
+            repo_id,
+            "releases",
+            first_etag.as_deref().or(state.etag.as_deref()),
+            Some(now_ms()),
+            None,
+            "ok",
+            None,
+            Some(&last_rate.to_string()),
+        )
+        .await?;
+        Ok(outcome)
+    }
+
+    async fn archive_release_assets(
+        &self,
+        client: &GitHubClient,
+        thread_id: &str,
+        raw: &serde_json::Value,
+    ) -> Result<(usize, usize)> {
+        let assets = raw
+            .get("assets")
+            .and_then(serde_json::Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let mut archived = 0;
+        let mut skipped = 0;
+        for asset in &assets {
+            let url = asset
+                .get("browser_download_url")
+                .and_then(serde_json::Value::as_str)
+                .or_else(|| asset.get("url").and_then(serde_json::Value::as_str))
+                .unwrap_or_default();
+            let name = asset
+                .get("name")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("release asset");
+            let size = asset.get("size").and_then(serde_json::Value::as_u64);
+            if url.is_empty() {
+                store::upsert_attachment(
+                    &self.pool,
+                    thread_id,
+                    None,
+                    name,
+                    None,
+                    "",
+                    size.and_then(|size| i64::try_from(size).ok()),
+                    "skipped",
+                    Some("release asset has no download URL"),
+                )
+                .await?;
+                skipped += 1;
+                continue;
+            }
+            if let Some(existing) = store::attachment_for_url(&self.pool, thread_id, url).await?
+                && existing.status == "archived"
+            {
+                archived += 1;
+                continue;
+            }
+            if !client.allows_asset_url(url) {
+                store::upsert_attachment(
+                    &self.pool,
+                    thread_id,
+                    None,
+                    name,
+                    None,
+                    url,
+                    size.and_then(|size| i64::try_from(size).ok()),
+                    "skipped",
+                    Some("release asset host is not the provider"),
+                )
+                .await?;
+                skipped += 1;
+                continue;
+            }
+            if let Some(size) = size
+                && size > client.max_attachment_bytes()
+            {
+                let reason = format!(
+                    "release asset is {size} bytes, over the {} byte cap",
+                    client.max_attachment_bytes()
+                );
+                store::upsert_attachment(
+                    &self.pool,
+                    thread_id,
+                    None,
+                    name,
+                    None,
+                    url,
+                    i64::try_from(size).ok(),
+                    "skipped",
+                    Some(&reason),
+                )
+                .await?;
+                skipped += 1;
+                continue;
+            }
+            match client.attachment(url).await {
+                Ok(AttachmentFetch::Archived { bytes }) => {
+                    let outcome = self
+                        .router
+                        .place(
+                            Box::pin(std::io::Cursor::new(bytes.clone())),
+                            "large",
+                            Some(bytes.len() as u64),
+                            None,
+                        )
+                        .await?;
+                    self.router
+                        .persist(
+                            &outcome,
+                            &BlobMeta {
+                                mime: asset
+                                    .get("content_type")
+                                    .and_then(serde_json::Value::as_str)
+                                    .map(str::to_string),
+                                media_kind: "archive".to_string(),
+                                format_id: None,
+                            },
+                        )
+                        .await?;
+                    store::upsert_attachment(
+                        &self.pool,
+                        thread_id,
+                        None,
+                        name,
+                        Some(&outcome.blob_hash),
+                        url,
+                        Some(i64::try_from(bytes.len()).unwrap_or(i64::MAX)),
+                        "archived",
+                        None,
+                    )
+                    .await?;
+                    archived += 1;
+                }
+                Ok(AttachmentFetch::TooLarge { size }) => {
+                    let reason = format!(
+                        "release asset is {size} bytes, over the {} byte cap",
+                        client.max_attachment_bytes()
+                    );
+                    store::upsert_attachment(
+                        &self.pool,
+                        thread_id,
+                        None,
+                        name,
+                        None,
+                        url,
+                        i64::try_from(size).ok(),
+                        "skipped",
+                        Some(&reason),
+                    )
+                    .await?;
+                    skipped += 1;
+                }
+                Ok(AttachmentFetch::Skipped { reason }) => {
+                    store::upsert_attachment(
+                        &self.pool,
+                        thread_id,
+                        None,
+                        name,
+                        None,
+                        url,
+                        size.and_then(|size| i64::try_from(size).ok()),
+                        "skipped",
+                        Some(&reason),
+                    )
+                    .await?;
+                    skipped += 1;
+                }
+                Err(err) => {
+                    store::upsert_attachment(
+                        &self.pool,
+                        thread_id,
+                        None,
+                        name,
+                        None,
+                        url,
+                        size.and_then(|size| i64::try_from(size).ok()),
+                        "failed",
+                        Some(&err.to_string()),
+                    )
+                    .await?;
+                }
+            }
+        }
+        Ok((archived, skipped))
+    }
+
+    /// Mirror `<owner>/<repo>.wiki.git` and list its top-level `*.md` pages.
+    ///
+    /// A missing wiki is an ordinary outcome recorded in `git_sync_state`, not
+    /// an error: many repositories never create one.
+    pub async fn sync_wiki(&self, repo_id: &str) -> Result<WikiSyncOutcome> {
+        let repo = self.repo(repo_id).await?;
+        let source = self.source(&repo.source_id).await?;
+        if !source_options(&source).include_wiki {
+            store::put_sync_state(
+                &self.pool, repo_id, "wiki", None, None, None, "disabled", None, None,
+            )
+            .await?;
+            return Ok(WikiSyncOutcome::default());
+        }
+        let upstream = wiki_upstream_url(&repo.upstream_url);
+        let bare = self
+            .data_dir
+            .join("git")
+            .join("wiki")
+            .join(format!("{repo_id}.git"));
+        let snapshot_at = now_ms();
+        if let Err(err) = self.mirror.sync(&upstream, &bare).await {
+            let message = err.to_string();
+            warn!(
+                repo_id,
+                upstream,
+                error = %message,
+                "wiki mirror is unavailable; repository sync continues"
+            );
+            store::put_sync_state(
+                &self.pool,
+                repo_id,
+                "wiki",
+                None,
+                Some(snapshot_at),
+                None,
+                "missing",
+                Some(&message),
+                None,
+            )
+            .await?;
+            return Ok(WikiSyncOutcome {
+                available: false,
+                missing_reason: Some(message),
+                ..WikiSyncOutcome::default()
+            });
+        }
+
+        let files = match self.mirror.list_files(&bare, "HEAD").await {
+            Ok(files) => files,
+            Err(err) => {
+                let message = err.to_string();
+                store::put_sync_state(
+                    &self.pool,
+                    repo_id,
+                    "wiki",
+                    None,
+                    Some(snapshot_at),
+                    None,
+                    "error",
+                    Some(&message),
+                    None,
+                )
+                .await?;
+                return Ok(WikiSyncOutcome {
+                    available: false,
+                    missing_reason: Some(message),
+                    ..WikiSyncOutcome::default()
+                });
+            }
+        };
+
+        let mut pages: Vec<(String, String)> = files
+            .into_iter()
+            .filter_map(|path| {
+                let name = path.strip_suffix(".md")?.to_string();
+                if name.is_empty() || name.contains('/') || name.starts_with('_') {
+                    return None;
+                }
+                Some((name, path))
+            })
+            .collect();
+        pages.sort_by(|left, right| {
+            left.0
+                .to_ascii_lowercase()
+                .cmp(&right.0.to_ascii_lowercase())
+                .then_with(|| left.0.cmp(&right.0))
+        });
+
+        let mut outcome = WikiSyncOutcome {
+            available: true,
+            ..WikiSyncOutcome::default()
+        };
+        let mut seen_pages = Vec::new();
+        for (name, path) in pages {
+            let slug = wiki_slug(&name);
+            if slug.is_empty() {
+                continue;
+            }
+            let body = self
+                .mirror
+                .show_file(&bare, "HEAD", &path)
+                .await
+                .unwrap_or_default();
+            let parsed = ParsedThread {
+                number: stable_local_number(&name),
+                external_id: Some(slug),
+                kind: "wiki_page".to_string(),
+                title: name.clone(),
+                body: Some(body),
+                state: Some("present".to_string()),
+                author: None,
+                labels: Vec::new(),
+                milestone: None,
+                created_at: None,
+                updated_at: None,
+                closed_at: None,
+                comment_count: 0,
+                raw: serde_json::json!({ "page": name.clone(), "path": path.clone() }),
+            };
+            store::upsert_thread(
+                &self.pool,
+                repo_id,
+                &parsed,
+                parsed.body.as_deref(),
+                snapshot_at,
+            )
+            .await?;
+            outcome.updated += 1;
+            seen_pages.push(name);
+        }
+        outcome.pages = seen_pages.len();
+
+        for thread in store::threads(&self.pool, repo_id, "wiki_page").await? {
+            if seen_pages.iter().any(|name| name == &thread.title) || thread.vanished_upstream != 0
+            {
+                continue;
+            }
+            store::mark_vanished(&self.pool, &thread.id).await?;
+            outcome.vanished += 1;
+        }
+
+        store::put_sync_state(
+            &self.pool,
+            repo_id,
+            "wiki",
+            None,
+            Some(snapshot_at),
+            None,
+            "ok",
+            None,
+            None,
+        )
+        .await?;
+        Ok(outcome)
+    }
+
     async fn archive_thread(
         &self,
         client: &GitHubClient,
@@ -760,6 +1282,14 @@ impl GitService {
 
 fn attachment_id_path(id: &str) -> String {
     format!("/attachments/{id}")
+}
+
+/// Derive the wiki clone URL from the repository URL. Works for HTTPS, scp-like
+/// and local fixture paths; the git policy re-checks the result before cloning.
+pub fn wiki_upstream_url(upstream: &str) -> String {
+    let trimmed = upstream.trim_end_matches('/');
+    let base = trimmed.strip_suffix(".git").unwrap_or(trimmed);
+    format!("{base}.wiki.git")
 }
 
 fn attachment_urls(body: &str, api_base: &str) -> Vec<String> {

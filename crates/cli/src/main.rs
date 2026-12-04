@@ -289,7 +289,15 @@ enum GitCommand {
         source: String,
     },
     /// Sync one repository by id, owner/name, or URL.
-    Sync { repo: String },
+    Sync {
+        repo: String,
+        /// Also archive GitHub releases (or update them if already archived).
+        #[arg(long)]
+        releases: bool,
+        /// Also mirror `<owner>/<repo>.wiki.git` and archive its pages.
+        #[arg(long)]
+        wiki: bool,
+    },
     /// List mirrored repositories.
     List,
 }
@@ -611,7 +619,11 @@ async fn run() -> Result<()> {
         },
         Command::Git { command } => match command {
             GitCommand::Add { url, source } => git_add(cli.config.as_deref(), &url, &source).await,
-            GitCommand::Sync { repo } => git_sync(cli.config.as_deref(), &repo).await,
+            GitCommand::Sync {
+                repo,
+                releases,
+                wiki,
+            } => git_sync(cli.config.as_deref(), &repo, releases, wiki).await,
             GitCommand::List => git_list(cli.config.as_deref()).await,
         },
         Command::Ia { command } => match command {
@@ -1431,7 +1443,12 @@ async fn git_add(config_path: Option<&Path>, url: &str, source: &str) -> Result<
     Ok(())
 }
 
-async fn git_sync(config_path: Option<&Path>, reference: &str) -> Result<()> {
+async fn git_sync(
+    config_path: Option<&Path>,
+    reference: &str,
+    releases: bool,
+    wiki: bool,
+) -> Result<()> {
     let config = load_config(config_path)?;
     prepare_dirs(&config)?;
     let pool = open_pool(&config).await?;
@@ -1465,6 +1482,41 @@ async fn git_sync(config_path: Option<&Path>, reference: &str) -> Result<()> {
             threads.attachments_skipped
         ),
         Err(err) => eprintln!("issues/PRs: {err}"),
+    }
+    if releases {
+        match service.sync_releases(&found.id).await {
+            Ok(outcome) => println!(
+                "releases fetched={} updated={} vanished={} assets={}+{} skipped{}",
+                outcome.fetched,
+                outcome.updated,
+                outcome.vanished,
+                outcome.attachments_archived,
+                outcome.attachments_skipped,
+                if outcome.not_modified {
+                    " (not modified)"
+                } else {
+                    ""
+                }
+            ),
+            Err(err) => eprintln!("releases: {err}"),
+        }
+    }
+    if wiki {
+        match service.sync_wiki(&found.id).await {
+            Ok(outcome) => println!(
+                "wiki available={} pages={} updated={} vanished={}{}",
+                outcome.available,
+                outcome.pages,
+                outcome.updated,
+                outcome.vanished,
+                outcome
+                    .missing_reason
+                    .as_deref()
+                    .map(|reason| format!(" ({reason})"))
+                    .unwrap_or_default()
+            ),
+            Err(err) => eprintln!("wiki: {err}"),
+        }
     }
     Ok(())
 }

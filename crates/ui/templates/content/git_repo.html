@@ -32,7 +32,7 @@
   <a href="#"><svg class="i"><use href="#i-issue"/></svg>Issues <span class="count">{{ repo.tabs.issues }}</span></a>
   <a href="#"><svg class="i"><use href="#i-git-pr"/></svg>Pull requests <span class="count">{{ repo.tabs.pulls }}</span></a>
   <a href="/git/{{ repo.source }}/{{ repo.owner }}/{{ repo.repo }}/releases"><svg class="i"><use href="#i-tag"/></svg>Releases <span class="count">{{ repo.tabs.releases }}</span></a>
-  <a href="/git/{{ repo.source }}/{{ repo.owner }}/{{ repo.repo }}/wiki/installation"><svg class="i"><use href="#i-book"/></svg>Wiki <span class="count">{{ repo.tabs.wiki }}</span></a>
+  <a href="{{ repo.wiki_href }}"><svg class="i"><use href="#i-book"/></svg>Wiki <span class="count">{{ repo.tabs.wiki }}</span></a>
 </nav>
 
 <div class="cols-aside">
@@ -96,6 +96,13 @@
       {% endfor %}
     </div>
   </section>
+
+  {% if repo.wiki_pages.len() > 0 %}
+  <section class="panel">
+    <div class="panel-h"><h2><svg class="i"><use href="#i-book"/></svg>Wiki pages</h2><span class="t-xs t-3">{{ repo.tabs.wiki }}</span></div>
+    <div class="panel-b facets">{% for p in repo.wiki_pages %}<a class="check" href="{{ p.href }}"><span class="name">{{ p.name }}</span></a>{% endfor %}</div>
+  </section>
+  {% endif %}
 
   <section class="panel">
     <div class="panel-h"><h2><svg class="i"><use href="#i-history"/></svg>Snapshots</h2><span class="t-xs t-3">kept: first and last of each month</span></div>

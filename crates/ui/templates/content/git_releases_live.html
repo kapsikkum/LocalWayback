@@ -1,0 +1,79 @@
+{% extends "base.html" %}
+{% import "partials/ui.html" as ui %}
+{% block title %}Releases · {{ releases.repo }} · LocalWayback{% endblock %}
+{% block content %}
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/git/{{ releases.source }}/{{ releases.owner }}/{{ releases.repo }}">{{ releases.owner }}/{{ releases.repo }}</a><span class="sep-dot"></span><span>Releases</span></nav>
+<div class="page-head">
+<div>
+<h1 class="t-title">Releases</h1>
+<p class="lede"><span class="mono">{{ releases.owner }}/{{ releases.repo }}</span> · release metadata archived from the provider. Asset rows record what was downloaded and what the attachment policy skipped.</p>
+</div>
+<div class="row"><a class="btn" href="/git/{{ releases.source }}/{{ releases.owner }}/{{ releases.repo }}"><svg class="i"><use href="#i-git-branch"/></svg>Repository</a></div>
+</div>
+<div class="stack-lg">
+{% if releases.items.len() == 0 %}
+<section class="panel">
+<div class="panel-h"><h2><svg class="i"><use href="#i-archive"/></svg>No releases</h2></div>
+<div class="panel-b"><p class="t-2">No releases were archived for this repository.</p></div>
+</section>
+{% else %}
+{% for r in releases.items %}
+<section class="panel">
+<div class="panel-h">
+<h2><svg class="i"><use href="#i-archive"/></svg>{{ r.tag }}{% if r.name != r.tag %} <span class="t-2">{{ r.name }}</span>{% endif %} {% call ui::status(r.state_kind, r.state_label) %}</h2>
+</div>
+<div class="panel-b stack">
+<p class="t-3">Published {{ r.published }} · by {{ r.author }}</p>
+<div class="markdown-body">{{ r.body }}</div>
+{% if r.assets.len() > 0 %}
+<div class="tbl-wrap">
+<table class="tbl">
+<thead>
+<tr>
+<th>Asset</th>
+<th class="num">Size</th>
+<th>State</th>
+<th></th>
+</tr>
+</thead>
+<tbody>
+{% for a in r.assets %}
+<tr>
+<td><span class="mono">{{ a.name }}</span>{% if !a.note.is_empty() %}<div class="t-xs t-3">{{ a.note }}</div>{% endif %}</td>
+<td class="num">{{ a.size }}</td>
+<td>{% call ui::status(a.state_kind, a.state_label) %}</td>
+<td>{% if !a.href.is_empty() %}<a class="btn btn-sm" href="{{ a.href }}"><svg class="i"><use href="#i-download"/></svg>Download</a>{% endif %}</td>
+</tr>
+{% endfor %}
+</tbody>
+</table>
+</div>
+{% else %}
+<p class="t-xs t-3">No release assets were recorded for this release.</p>
+{% endif %}
+</div>
+<div class="panel-f">{{ r.footer }}</div>
+</section>
+{% endfor %}
+{% endif %}
+<section class="panel">
+<div class="panel-h">
+<h2><svg class="i"><use href="#i-history"/></svg>Versions and provenance</h2>
+</div>
+<div class="panel-b stack">
+<dl class="kv wide">
+<dt>source</dt>
+<dd>provider REST · releases</dd>
+<dt>raw payload</dt>
+<dd>stored verbatim in <span class="mono">git_threads.raw_json</span></dd>
+<dt>asset storage</dt>
+<dd>blobs, content-addressed; skipped assets keep their name, size and URL in the payload</dd>
+<dt>rendering</dt>
+<dd>Markdown rendered at read time and sanitised</dd>
+<dt>vanished upstream</dt>
+<dd>releases deleted upstream are kept and flagged, never removed</dd>
+</dl>
+</div>
+</section>
+</div>
+{% endblock %}
