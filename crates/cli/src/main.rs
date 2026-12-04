@@ -23,7 +23,9 @@ use localwayback_ingest::jobs::register_ingest_jobs;
 use localwayback_ingest::{ImportOptions, IngestService, import_dir};
 use localwayback_storage::StorageRouter;
 use localwayback_storage::jobs::{BlobGcHandler, register_storage_jobs};
-use localwayback_torrent::TorrentService;
+use localwayback_torrent::dht::{self, repo as dht_repo};
+use localwayback_torrent::gate::{self, WARNING as TORRENT_WARNING};
+use localwayback_torrent::{DhtService, TorrentService, register_dht_jobs};
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 use tracing_subscriber::EnvFilter;
@@ -66,6 +68,11 @@ enum Command {
     },
     /// Rebuild the full-text index from canonical tables.
     Reindex,
+    /// Record consent for torrent and DHT activity.
+    Setup {
+        #[command(subcommand)]
+        command: SetupCommand,
+    },
     /// Torrent metadata archive (no swarm or DHT traffic).
     Torrent {
         #[command(subcommand)]
@@ -313,6 +320,55 @@ enum TorrentCommand {
     },
     /// Show the indexed metadata for one info hash.
     Show { infohash: String },
+    /// Start, stop or inspect the DHT observer.
+    Dht {
+        #[command(subcommand)]
+        command: DhtCommand,
+    },
+    /// Manage the DHT infohash blocklist.
+    Blocklist {
+        #[command(subcommand)]
+        command: BlocklistCommand,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum DhtCommand {
+    /// Resume DHT jobs and ensure one crawl batch is queued.
+    Start,
+    /// Pause DHT jobs and cancel queued batches.
+    Stop,
+    /// Print effective state, node id, queue depth and discovery counts.
+    Status,
+}
+
+#[derive(Debug, Subcommand)]
+enum BlocklistCommand {
+    /// Add one SHA-1 infohash.
+    Add {
+        infohash: String,
+        #[arg(long, default_value = "operator")]
+        reason: String,
+    },
+    /// List blocklisted infohashes.
+    List {
+        #[arg(long, default_value_t = 100)]
+        limit: i64,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum SetupCommand {
+    /// Record the legal-risk acknowledgement for torrent metadata indexing.
+    Torrents {
+        #[arg(long)]
+        accept_risk: bool,
+    },
+    /// Record the separate DHT swarm-observation acknowledgement.
+    Dht {
+        #[arg(long)]
+        accept_risk: bool,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -363,12 +419,26 @@ async fn run() -> Result<()> {
             }
         },
         Command::Reindex => reindex(cli.config.as_deref()).await,
+        Command::Setup { command } => match command {
+            SetupCommand::Torrents { accept_risk } => {
+                setup_torrents_cmd(cli.config.as_deref(), accept_risk).await
+            }
+            SetupCommand::Dht { accept_risk } => {
+                setup_dht_cmd(cli.config.as_deref(), accept_risk).await
+            }
+        },
         Command::Torrent { command } => match command {
             TorrentCommand::Add { file, magnet, ia } => {
                 torrent_add_cmd(cli.config.as_deref(), file, magnet, ia).await
             }
             TorrentCommand::Show { infohash } => {
                 torrent_show_cmd(cli.config.as_deref(), &infohash).await
+            }
+            TorrentCommand::Dht { command } => {
+                torrent_dht_cmd(cli.config.as_deref(), command).await
+            }
+            TorrentCommand::Blocklist { command } => {
+                torrent_blocklist_cmd(cli.config.as_deref(), command).await
             }
         },
         Command::Upload {
@@ -623,6 +693,13 @@ async fn serve(config_path: Option<&Path>, bind_override: Option<String>) -> Res
         config.uploads.clone(),
     )
     .map_err(|err| anyhow!("{err}"))?;
+    gate::warn_if_unacknowledged(&pool, &config).await;
+    let torrent_service = Arc::new(TorrentService::new(pool.clone(), ingest.clone()));
+    let dht_service = Arc::new(DhtService::new(
+        pool.clone(),
+        torrent_service,
+        config.torrents.clone(),
+    ));
     let previews = build_preview_service(&config.preview, &config.storage.data_dir)
         .map_err(|err| anyhow!("preview configuration: {err}"))?;
 
@@ -645,6 +722,7 @@ async fn serve(config_path: Option<&Path>, bind_override: Option<String>) -> Res
         config.storage.data_dir.clone(),
     );
     localwayback_export::register_export_jobs(&mut registry, export_service);
+    register_dht_jobs(&mut registry, dht_service);
     if let Some(previews) = &previews {
         registry.insert(BlobGcHandler::with_purger(
             router.clone(),
@@ -1478,6 +1556,148 @@ async fn import_dir_cmd(
     Ok(())
 }
 
+async fn setup_torrents_cmd(config_path: Option<&Path>, accept_risk: bool) -> Result<()> {
+    let config = load_config(config_path)?;
+    println!("{TORRENT_WARNING}");
+    if !accept_risk {
+        bail!(
+            "torrent support not acknowledged; re-run with `localwayback setup torrents --accept-risk`"
+        );
+    }
+    prepare_dirs(&config)?;
+    let pool = open_pool(&config).await?;
+    let at = gate::acknowledge_torrents(&pool, "cli").await?;
+    println!("torrent acknowledgement recorded at {at}");
+    println!("set [torrents] enabled = true in config, then restart the server");
+    Ok(())
+}
+
+async fn setup_dht_cmd(config_path: Option<&Path>, accept_risk: bool) -> Result<()> {
+    let config = load_config(config_path)?;
+    println!(
+        "DHT observation participates in public BitTorrent swarms. It never downloads payloads or seeds. \
+         Torrent activity can be illegal depending on where you are and what you archive; only archive \
+         material you have the right to keep."
+    );
+    if !accept_risk {
+        bail!("DHT not acknowledged; re-run with `localwayback setup dht --accept-risk`");
+    }
+    prepare_dirs(&config)?;
+    let pool = open_pool(&config).await?;
+    let at = gate::acknowledge_dht(&pool, "cli").await?;
+    println!("DHT acknowledgement recorded at {at}");
+    println!("set [torrents] dht_enabled = true in config, then restart the server");
+    Ok(())
+}
+
+async fn torrent_dht_cmd(config_path: Option<&Path>, command: DhtCommand) -> Result<()> {
+    let config = load_config(config_path)?;
+    prepare_dirs(&config)?;
+    let pool = open_pool(&config).await?;
+    let status = gate::status(&pool, &config).await?;
+    match command {
+        DhtCommand::Start => {
+            if !status.effective {
+                bail!(
+                    "torrent support is disabled; set [torrents] enabled = true and acknowledge at /setup/torrents"
+                );
+            }
+            if !status.dht_effective {
+                bail!(
+                    "DHT support is disabled; set [torrents] dht_enabled = true and acknowledge at /setup/torrents/dht"
+                );
+            }
+            dht_repo::set_kind_paused(&pool, dht::DHT_CRAWL, false).await?;
+            dht_repo::set_kind_paused(&pool, dht::DHT_METADATA_FETCH, false).await?;
+            if dht_repo::active_jobs(&pool, dht::DHT_CRAWL, None).await? == 0 {
+                let queue = JobQueue::new(
+                    pool.clone(),
+                    format!("cli-{}", localwayback_core::ids::new_id()),
+                    Duration::from_secs(60),
+                );
+                let id = queue
+                    .enqueue(
+                        dht::DHT_CRAWL,
+                        &serde_json::json!({"batch_size": config.torrents.crawl_batch_size}),
+                        5,
+                    )
+                    .await?;
+                println!("queued {id} ({})", dht::DHT_CRAWL);
+            } else {
+                println!("DHT crawl already queued or running");
+            }
+        }
+        DhtCommand::Stop => {
+            dht_repo::set_kind_paused(&pool, dht::DHT_CRAWL, true).await?;
+            dht_repo::set_kind_paused(&pool, dht::DHT_METADATA_FETCH, true).await?;
+            let cancelled =
+                dht_repo::cancel_queued(&pool, &[dht::DHT_CRAWL, dht::DHT_METADATA_FETCH]).await?;
+            println!("DHT paused; cancelled {cancelled} queued job(s)");
+        }
+        DhtCommand::Status => {
+            let summary = dht_repo::summary(&pool).await?;
+            println!("torrents_enabled: {}", status.effective);
+            println!("dht_enabled: {}", status.dht_effective);
+            println!("node_id: {}", dht_repo::ensure_node_id(&pool).await?);
+            println!("nodes: {} ({} stale)", summary.nodes, summary.stale_nodes);
+            println!(
+                "discoveries: {} pending={} fetched={} failed={} blocked={} skipped={}",
+                summary.discoveries,
+                summary.pending,
+                summary.fetched,
+                summary.failed,
+                summary.blocked,
+                summary.skipped
+            );
+            println!("observations: {}", summary.observations);
+            println!("blocklist: {}", summary.blocklist);
+            println!("queue_depth: {}", summary.queue_depth);
+            println!(
+                "last_run: {}",
+                summary
+                    .last_run_at
+                    .map(|value| value.to_string())
+                    .unwrap_or_else(|| "never".to_string())
+            );
+        }
+    }
+    Ok(())
+}
+
+async fn torrent_blocklist_cmd(
+    config_path: Option<&Path>,
+    command: BlocklistCommand,
+) -> Result<()> {
+    let config = load_config(config_path)?;
+    prepare_dirs(&config)?;
+    let pool = open_pool(&config).await?;
+    if !gate::effective_torrents(&pool, &config).await {
+        bail!(
+            "torrent support is disabled; set [torrents] enabled = true and acknowledge at /setup/torrents"
+        );
+    }
+    match command {
+        BlocklistCommand::Add { infohash, reason } => {
+            if dht_repo::add_blocklist(&pool, infohash.trim(), Some(&reason), Some("cli")).await? {
+                println!("blocked {}", infohash.trim().to_ascii_lowercase());
+            } else {
+                bail!("invalid SHA-1 infohash; expected 40 hex characters");
+            }
+        }
+        BlocklistCommand::List { limit } => {
+            for entry in dht_repo::blocklist(&pool, limit).await? {
+                println!(
+                    "{} reason={} source={}",
+                    entry.sha1_hex,
+                    entry.reason.unwrap_or_default(),
+                    entry.source.unwrap_or_default()
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
 async fn torrent_add_cmd(
     config_path: Option<&Path>,
     file: Option<PathBuf>,
@@ -1494,6 +1714,11 @@ async fn torrent_add_cmd(
     let config = load_config(config_path)?;
     prepare_dirs(&config)?;
     let pool = open_pool(&config).await?;
+    if !gate::effective_torrents(&pool, &config).await {
+        bail!(
+            "torrent support is disabled; set [torrents] enabled = true and acknowledge at /setup/torrents"
+        );
+    }
     let router = build_router(&config, &pool, None).await?;
     let ingest = open_ingest(&config, &pool, router).await?;
     let service = TorrentService::new(pool, ingest);
@@ -1528,6 +1753,11 @@ async fn torrent_add_cmd(
 async fn torrent_show_cmd(config_path: Option<&Path>, infohash: &str) -> Result<()> {
     let config = load_config(config_path)?;
     let pool = open_pool(&config).await?;
+    if !gate::effective_torrents(&pool, &config).await {
+        bail!(
+            "torrent support is disabled; set [torrents] enabled = true and acknowledge at /setup/torrents"
+        );
+    }
     let Some(detail) = localwayback_torrent::repo::detail(&pool, infohash).await? else {
         bail!("torrent {infohash} is not indexed");
     };

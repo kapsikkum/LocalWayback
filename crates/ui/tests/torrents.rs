@@ -9,7 +9,7 @@ use http_body_util::BodyExt;
 use localwayback_app::AppState;
 use localwayback_ingest::IngestService;
 use localwayback_testing::test_env;
-use localwayback_torrent::{SourceSpec, TorrentService};
+use localwayback_torrent::{SourceSpec, TorrentService, gate};
 use tower::ServiceExt;
 
 fn benc_str(value: &[u8]) -> Vec<u8> {
@@ -61,7 +61,11 @@ fn fixture_torrent() -> Vec<u8> {
 }
 
 async fn app() -> (tempfile::TempDir, Arc<AppState>, String) {
-    let env = test_env().await;
+    let mut env = test_env().await;
+    env.config.torrents.enabled = true;
+    gate::acknowledge_torrents(&env.pool, "ui-test")
+        .await
+        .expect("torrent acknowledgement");
     let ingest = IngestService::new(
         env.pool.clone(),
         env.router.clone(),
@@ -110,6 +114,21 @@ async fn get(state: Arc<AppState>, path: &str) -> (StatusCode, String) {
     (status, String::from_utf8(body.to_vec()).expect("utf8"))
 }
 
+async fn post_form(state: Arc<AppState>, path: &str, body: &str) -> StatusCode {
+    localwayback_ui::router(state)
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(path)
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .expect("response")
+        .status()
+}
+
 #[tokio::test]
 async fn torrent_index_and_detail_are_real_and_honest() {
     let (_dir, state, hash) = app().await;
@@ -138,6 +157,107 @@ async fn torrent_index_and_detail_are_real_and_honest() {
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert!(missing.contains("Back to the archive"));
+}
+
+#[tokio::test]
+async fn disabled_routes_show_setup_and_hide_fixture_torrent_panel() {
+    let env = test_env().await;
+    let ingest = IngestService::new(
+        env.pool.clone(),
+        env.router.clone(),
+        &env.config.storage.data_dir,
+        env.config.uploads.clone(),
+    )
+    .expect("ingest");
+    let state = AppState::new(
+        env.pool.clone(),
+        env.router.clone(),
+        ingest,
+        Arc::new(env.config.clone()),
+        env.config.storage.data_dir.clone(),
+        false,
+        None,
+        None,
+    );
+    let (status, html) = get(state.clone(), "/torrents").await;
+    // The route exists and explains the opt-in; it is not a 404.
+    assert_eq!(status, StatusCode::OK);
+    assert!(html.contains("Torrent support is disabled on this instance"));
+    assert!(!html.contains("e7712a0c3b4d5e6f7a8b9c0d1e2f3a4b5c6d41fe"));
+    let (status, detail) = get(
+        state.clone(),
+        "/torrents/0000000000000000000000000000000000000000",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(detail.contains("Torrent support is disabled on this instance"));
+    let (status, setup) = get(state.clone(), "/setup/torrents").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(setup.contains("do not condone piracy"));
+    assert!(setup.contains("I understand"));
+    let (_, ingest_page) = get(state.clone(), "/ingest").await;
+    assert!(!ingest_page.contains("Torrent or magnet"));
+    let (status, admin) = get(state, "/admin/torrents").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(admin.contains("Torrent support is disabled"));
+    assert!(!admin.contains("DHT observation"));
+}
+
+#[tokio::test]
+async fn setup_form_unlocks_enabled_config_and_dht_needs_its_own_ack() {
+    let mut env = test_env().await;
+    env.config.torrents.enabled = true;
+    env.config.torrents.dht_enabled = true;
+    let ingest = IngestService::new(
+        env.pool.clone(),
+        env.router.clone(),
+        &env.config.storage.data_dir,
+        env.config.uploads.clone(),
+    )
+    .expect("ingest");
+    let state = AppState::new(
+        env.pool.clone(),
+        env.router.clone(),
+        ingest,
+        Arc::new(env.config.clone()),
+        env.config.storage.data_dir.clone(),
+        false,
+        None,
+        None,
+    );
+    let (status, _) = get(state.clone(), "/torrents").await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "enabled config without ack stays off and explains why"
+    );
+    assert_eq!(
+        post_form(
+            state.clone(),
+            "/setup/torrents",
+            "accept=yes&phrase=I+understand",
+        )
+        .await,
+        StatusCode::SEE_OTHER
+    );
+    let (status, _) = get(state.clone(), "/torrents").await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, admin_before_dht) = get(state.clone(), "/admin/torrents").await;
+    assert!(admin_before_dht.contains("DHT disabled — requires acknowledgement"));
+    assert_eq!(
+        post_form(
+            state.clone(),
+            "/setup/torrents/dht",
+            "accept=yes&phrase=I+understand",
+        )
+        .await,
+        StatusCode::SEE_OTHER
+    );
+    let status = gate::status(&state.pool, &state.config)
+        .await
+        .expect("status");
+    assert!(status.effective);
+    assert!(status.dht_effective);
 }
 
 #[tokio::test]

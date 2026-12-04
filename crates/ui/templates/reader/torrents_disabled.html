@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+{% block title %}Torrents disabled · LocalWayback{% endblock %}
+{% block content %}
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/">Browse</a><span class="sep-dot"></span><span>Torrents</span></nav>
+<div class="page-head">
+  <div>
+    <h1 class="t-title">Torrent support is disabled on this instance</h1>
+    <p class="lede">No torrent metadata is indexed and no DHT traffic is generated. Requested: <span class="mono">{{ path }}</span>.</p>
+  </div>
+</div>
+<section class="panel">
+  <div class="panel-h"><h2><svg class="i"><use href="#i-shield"/></svg>Opt-in only</h2></div>
+  <div class="panel-b stack">
+    <p>Torrent indexing is off by default. An operator must read the warning and record an acknowledgement before <span class="mono">[torrents] enabled = true</span> takes effect. DHT crawling is a second opt-in.</p>
+    <div class="row-wrap"><a class="btn btn-primary" href="/setup/torrents">Open torrent setup</a><a class="btn" href="/">Back to the archive</a></div>
+  </div>
+</section>
+{% endblock %}

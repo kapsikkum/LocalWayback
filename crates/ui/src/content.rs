@@ -1,12 +1,14 @@
 //! Content shard: git browsing, ingest and upload.
 //!
-//! `router()` is the whole shard. It owns `ContentState` (fixtures today, a
-//! repository handle later) and every handler. Templates extend
-//! `_shard_base.html`, which becomes `base.html` at merge.
+//! `router()` is the whole shard. It owns `ContentState` (fixtures today, plus
+//! the app state needed for the torrent consent gate) and every handler.
 
 use crate::fixtures::content as fixture_data;
 
 use std::sync::Arc;
+
+use localwayback_app::AppState;
+use localwayback_torrent::gate;
 
 use askama::Template;
 use axum::{
@@ -18,7 +20,6 @@ use axum::{
     response::{Html, IntoResponse, Redirect, Response},
     routing::{get, post},
 };
-use localwayback_app::AppState;
 use localwayback_core::repos::replicas;
 use localwayback_git::{browse, store as git_store};
 use rust_embed::RustEmbed;
@@ -1610,6 +1611,7 @@ struct IngestTmpl<'a> {
     nav: &'static str,
     ingest: &'a Ingest,
     panel: Option<IaPanel>,
+    torrents_enabled: bool,
 }
 
 async fn ingest(
@@ -1675,11 +1677,16 @@ async fn ingest(
         }
         panel = Some(view);
     }
+    let torrents_enabled = match app.as_ref() {
+        Some(Extension(app)) => gate::effective_torrents(&app.pool, &app.config).await,
+        None => false,
+    };
     render(IngestTmpl {
         theme,
         nav: "ingest",
         ingest: &state.data.ingest,
         panel,
+        torrents_enabled,
     })
 }
 

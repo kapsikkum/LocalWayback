@@ -2,6 +2,7 @@
 
 pub mod auth;
 pub mod collections;
+pub mod dht;
 pub mod exports;
 pub mod items;
 pub mod preview;
@@ -129,6 +130,7 @@ impl From<TorrentError> for ApiError {
                     TorrentError::NotFound(_) => StatusCode::NOT_FOUND,
                     TorrentError::TooLarge => StatusCode::PAYLOAD_TOO_LARGE,
                     TorrentError::Remote(_) => StatusCode::BAD_GATEWAY,
+                    TorrentError::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
                     TorrentError::Core(_)
                     | TorrentError::Database(_)
                     | TorrentError::Io(_)
@@ -213,6 +215,15 @@ pub fn router() -> Router<Arc<AppState>> {
         .route(
             "/api/v1/torrents/{infohash}/torrent",
             get(torrents::torrent_file),
+        )
+        .route("/api/v1/admin/dht", get(dht::summary))
+        .route(
+            "/api/v1/admin/dht/blocklist",
+            get(dht::blocklist).post(dht::import_blocklist),
+        )
+        .route(
+            "/api/v1/admin/dht/blocklist/{hash}",
+            delete(dht::remove_blocklist),
         )
         .route("/api/v1/uploads", post(uploads::create))
         .route("/api/v1/uploads/{id}", get(uploads::detail))

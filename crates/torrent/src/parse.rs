@@ -151,7 +151,7 @@ fn validate_piece_length(info: &[(Vec<u8>, Value)], has_v1: bool) -> Result<Opti
     let piece_length = value
         .as_int()
         .ok_or_else(|| TorrentError::Invalid("piece length is not an integer".to_string()))?;
-    if piece_length < MIN_PIECE_LENGTH || piece_length > MAX_PIECE_LENGTH {
+    if !(MIN_PIECE_LENGTH..=MAX_PIECE_LENGTH).contains(&piece_length) {
         return Err(TorrentError::Invalid(format!(
             "piece length {piece_length} is outside {MIN_PIECE_LENGTH}..={MAX_PIECE_LENGTH}"
         )));

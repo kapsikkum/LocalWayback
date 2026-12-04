@@ -13,9 +13,12 @@ name = "localwayback_torrent"
 path = "src/lib.rs"
 
 [dependencies]
+async-trait.workspace = true
+hex.workspace = true
 localwayback-core = { path = "../core" }
 localwayback-ingest = { path = "../ingest" }
 localwayback-storage = { path = "../storage" }
+rand.workspace = true
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -24,6 +27,7 @@ sha2.workspace = true
 sqlx.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
+tokio-util.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]

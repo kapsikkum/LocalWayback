@@ -458,7 +458,8 @@ async fn every_internal_href_is_routable() {
                 || path.starts_with("/items/")
                 || path.starts_with("/git/")
                 || path.starts_with("/web/")
-                || path.starts_with("/torrents/");
+                || path.starts_with("/torrents/")
+                || path.starts_with("/setup/torrents");
             assert!(known, "{route} links to unknown path {href}");
         }
     }

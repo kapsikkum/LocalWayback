@@ -1,0 +1,83 @@
+{% extends "base.html" %}
+{% block title %}Torrent setup · LocalWayback{% endblock %}
+{% block content %}
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/">Browse</a><span class="sep-dot"></span><a href="/torrents">Torrents</a><span class="sep-dot"></span><span>Setup</span></nav>
+<div class="page-head">
+  <div>
+    <h1 class="t-title">Torrent setup and legal acknowledgement</h1>
+    <p class="lede">Torrent support is opt-in twice: the general warning below, then a separate DHT acknowledgement.</p>
+  </div>
+</div>
+
+<div class="alert s-warn-box"><svg class="i"><use href="#i-alert"/></svg>
+  <div>Torrent activity can be illegal depending on where you are and what you archive. The authors of LocalWayback do not condone piracy. Only archive material you have the right to keep. Enabling this makes your instance participate in BitTorrent indexing (and, if you also enable DHT, in swarm observation).</div>
+</div>
+
+<div class="cols-side">
+  <div class="stack">
+    <section class="panel">
+      <div class="panel-h"><h2><svg class="i"><use href="#i-shield"/></svg>Torrent acknowledgement</h2></div>
+      <div class="panel-b stack">
+        {% match status.acknowledged_at %}
+        {% when Some with (at) %}
+        <p><b>Acknowledged.</b> Recorded at <span class="mono">{{ at }}</span>{% match status.acknowledged_by %}{% when Some with (actor) %} by <span class="mono">{{ actor }}</span>{% when None %}{% endmatch %}.</p>
+        <p class="hint">Effective state: {% if status.effective %}enabled{% else %}off — set <span class="mono">[torrents] enabled = true</span> and restart{% endif %}.</p>
+        {% when None %}
+        <p>Torrent support remains <b>off</b> until this acknowledgement is recorded. Setting <span class="mono">[torrents] enabled = true</span> in config is not enough.</p>
+        <form method="post" action="/setup/torrents" class="stack-sm">
+          <label class="check wrap"><input type="checkbox" name="accept" value="yes"><span class="name">I have read the warning and accept the legal risk.</span></label>
+          <label class="field"><span class="label-t">Type <span class="mono">I understand</span> to confirm</span>
+            <input class="input mono" name="phrase" autocomplete="off" required>
+          </label>
+          <button class="btn btn-primary" type="submit">Record acknowledgement</button>
+        </form>
+        {% endmatch %}
+      </div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-h"><h2><svg class="i"><use href="#i-network"/></svg>DHT acknowledgement</h2></div>
+      <div class="panel-b stack">
+        {% if status.acknowledged_at.is_none() %}
+        <p>Disabled — requires the torrent acknowledgement first. The DHT cannot be enabled from this page until the warning above is accepted.</p>
+        {% else if status.dht_acknowledged_at.is_some() %}
+        <p><b>DHT acknowledged.</b> Effective state: {% if status.dht_effective %}enabled{% else %}off — set <span class="mono">[torrents] dht_enabled = true</span> and restart{% endif %}.</p>
+        {% else %}
+        <p>The DHT crawler is a second opt-in. It observes public swarms; it never fetches payloads or seeds.</p>
+        <form method="post" action="/setup/torrents/dht" class="stack-sm">
+          <label class="check wrap"><input type="checkbox" name="accept" value="yes"><span class="name">I accept participating in swarm observation.</span></label>
+          <label class="field"><span class="label-t">Type <span class="mono">I understand</span> to confirm</span>
+            <input class="input mono" name="phrase" autocomplete="off" required>
+          </label>
+          <button class="btn btn-primary" type="submit">Record DHT acknowledgement</button>
+        </form>
+        {% endif %}
+      </div>
+      <div class="panel-f">The DHT still needs <span class="mono">[torrents] dht_enabled = true</span> in config. Enabling torrents does not enable DHT.</div>
+    </section>
+  </div>
+
+  <aside class="stack">
+    <section class="panel">
+      <div class="panel-h"><h2><svg class="i"><use href="#i-info"/></svg>Current state</h2></div>
+      <div class="panel-b">
+        <dl class="kv">
+          <dt>[torrents] enabled</dt><dd>{% if status.configured %}true{% else %}false{% endif %}</dd>
+          <dt>torrent ack</dt><dd>{% match status.acknowledged_at %}{% when Some with (at) %}<span class="mono">{{ at }}</span>{% when None %}missing{% endmatch %}</dd>
+          <dt>torrent effective</dt><dd>{% if status.effective %}on{% else %}off{% endif %}</dd>
+          <dt>[torrents] dht_enabled</dt><dd>{% if status.dht_configured %}true{% else %}false{% endif %}</dd>
+          <dt>DHT ack</dt><dd>{% match status.dht_acknowledged_at %}{% when Some with (at) %}<span class="mono">{{ at }}</span>{% when None %}missing{% endmatch %}</dd>
+          <dt>DHT effective</dt><dd>{% if status.dht_effective %}on{% else %}off{% endif %}</dd>
+        </dl>
+      </div>
+    </section>
+    <section class="panel">
+      <div class="panel-h"><h2><svg class="i"><use href="#i-shield"/></svg>Commands</h2></div>
+      <div class="panel-b stack-sm t-sm">
+        <div class="mono">localwayback setup torrents --accept-risk</div>
+        <div class="mono">localwayback setup dht --accept-risk</div>
+      </div>
+    </section>
+  </aside>
+</div>
+{% endblock %}

@@ -91,6 +91,14 @@ impl SourceSpec {
             source_ref: url.into(),
         }
     }
+
+    pub fn dht(info_hash: &str) -> Self {
+        Self {
+            source: "dht".to_string(),
+            source_kind: "dht".to_string(),
+            source_ref: info_hash.to_string(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -94,6 +94,35 @@ login_attempts_per_minute = 10
 enabled = true
 
 
+[torrents]
+# Torrent metadata indexing is off unless the operator opts in here AND records
+# the legal-risk acknowledgement at /setup/torrents (or
+# `localwayback setup torrents --accept-risk`). The config flag alone never
+# enables swarm indexing, so copying a config cannot silently turn it on.
+enabled = false
+# DHT crawl is a second opt-in: it also needs its own /setup/torrents/dht
+# acknowledgement. Torrent metadata indexing works without DHT.
+dht_enabled = false
+bootstrap = ["router.bittorrent.com:6881", "dht.transmissionbt.com:6881"]
+listen_port = 6881              # 0 picks an ephemeral UDP port
+max_infohashes_per_hour = 20000
+max_outstanding_queries = 256
+query_timeout_ms = 2000
+metadata_peer_attempts = 8
+metadata_attempts = 5
+min_size_bytes = 1048576
+max_size_bytes = 1099511627776
+max_files = 100000
+observation_retention_days = 30
+extension_allow = []            # empty = all extensions
+extension_deny = []
+name_include = []               # case-insensitive substrings; empty = all names
+name_exclude = []
+crawl_batch_size = 32
+crawl_interval_secs = 30
+node_refresh_secs = 900
+node_bucket_size = 8
+
 [uploads]
 chunk_size_bytes = 4_194_304     # suggested chunk size returned to clients
 max_chunk_bytes = 8_388_608      # hard per-PATCH limit (must fit request_body_limit_bytes)

@@ -27,6 +27,8 @@ use localwayback_admin::{AdminError, AdminState, commands};
 use localwayback_app::AppState;
 use localwayback_core::repos::items::OriginCheckRecord;
 use localwayback_core::repos::replicas::ReplicaRecord;
+use localwayback_torrent::gate::{self, TorrentsStatus};
+use localwayback_torrent::{dht, repo as torrent_repo};
 use rust_embed::RustEmbed;
 use serde::Deserialize;
 use serde_json::Value;
@@ -642,6 +644,52 @@ struct TakedownPreviewView {
     will_remove: Vec<String>,
     will_keep: Vec<String>,
     notice: String,
+}
+
+#[derive(Template)]
+#[template(path = "admin/torrents.html")]
+struct TorrentsAdminPage {
+    theme: &'static str,
+    nav: &'static str,
+    active: &'static str,
+    status: TorrentsStatus,
+    torrent_total: String,
+    torrent_indexed: String,
+    torrent_bytes: String,
+    torrents_held: String,
+    dht: Option<DhtAdminView>,
+    dht_runs: Vec<DhtRunView>,
+    blocklist: Vec<DhtBlockView>,
+}
+
+struct DhtAdminView {
+    nodes: String,
+    stale_nodes: String,
+    discoveries: String,
+    pending: String,
+    fetched: String,
+    failed: String,
+    blocked: String,
+    skipped: String,
+    observations: String,
+    blocklist: String,
+    queue_depth: String,
+    last_run: String,
+}
+
+struct DhtRunView {
+    id: String,
+    started: String,
+    finished: String,
+    counters: String,
+    stopped: String,
+}
+
+struct DhtBlockView {
+    hash: String,
+    reason: String,
+    added: String,
+    source: String,
 }
 
 #[derive(Template)]
@@ -1486,14 +1534,82 @@ async fn crawl(Theme(theme): Theme) -> Response {
     )
 }
 
-async fn torrents(Theme(theme): Theme) -> Response {
-    placeholder(
+async fn torrents(State(app): State<Arc<AppState>>, Theme(theme): Theme) -> Response {
+    let status = match gate::status(&app.pool, &app.config).await {
+        Ok(status) => status,
+        Err(err) => return (StatusCode::INTERNAL_SERVER_ERROR, format!("{err}\n")).into_response(),
+    };
+    let mut page = TorrentsAdminPage {
         theme,
-        "torrents",
-        "Torrents and DHT",
-        "The torrent index, DHT panel, blocklist and bandwidth controls are not \
-         implemented yet (Phase 5). No torrent figures are shown.",
-    )
+        nav: "admin",
+        active: "torrents",
+        status,
+        torrent_total: "0".to_string(),
+        torrent_indexed: "0".to_string(),
+        torrent_bytes: "0 B".to_string(),
+        torrents_held: "0 B".to_string(),
+        dht: None,
+        dht_runs: Vec::new(),
+        blocklist: Vec::new(),
+    };
+    if !page.status.effective {
+        return render(&page);
+    }
+    if let Ok(stats) = torrent_repo::stats(&app.pool).await {
+        page.torrent_total = format_count(stats.torrents);
+        page.torrent_indexed = format_count(stats.indexed);
+        page.torrent_bytes = format_bytes(stats.total_bytes);
+        page.torrents_held = format_bytes(stats.bytes_held);
+    }
+    if !page.status.dht_effective {
+        return render(&page);
+    }
+    if let Ok(summary) = dht::repo::summary(&app.pool).await {
+        page.dht = Some(DhtAdminView {
+            nodes: format_count(summary.nodes),
+            stale_nodes: format_count(summary.stale_nodes),
+            discoveries: format_count(summary.discoveries),
+            pending: format_count(summary.pending),
+            fetched: format_count(summary.fetched),
+            failed: format_count(summary.failed),
+            blocked: format_count(summary.blocked),
+            skipped: format_count(summary.skipped),
+            observations: format_count(summary.observations),
+            blocklist: format_count(summary.blocklist),
+            queue_depth: format_count(summary.queue_depth),
+            last_run: summary
+                .last_run_at
+                .map(format_datetime)
+                .unwrap_or_else(|| "never".to_string()),
+        });
+    }
+    if let Ok(runs) = dht::repo::recent_runs(&app.pool, 10).await {
+        page.dht_runs = runs
+            .iter()
+            .map(|run| DhtRunView {
+                id: run.id.clone(),
+                started: format_datetime(run.started_at),
+                finished: run
+                    .finished_at
+                    .map(format_datetime)
+                    .unwrap_or_else(|| "running".to_string()),
+                counters: run.counters_json.clone().unwrap_or_default(),
+                stopped: run.stopped_reason.clone().unwrap_or_default(),
+            })
+            .collect();
+    }
+    if let Ok(entries) = dht::repo::blocklist(&app.pool, 100).await {
+        page.blocklist = entries
+            .iter()
+            .map(|entry| DhtBlockView {
+                hash: entry.sha1_hex.clone(),
+                reason: entry.reason.clone().unwrap_or_default(),
+                added: format_datetime(entry.added_at),
+                source: entry.source.clone().unwrap_or_default(),
+            })
+            .collect();
+    }
+    render(&page)
 }
 
 fn placeholder(

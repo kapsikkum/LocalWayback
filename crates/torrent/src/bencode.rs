@@ -90,6 +90,60 @@ pub fn parse(data: &[u8]) -> Result<Document> {
     Ok(document)
 }
 
+/// Decode one value and return it together with the number of bytes consumed.
+/// Used by BEP 9, where a metadata message is a bencoded dict followed by raw
+/// piece bytes.
+pub fn parse_prefix(data: &[u8]) -> Result<(Value, usize)> {
+    let mut decoder = Decoder {
+        data,
+        pos: 0,
+        depth: 0,
+    };
+    let value = decoder.parse_value()?;
+    Ok((value, decoder.pos))
+}
+
+/// Canonical bencode encoder with dictionary keys sorted bytewise.
+pub fn encode(value: &Value) -> Vec<u8> {
+    let mut out = Vec::new();
+    encode_into(value, &mut out);
+    out
+}
+
+fn encode_into(value: &Value, out: &mut Vec<u8>) {
+    match value {
+        Value::Int(number) => {
+            out.push(b'i');
+            out.extend_from_slice(number.to_string().as_bytes());
+            out.push(b'e');
+        }
+        Value::Bytes(bytes) => {
+            out.extend_from_slice(bytes.len().to_string().as_bytes());
+            out.push(b':');
+            out.extend_from_slice(bytes);
+        }
+        Value::List(items) => {
+            out.push(b'l');
+            for item in items {
+                encode_into(item, out);
+            }
+            out.push(b'e');
+        }
+        Value::Dict(entries) => {
+            out.push(b'd');
+            let mut sorted: Vec<_> = entries.iter().collect();
+            sorted.sort_by(|left, right| left.0.as_slice().cmp(right.0.as_slice()));
+            for (key, value) in sorted {
+                out.extend_from_slice(key.len().to_string().as_bytes());
+                out.push(b':');
+                out.extend_from_slice(key);
+                encode_into(value, out);
+            }
+            out.push(b'e');
+        }
+    }
+}
+
 struct Decoder<'a> {
     data: &'a [u8],
     pos: usize,

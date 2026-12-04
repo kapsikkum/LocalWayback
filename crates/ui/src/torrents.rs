@@ -16,6 +16,7 @@ use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 use localwayback_app::AppState;
 use localwayback_core::repos::items;
+use localwayback_torrent::gate::{self, TorrentsStatus};
 use localwayback_torrent::model::{TorrentFacets, TorrentFilter, TorrentRecord};
 use localwayback_torrent::{DownloadPolicy, repo};
 use serde::Deserialize;
@@ -44,12 +45,20 @@ struct PolicyForm {
     download_policy: String,
 }
 
+#[derive(Debug, Deserialize)]
+struct SetupForm {
+    accept: Option<String>,
+    phrase: String,
+}
+
 pub fn router() -> Router<Arc<AppState>> {
     Router::new()
         .route("/torrents", get(index))
         .route("/torrents/{infohash}", get(detail))
         .route("/torrents/{infohash}/policy", post(set_policy))
         .route("/torrents/{infohash}/torrent", get(download))
+        .route("/setup/torrents", get(setup).post(accept_torrents))
+        .route("/setup/torrents/dht", post(accept_dht))
 }
 
 #[derive(Template)]
@@ -74,6 +83,22 @@ struct TorrentPage {
     theme: &'static str,
     nav: &'static str,
     t: TorrentView,
+}
+
+#[derive(Template)]
+#[template(path = "reader/torrents_disabled.html")]
+struct TorrentsDisabledPage {
+    theme: &'static str,
+    nav: &'static str,
+    path: String,
+}
+
+#[derive(Template)]
+#[template(path = "reader/setup_torrents.html")]
+struct SetupPage {
+    theme: &'static str,
+    nav: &'static str,
+    status: TorrentsStatus,
 }
 
 struct StatView {
@@ -181,6 +206,9 @@ async fn index(
     headers: HeaderMap,
     Query(query): Query<IndexQuery>,
 ) -> Response {
+    if !gate::effective_torrents(&state.pool, &state.config).await {
+        return disabled(&headers, query.theme.as_deref(), "/torrents");
+    }
     let filter = TorrentFilter {
         source: clean(query.source),
         state: clean(query.state),
@@ -242,6 +270,13 @@ async fn detail(
     Path(info_hash): Path<String>,
     Query(query): Query<DetailQuery>,
 ) -> Response {
+    if !gate::effective_torrents(&state.pool, &state.config).await {
+        return disabled(
+            &headers,
+            query.theme.as_deref(),
+            &format!("/torrents/{info_hash}"),
+        );
+    }
     let result: localwayback_torrent::Result<_> = async {
         let Some(detail) = repo::detail(&state.pool, &info_hash).await? else {
             return Ok(None);
@@ -284,6 +319,13 @@ async fn set_policy(
     Path(info_hash): Path<String>,
     Form(form): Form<PolicyForm>,
 ) -> Response {
+    if !gate::effective_torrents(&state.pool, &state.config).await {
+        return (
+            StatusCode::NOT_FOUND,
+            "Torrent support is disabled on this instance.\n",
+        )
+            .into_response();
+    }
     let policy: DownloadPolicy = match form.download_policy.parse() {
         Ok(policy) => policy,
         Err(err) => return (StatusCode::UNPROCESSABLE_ENTITY, err.to_string()).into_response(),
@@ -307,6 +349,13 @@ async fn set_policy(
 }
 
 async fn download(State(state): State<Arc<AppState>>, Path(info_hash): Path<String>) -> Response {
+    if !gate::effective_torrents(&state.pool, &state.config).await {
+        return (
+            StatusCode::NOT_FOUND,
+            "Torrent support is disabled on this instance.\n",
+        )
+            .into_response();
+    }
     let result: localwayback_torrent::Result<_> = async {
         let Some(torrent) = repo::get(&state.pool, &info_hash).await? else {
             return Ok(None);
@@ -351,6 +400,68 @@ async fn download(State(state): State<Arc<AppState>>, Path(info_hash): Path<Stri
             .unwrap_or_else(|_| HeaderValue::from_static("attachment")),
     );
     response
+}
+
+async fn setup(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Query(query): Query<DetailQuery>,
+) -> Response {
+    let status = match gate::status(&state.pool, &state.config).await {
+        Ok(status) => status,
+        Err(err) => return internal(err),
+    };
+    render(SetupPage {
+        theme: theme::resolve(&headers, query.theme.as_deref()),
+        nav: "torrents",
+        status,
+    })
+}
+
+async fn accept_torrents(
+    State(state): State<Arc<AppState>>,
+    Form(form): Form<SetupForm>,
+) -> Response {
+    if !accepted(&form) {
+        return (
+            StatusCode::BAD_REQUEST,
+            "You must tick the acknowledgement box and type \"I understand\".\n",
+        )
+            .into_response();
+    }
+    match gate::acknowledge_torrents(&state.pool, "operator").await {
+        Ok(_) => Redirect::to("/setup/torrents").into_response(),
+        Err(err) => (StatusCode::BAD_REQUEST, format!("{err}\n")).into_response(),
+    }
+}
+
+async fn accept_dht(State(state): State<Arc<AppState>>, Form(form): Form<SetupForm>) -> Response {
+    if !accepted(&form) {
+        return (
+            StatusCode::BAD_REQUEST,
+            "You must tick the acknowledgement box and type \"I understand\".\n",
+        )
+            .into_response();
+    }
+    match gate::acknowledge_dht(&state.pool, "operator").await {
+        Ok(_) => Redirect::to("/setup/torrents").into_response(),
+        Err(err) => (StatusCode::CONFLICT, format!("{err}\n")).into_response(),
+    }
+}
+
+fn accepted(form: &SetupForm) -> bool {
+    form.accept.as_deref() == Some("yes") && form.phrase.trim().eq_ignore_ascii_case("i understand")
+}
+
+fn disabled(headers: &HeaderMap, requested: Option<&str>, path: &str) -> Response {
+    let page = TorrentsDisabledPage {
+        theme: theme::resolve(headers, requested),
+        nav: "torrents",
+        path: path.to_string(),
+    };
+    // Honest 200: the route exists, it just explains that the feature is off.
+    // The nav links here, so a 404 would be a lie about the route itself.
+    render(page)
 }
 
 fn clean(value: Option<String>) -> Option<String> {
@@ -428,7 +539,7 @@ fn detail_view(
         file_count: view::format_count(record.file_count),
         piece_length: record
             .piece_length
-            .map(|value| view::format_bytes(value))
+            .map(view::format_bytes)
             .unwrap_or_else(|| "unknown".to_string()),
         private: record.private,
         is_hybrid: record.is_hybrid,

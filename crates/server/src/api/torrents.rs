@@ -9,7 +9,7 @@ use axum::http::header::{CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_TYPE};
 use axum::http::{HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use localwayback_torrent::{
-    MAX_TORRENT_BYTES, SourceSpec, TorrentFilter, TorrentService, model::DownloadPolicy,
+    MAX_TORRENT_BYTES, SourceSpec, TorrentFilter, TorrentService, gate, model::DownloadPolicy,
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -47,10 +47,22 @@ fn service(state: &AppState) -> TorrentService {
     TorrentService::new(state.pool.clone(), state.ingest.clone())
 }
 
+async fn require(state: &AppState) -> ApiResult<()> {
+    if !gate::effective_torrents(&state.pool, &state.config).await {
+        return Err(ApiError::new(
+            StatusCode::NOT_FOUND,
+            "Torrent support disabled",
+            "torrent support is disabled; set [torrents] enabled = true and acknowledge at /setup/torrents",
+        ));
+    }
+    Ok(())
+}
+
 pub async fn list(
     State(state): State<Arc<AppState>>,
     Query(query): Query<ListQuery>,
 ) -> ApiResult<Json<serde_json::Value>> {
+    require(&state).await?;
     let filter = TorrentFilter {
         source: query.source.filter(|value| !value.is_empty()),
         state: query.state.filter(|value| !value.is_empty()),
@@ -73,6 +85,7 @@ pub async fn upload(
     State(state): State<Arc<AppState>>,
     mut multipart: Multipart,
 ) -> ApiResult<Json<localwayback_torrent::TorrentIngestResult>> {
+    require(&state).await?;
     let body_limit = usize::try_from(state.config.server.request_body_limit_bytes)
         .unwrap_or(MAX_TORRENT_BYTES)
         .saturating_sub(64 * 1024)
@@ -118,6 +131,7 @@ pub async fn add_magnet(
     State(state): State<Arc<AppState>>,
     Json(request): Json<MagnetRequest>,
 ) -> ApiResult<Json<localwayback_torrent::TorrentIngestResult>> {
+    require(&state).await?;
     let result = service(&state).add_magnet(request.magnet.trim()).await?;
     Ok(Json(result))
 }
@@ -126,6 +140,7 @@ pub async fn add_ia(
     State(state): State<Arc<AppState>>,
     Json(request): Json<IaRequest>,
 ) -> ApiResult<Json<localwayback_torrent::TorrentIngestResult>> {
+    require(&state).await?;
     let result = service(&state).add_ia(request.identifier.trim()).await?;
     Ok(Json(result))
 }
@@ -134,6 +149,7 @@ pub async fn detail(
     State(state): State<Arc<AppState>>,
     Path(info_hash): Path<String>,
 ) -> ApiResult<Json<serde_json::Value>> {
+    require(&state).await?;
     let detail = service(&state)
         .detail(&info_hash)
         .await?
@@ -153,6 +169,7 @@ pub async fn set_policy(
     Path(info_hash): Path<String>,
     Json(request): Json<PolicyRequest>,
 ) -> ApiResult<Json<serde_json::Value>> {
+    require(&state).await?;
     let policy: DownloadPolicy =
         request
             .download_policy
@@ -177,6 +194,7 @@ pub async fn torrent_file(
     State(state): State<Arc<AppState>>,
     Path(info_hash): Path<String>,
 ) -> ApiResult<Response> {
+    require(&state).await?;
     let torrent = localwayback_torrent::repo::get(&state.pool, &info_hash)
         .await?
         .ok_or_else(|| ApiError::not_found(format!("torrent {info_hash}")))?;

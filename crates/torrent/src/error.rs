@@ -19,6 +19,9 @@ pub enum TorrentError {
     #[error("internet archive fetch failed: {0}")]
     Remote(String),
 
+    #[error("internal error: {0}")]
+    Internal(String),
+
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
 

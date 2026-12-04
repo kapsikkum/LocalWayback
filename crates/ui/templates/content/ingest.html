@@ -10,7 +10,7 @@
 </div>
 <div class="row"><a class="btn" href="/upload"><svg class="i"><use href="#i-upload"/></svg>Upload files</a></div>
 </div>
-<div class="tabs mb-5"><a href="#ia" aria-current="page">Internet Archive</a><a href="#warc">WARC</a><a href="#torrent">Torrent</a><a href="#folder">Folder</a></div>
+<div class="tabs mb-5"><a href="#ia" aria-current="page">Internet Archive</a><a href="#warc">WARC</a>{% if torrents_enabled %}<a href="#torrent">Torrent</a>{% endif %}<a href="#folder">Folder</a></div>
 <div class="stack-lg">
 <section class="panel" id="ia">
 <div class="panel-h">
@@ -32,6 +32,7 @@
 </div>
 </div>
 </form>
+<div class="spread mt-3">{% if torrents_enabled %}<label class="check wrap"><input type="checkbox" checked><span class="name">Also fetch the IA <span class="mono">_archive.torrent</span> and index it</span></label>{% endif %}<label class="check wrap"><input type="checkbox" checked><span class="name">Verify against IA published md5/sha1</span></label></div>
 <div class="hr"></div>
 {% match panel %}
 {% when Some with (panel) %}
@@ -103,6 +104,7 @@
 </div>
 <div class="panel-f">Existing .warc.gz files keep their gzip framing. Replay reads records by offset, so no full decompression pass is needed.</div>
 </section>
+{% if torrents_enabled %}
 <section class="panel" id="torrent">
 <div class="panel-h">
 <h2><svg class="i"><use href="#i-network"/></svg>Torrent or magnet</h2>
@@ -150,6 +152,7 @@
 </div>
 </div>
 </section>
+{% endif %}
 <section class="panel" id="folder">
 <div class="panel-h">
 <h2><svg class="i"><use href="#i-folder"/></svg>Folder on disk</h2>

@@ -86,6 +86,11 @@ pub struct Config {
     pub admin: AdminConfig,
     #[serde(default)]
     pub git: GitConfig,
+    /// Torrent metadata and DHT crawling are opt-in. Both require a recorded
+    /// acknowledgement in `schema_meta`; the config flag alone never enables
+    /// swarm indexing.
+    #[serde(default)]
+    pub torrents: TorrentsConfig,
 }
 
 impl Config {
@@ -162,6 +167,7 @@ impl Config {
         self.uploads.validate()?;
         self.preview.validate()?;
         self.git.validate()?;
+        self.torrents.validate()?;
         if !self.auth.enabled && !self.bind_addr()?.ip().is_loopback() {
             return Err(CoreError::Config(format!(
                 "auth.enabled = false is only allowed on a loopback bind; \
@@ -941,6 +947,71 @@ impl Default for GitConfig {
     }
 }
 
+/// Torrent metadata archival and DHT crawler settings.
+///
+/// `enabled` and `dht_enabled` are *intent*, not permission. The effective
+/// switch is computed from these flags plus `schema_meta` acknowledgements so
+/// that copying a config file cannot silently turn swarm indexing on.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TorrentsConfig {
+    pub enabled: bool,
+    pub dht_enabled: bool,
+    pub bootstrap: Vec<String>,
+    /// UDP listen port; 0 picks an ephemeral port.
+    pub listen_port: u16,
+    pub max_infohashes_per_hour: u64,
+    pub max_outstanding_queries: usize,
+    pub query_timeout_ms: u64,
+    /// TCP peers tried for one discovery's BEP 9 fetch.
+    pub metadata_peer_attempts: usize,
+    /// Whole fetch attempts before a discovery becomes `failed`.
+    pub metadata_attempts: i64,
+    pub min_size_bytes: u64,
+    pub max_size_bytes: u64,
+    pub max_files: u64,
+    pub observation_retention_days: u64,
+    pub extension_allow: Vec<String>,
+    pub extension_deny: Vec<String>,
+    pub name_include: Vec<String>,
+    pub name_exclude: Vec<String>,
+    pub crawl_batch_size: usize,
+    pub crawl_interval_secs: u64,
+    pub node_refresh_secs: u64,
+    pub node_bucket_size: usize,
+}
+
+impl Default for TorrentsConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            dht_enabled: false,
+            bootstrap: vec![
+                "router.bittorrent.com:6881".to_string(),
+                "dht.transmissionbt.com:6881".to_string(),
+            ],
+            listen_port: 6881,
+            max_infohashes_per_hour: 20_000,
+            max_outstanding_queries: 256,
+            query_timeout_ms: 2_000,
+            metadata_peer_attempts: 8,
+            metadata_attempts: 5,
+            min_size_bytes: 1_048_576,
+            max_size_bytes: 1_099_511_627_776,
+            max_files: 100_000,
+            observation_retention_days: 30,
+            extension_allow: Vec::new(),
+            extension_deny: Vec::new(),
+            name_include: Vec::new(),
+            name_exclude: Vec::new(),
+            crawl_batch_size: 32,
+            crawl_interval_secs: 30,
+            node_refresh_secs: 900,
+            node_bucket_size: 8,
+        }
+    }
+}
+
 impl GitConfig {
     fn validate(&self) -> Result<()> {
         if self.binary.as_os_str().is_empty() {
@@ -956,6 +1027,86 @@ impl GitConfig {
         if self.max_attachment_bytes == 0 {
             return Err(CoreError::Config(
                 "git.max_attachment_bytes must be greater than zero".to_string(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+impl TorrentsConfig {
+    fn validate(&self) -> Result<()> {
+        if self.bootstrap.is_empty() && self.dht_enabled {
+            return Err(CoreError::Config(
+                "torrents.bootstrap must list at least one host:port when DHT is enabled"
+                    .to_string(),
+            ));
+        }
+        for addr in &self.bootstrap {
+            let Some((host, port)) = addr.rsplit_once(':') else {
+                return Err(CoreError::Config(format!(
+                    "torrents.bootstrap entry {addr:?} must be host:port"
+                )));
+            };
+            if host.trim().is_empty() || port.parse::<u16>().ok().filter(|p| *p > 0).is_none() {
+                return Err(CoreError::Config(format!(
+                    "torrents.bootstrap entry {addr:?} must be host:port"
+                )));
+            }
+        }
+        // listen_port == 0 is allowed: the OS picks a free UDP port.
+        if self.max_outstanding_queries == 0 || self.max_outstanding_queries > 4096 {
+            return Err(CoreError::Config(
+                "torrents.max_outstanding_queries must be 1..=4096".to_string(),
+            ));
+        }
+        if self.query_timeout_ms < 100 || self.query_timeout_ms > 60_000 {
+            return Err(CoreError::Config(
+                "torrents.query_timeout_ms must be 100..=60000".to_string(),
+            ));
+        }
+        if self.max_infohashes_per_hour == 0 {
+            return Err(CoreError::Config(
+                "torrents.max_infohashes_per_hour must be greater than zero".to_string(),
+            ));
+        }
+        if self.min_size_bytes > self.max_size_bytes {
+            return Err(CoreError::Config(
+                "torrents.min_size_bytes must be <= torrents.max_size_bytes".to_string(),
+            ));
+        }
+        if self.max_files == 0 || self.max_files > 100_000 {
+            return Err(CoreError::Config(
+                "torrents.max_files must be 1..=100000".to_string(),
+            ));
+        }
+        if self.metadata_peer_attempts == 0 || self.metadata_peer_attempts > 128 {
+            return Err(CoreError::Config(
+                "torrents.metadata_peer_attempts must be 1..=128".to_string(),
+            ));
+        }
+        if self.metadata_attempts < 1 || self.metadata_attempts > 100 {
+            return Err(CoreError::Config(
+                "torrents.metadata_attempts must be 1..=100".to_string(),
+            ));
+        }
+        if self.observation_retention_days == 0 || self.observation_retention_days > 3650 {
+            return Err(CoreError::Config(
+                "torrents.observation_retention_days must be 1..=3650".to_string(),
+            ));
+        }
+        if self.crawl_batch_size == 0 || self.crawl_batch_size > 4096 {
+            return Err(CoreError::Config(
+                "torrents.crawl_batch_size must be 1..=4096".to_string(),
+            ));
+        }
+        if self.crawl_interval_secs == 0 {
+            return Err(CoreError::Config(
+                "torrents.crawl_interval_secs must be greater than zero".to_string(),
+            ));
+        }
+        if self.node_bucket_size == 0 || self.node_bucket_size > 256 {
+            return Err(CoreError::Config(
+                "torrents.node_bucket_size must be 1..=256".to_string(),
             ));
         }
         Ok(())

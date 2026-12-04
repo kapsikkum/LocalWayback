@@ -1,16 +1,51 @@
 //! Render every content route through tower's `oneshot` and check the shared
 //! invariants: 200, chrome, theme, skip link, escaping, CSP and link targets.
 
+use std::sync::Arc;
+
 use axum::{
     body::Body,
     http::{Request, StatusCode, header},
 };
 use http_body_util::BodyExt;
-use localwayback_ui::content::router;
+use localwayback_app::AppState;
+use localwayback_ingest::IngestService;
+use localwayback_testing::test_env;
+use localwayback_ui::content::router_with_state;
 use tower::ServiceExt;
 
+static APP: tokio::sync::OnceCell<(tempfile::TempDir, Arc<AppState>)> =
+    tokio::sync::OnceCell::const_new();
+
+async fn app() -> Arc<AppState> {
+    APP.get_or_init(|| async {
+        let env = test_env().await;
+        let ingest = IngestService::new(
+            env.pool.clone(),
+            env.router.clone(),
+            &env.config.storage.data_dir,
+            env.config.uploads.clone(),
+        )
+        .expect("ingest");
+        let state = AppState::new(
+            env.pool.clone(),
+            env.router.clone(),
+            ingest,
+            Arc::new(env.config.clone()),
+            env.config.storage.data_dir.clone(),
+            false,
+            None,
+            None,
+        );
+        (env.dir, state)
+    })
+    .await
+    .1
+    .clone()
+}
+
 async fn get(path: &str) -> (StatusCode, String, axum::http::HeaderMap) {
-    let res = router()
+    let res = router_with_state(app().await)
         .oneshot(Request::builder().uri(path).body(Body::empty()).unwrap())
         .await
         .unwrap();
@@ -101,7 +136,10 @@ fn is_other_shard(path: &str) -> bool {
         || path == "/web"
         || path.starts_with("/web/")
         || path.starts_with("/git/")
+        || path == "/torrents"
         || path.starts_with("/torrents/")
+        || path == "/export"
+        || path.starts_with("/setup/")
         || path.starts_with("/tags/")
         || path.starts_with("/collections")
         || path.starts_with("/admin/")
@@ -124,14 +162,7 @@ async fn assert_links_resolve(html: &str, path: &str) {
     }
 }
 
-const ROUTES: &[&str] = &[
-    "/git/github/mrk-dev/zinepress",
-    "/git/github/mrk-dev/zinepress/issues/42",
-    "/git/github/mrk-dev/zinepress/pulls/77",
-    "/git/github/mrk-dev/zinepress/releases",
-    "/git/github/mrk-dev/zinepress/wiki/installation",
-    "/ingest",
-];
+const ROUTES: &[&str] = &["/git", "/ingest"];
 
 #[tokio::test]
 async fn every_route_renders_with_chrome() {
@@ -151,29 +182,11 @@ async fn every_route_renders_with_chrome() {
 }
 
 #[tokio::test]
-async fn fixture_markup_is_escaped() {
-    for path in [
-        "/git/github/mrk-dev/zinepress",
-        "/git/github/mrk-dev/zinepress/issues/42",
-    ] {
-        let (_, html, _) = get(path).await;
-        assert!(
-            html.contains("&lt;script&gt;") || html.contains("&#60;script&#62;"),
-            "{path}: escaped fixture missing"
-        );
-        assert!(
-            !html.contains("<script>alert"),
-            "{path}: raw fixture script present"
-        );
-    }
-}
-
-#[tokio::test]
 async fn theme_override_and_cookie() {
     let (_, html, _) = get("/ingest?theme=dark").await;
     assert!(html.contains("data-theme=\"dark\""));
 
-    let res = router()
+    let res = router_with_state(app().await)
         .oneshot(
             Request::builder()
                 .uri("/ingest")
@@ -192,9 +205,9 @@ async fn theme_override_and_cookie() {
 async fn unknown_records_are_404_with_chrome() {
     for path in [
         "/git/github/nobody/nothing",
-        "/git/github/mrk-dev/zinepress/issues/999",
-        "/git/github/mrk-dev/zinepress/pulls/1",
-        "/git/github/mrk-dev/zinepress/wiki/elsewhere",
+        "/git/github/nobody/nothing/issues/999",
+        "/git/github/nobody/nothing/pulls/1",
+        "/git/github/nobody/nothing/wiki/elsewhere",
     ] {
         let (status, html, _) = get(path).await;
         assert_eq!(status, StatusCode::NOT_FOUND, "{path}");

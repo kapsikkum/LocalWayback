@@ -366,3 +366,16 @@ An IA file whose bytes fail a published md5/sha1/crc32 check is still ingested
 a `quarantine` row and an `ia_checksum_mismatch` notification are written, and
 `origin_checks` records expected vs actual. The rest of the item's files
 continue; a re-run skips the ledger row rather than redownloading it.
+## D037 — Torrent support is disabled unless acknowledged in the database
+
+`[torrents] enabled` is only intent. Effective torrent support also requires
+`torrents.acknowledged_at` in `schema_meta`, written from `/setup/torrents` (or
+`localwayback setup torrents --accept-risk`) after the operator sees the legal
+warning. A copied config therefore cannot silently enable swarm indexing. DHT
+crawling has a second, independent acknowledgement (`dht.acknowledged_at`) and
+`torrents.dht_enabled`; it cannot be enabled without the torrent
+acknowledgement. Both acknowledgements write `audit_log` rows. When disabled,
+the torrent routes return the honest disabled page, `/ingest` hides the torrent
+panel, `/admin/torrents` shows the disabled/setup explanation, and torrent/DHT
+jobs fail permanently with a configuration message instead of touching the
+`torrents` or `dht_*` tables.
