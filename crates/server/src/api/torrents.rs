@@ -153,10 +153,13 @@ pub async fn set_policy(
     Path(info_hash): Path<String>,
     Json(request): Json<PolicyRequest>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    let policy: DownloadPolicy = request
-        .download_policy
-        .parse()
-        .map_err(|err: localwayback_torrent::TorrentError| ApiError::bad_request(err.to_string()))?;
+    let policy: DownloadPolicy =
+        request
+            .download_policy
+            .parse()
+            .map_err(|err: localwayback_torrent::TorrentError| {
+                ApiError::bad_request(err.to_string())
+            })?;
     let changed = localwayback_torrent::repo::set_policy(
         &state.pool,
         &info_hash,
@@ -204,7 +207,8 @@ pub async fn torrent_file(
     );
     headers.insert(
         CONTENT_LENGTH,
-        HeaderValue::from_str(&length.to_string()).unwrap_or_else(|_| HeaderValue::from_static("0")),
+        HeaderValue::from_str(&length.to_string())
+            .unwrap_or_else(|_| HeaderValue::from_static("0")),
     );
     headers.insert(
         CONTENT_DISPOSITION,

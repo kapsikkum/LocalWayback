@@ -130,7 +130,6 @@ const ROUTES: &[&str] = &[
     "/git/github/mrk-dev/zinepress/pulls/77",
     "/git/github/mrk-dev/zinepress/releases",
     "/git/github/mrk-dev/zinepress/wiki/installation",
-
     "/ingest",
 ];
 

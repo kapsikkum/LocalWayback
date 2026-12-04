@@ -28,9 +28,10 @@ pub fn parse_torrent(data: &[u8]) -> Result<ParsedTorrent> {
         return Err(TorrentError::Invalid("empty .torrent file".to_string()));
     }
     let document = bencode::parse(data)?;
-    let root = document.root.as_dict().ok_or_else(|| {
-        TorrentError::Invalid("top-level value is not a dictionary".to_string())
-    })?;
+    let root = document
+        .root
+        .as_dict()
+        .ok_or_else(|| TorrentError::Invalid("top-level value is not a dictionary".to_string()))?;
     let info = value(root, "info")
         .and_then(Value::as_dict)
         .ok_or_else(|| TorrentError::Invalid("missing info dictionary".to_string()))?;
@@ -168,9 +169,9 @@ fn parse_v1_files(info: &[(Vec<u8>, Value)]) -> Result<(Vec<ParsedFile>, u64)> {
     let mut total = 0u64;
 
     if let Some(entries) = value(info, "files") {
-        let entries = entries.as_list().ok_or_else(|| {
-            TorrentError::Invalid("v1 files value is not a list".to_string())
-        })?;
+        let entries = entries
+            .as_list()
+            .ok_or_else(|| TorrentError::Invalid("v1 files value is not a list".to_string()))?;
         for (idx, entry) in entries.iter().enumerate() {
             let entry = entry.as_dict().ok_or_else(|| {
                 TorrentError::Invalid(format!("v1 file entry {idx} is not a dictionary"))
@@ -196,9 +197,9 @@ fn parse_v1_files(info: &[(Vec<u8>, Value)]) -> Result<(Vec<ParsedFile>, u64)> {
     }
 
     let size = non_negative(info, "length", "v1 length")?;
-    let name = value(info, "name").and_then(Value::as_bytes).ok_or_else(|| {
-        TorrentError::Invalid("v1 single-file torrent has no name".to_string())
-    })?;
+    let name = value(info, "name")
+        .and_then(Value::as_bytes)
+        .ok_or_else(|| TorrentError::Invalid("v1 single-file torrent has no name".to_string()))?;
     let name = std::str::from_utf8(name)
         .map_err(|_| TorrentError::Invalid("torrent name is not UTF-8".to_string()))?;
     let path = sanitise_path(&[name.to_string()])?;
@@ -266,8 +267,8 @@ fn walk_v2(
 }
 
 fn non_negative(entries: &[(Vec<u8>, Value)], key: &str, label: &str) -> Result<u64> {
-    let value = value(entries, key)
-        .ok_or_else(|| TorrentError::Invalid(format!("{label} is missing")))?;
+    let value =
+        value(entries, key).ok_or_else(|| TorrentError::Invalid(format!("{label} is missing")))?;
     let value = value
         .as_int()
         .ok_or_else(|| TorrentError::Invalid(format!("{label} is not an integer")))?;
@@ -290,9 +291,8 @@ fn path_components(entries: &[(Vec<u8>, Value)], idx: usize) -> Result<Vec<Strin
         let bytes = component.as_bytes().ok_or_else(|| {
             TorrentError::Invalid(format!("v1 file {idx} path component is not bytes"))
         })?;
-        let text = std::str::from_utf8(bytes).map_err(|_| {
-            TorrentError::Invalid(format!("v1 file {idx} path is not UTF-8"))
-        })?;
+        let text = std::str::from_utf8(bytes)
+            .map_err(|_| TorrentError::Invalid(format!("v1 file {idx} path is not UTF-8")))?;
         validate_component(text)?;
         components.push(text.to_string());
     }
@@ -387,9 +387,28 @@ fn is_windows_device(component: &str) -> bool {
         .to_ascii_uppercase();
     matches!(
         base.as_str(),
-        "CON" | "PRN" | "AUX" | "NUL" | "COM1" | "COM2" | "COM3" | "COM4" | "COM5" | "COM6"
-            | "COM7" | "COM8" | "COM9" | "LPT1" | "LPT2" | "LPT3" | "LPT4" | "LPT5" | "LPT6"
-            | "LPT7" | "LPT8" | "LPT9"
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
     )
 }
 
@@ -463,9 +482,7 @@ fn parse_webseeds(root: &[(Vec<u8>, Value)]) -> Vec<String> {
 
 fn valid_url(bytes: &[u8]) -> Option<String> {
     let text = std::str::from_utf8(bytes).ok()?.trim();
-    if text.is_empty()
-        || text.chars().count() > MAX_URL_CHARS
-        || text.chars().any(char::is_control)
+    if text.is_empty() || text.chars().count() > MAX_URL_CHARS || text.chars().any(char::is_control)
     {
         return None;
     }
@@ -544,10 +561,7 @@ mod tests {
         assert_eq!(parsed.total_bytes, 32768);
         assert_eq!(parsed.info_hash.len(), 40);
         assert!(parsed.info_hash_v2.is_none());
-        assert_eq!(
-            parsed.info_hash,
-            format!("{:x}", sha1::Sha1::digest(&info))
-        );
+        assert_eq!(parsed.info_hash, format!("{:x}", sha1::Sha1::digest(&info)));
     }
 
     #[test]

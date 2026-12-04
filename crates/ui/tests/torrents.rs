@@ -39,23 +39,20 @@ fn fixture_torrent() -> Vec<u8> {
         ("name", benc_str(b"UI Fixture")),
         ("piece length", benc_int(16_384)),
         ("pieces", benc_str(&[0u8; 20])),
-        (
-            "files",
-            {
-                let mut list = vec![b'l'];
-                list.extend_from_slice(&benc_dict(&[
-                    ("length", benc_int(100)),
-                    ("path", {
-                        let mut path = vec![b'l'];
-                        path.extend_from_slice(&benc_str(b"readme.txt"));
-                        path.push(b'e');
-                        path
-                    }),
-                ]));
-                list.push(b'e');
-                list
-            },
-        ),
+        ("files", {
+            let mut list = vec![b'l'];
+            list.extend_from_slice(&benc_dict(&[
+                ("length", benc_int(100)),
+                ("path", {
+                    let mut path = vec![b'l'];
+                    path.extend_from_slice(&benc_str(b"readme.txt"));
+                    path.push(b'e');
+                    path
+                }),
+            ]));
+            list.push(b'e');
+            list
+        }),
     ]);
     benc_dict(&[
         ("info", info),
@@ -98,16 +95,18 @@ async fn app() -> (tempfile::TempDir, Arc<AppState>, String) {
     (dir, state, hash)
 }
 
-async fn get(
-    state: Arc<AppState>,
-    path: &str,
-) -> (StatusCode, String) {
+async fn get(state: Arc<AppState>, path: &str) -> (StatusCode, String) {
     let response = localwayback_ui::router(state)
         .oneshot(Request::builder().uri(path).body(Body::empty()).unwrap())
         .await
         .expect("response");
     let status = response.status();
-    let body = response.into_body().collect().await.expect("body").to_bytes();
+    let body = response
+        .into_body()
+        .collect()
+        .await
+        .expect("body")
+        .to_bytes();
     (status, String::from_utf8(body.to_vec()).expect("utf8"))
 }
 

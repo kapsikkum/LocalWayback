@@ -76,9 +76,7 @@ fn simple_torrent() -> Vec<u8> {
             ("announce", benc_str(b"http://tracker.example/announce")),
             (
                 "announce-list",
-                benc_list(&[benc_list(&[benc_str(
-                    b"http://tracker.example/announce",
-                )])]),
+                benc_list(&[benc_list(&[benc_str(b"http://tracker.example/announce")])]),
             ),
             ("url-list", benc_str(b"https://seed.example/files")),
         ],
@@ -180,9 +178,11 @@ async fn valid_v1_indexes_files_trackers_and_dedupes_the_torrent_blob() {
     assert_eq!(scalar(&env, "SELECT COUNT(*) FROM torrents").await, 1);
     assert_eq!(scalar(&env, "SELECT COUNT(*) FROM blobs").await, 1);
     assert_eq!(scalar(&env, "SELECT COUNT(*) FROM items").await, 1);
+    // Two different upload paths are two provenance sources for the same
+    // info hash; keep both rather than pretending there was one origin.
     assert_eq!(
         scalar(&env, "SELECT COUNT(*) FROM torrent_source_links").await,
-        1
+        2
     );
 }
 
@@ -197,7 +197,7 @@ fn hybrid_torrent_reports_both_info_hashes() {
     assert_eq!(parsed.total_bytes, 100);
 
     let info_start = bytes
-        .windows(4)
+        .windows(6)
         .position(|window| window == b"4:info")
         .expect("info key")
         + 6;
@@ -217,14 +217,8 @@ async fn malformed_torrents_are_rejected_with_a_reason_and_no_row() {
     let service = service(&env).await;
 
     let missing_info = benc_dict(&[("name", benc_str(b"nothing"))]);
-    let wrong_piece_length = wrap(
-        &v1_info("x", 1_000, &[0u8; 20], &[("x", 1)]),
-        &[],
-    );
-    let piece_mismatch = wrap(
-        &v1_info("x", 16_384, &[0u8; 20], &[("x", 32_768)]),
-        &[],
-    );
+    let wrong_piece_length = wrap(&v1_info("x", 1_000, &[0u8; 20], &[("x", 1)]), &[]);
+    let piece_mismatch = wrap(&v1_info("x", 16_384, &[0u8; 20], &[("x", 32_768)]), &[]);
     let traversal = {
         let info = benc_dict(&[
             ("name", benc_str(b"x")),
@@ -236,11 +230,7 @@ async fn malformed_torrents_are_rejected_with_a_reason_and_no_row() {
                     ("length", benc_int(1)),
                     (
                         "path",
-                        benc_list(&[
-                            benc_str(b".."),
-                            benc_str(b"etc"),
-                            benc_str(b"passwd"),
-                        ]),
+                        benc_list(&[benc_str(b".."), benc_str(b"etc"), benc_str(b"passwd")]),
                     ),
                 ])]),
             ),
@@ -326,13 +316,9 @@ async fn two_torrents_sharing_a_path_do_not_fake_file_dedupe() {
         &[0x33u8; 40],
         &[("one.txt", 16_384), ("two.bin", 16_384)],
     );
-    let second = add(
-        &service,
-        wrap(&second_info, &[]),
-        "second.torrent",
-    )
-    .await
-    .expect("second");
+    let second = add(&service, wrap(&second_info, &[]), "second.torrent")
+        .await
+        .expect("second");
     assert_ne!(first.info_hash, second.info_hash);
     assert_eq!(scalar(&env, "SELECT COUNT(*) FROM torrents").await, 2);
     let first_files = repo::files(&env.pool, &first.info_hash)

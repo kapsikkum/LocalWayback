@@ -148,8 +148,8 @@ impl<'a> Decoder<'a> {
             }
         }
         self.pos += 1;
-        let info_raw = info_raw
-            .ok_or_else(|| TorrentError::Invalid("missing info dictionary".to_string()))?;
+        let info_raw =
+            info_raw.ok_or_else(|| TorrentError::Invalid("missing info dictionary".to_string()))?;
         Ok(Document {
             root: Value::Dict(entries),
             info_raw,
@@ -170,9 +170,7 @@ impl<'a> Decoder<'a> {
                 let mut items = Vec::new();
                 while self.peek() != Some(b'e') {
                     if self.peek().is_none() {
-                        return Err(TorrentError::Invalid(
-                            "unterminated list".to_string(),
-                        ));
+                        return Err(TorrentError::Invalid("unterminated list".to_string()));
                     }
                     items.push(self.parse_value()?);
                     if items.len() > MAX_COLLECTION_ITEMS {
@@ -191,9 +189,7 @@ impl<'a> Decoder<'a> {
                 let mut entries = Vec::new();
                 while self.peek() != Some(b'e') {
                     if self.peek().is_none() {
-                        return Err(TorrentError::Invalid(
-                            "unterminated dictionary".to_string(),
-                        ));
+                        return Err(TorrentError::Invalid("unterminated dictionary".to_string()));
                     }
                     let key = self.parse_byte_string()?;
                     let value = self.parse_value()?;
@@ -213,9 +209,7 @@ impl<'a> Decoder<'a> {
                 "unexpected byte {:?} at byte {}",
                 other as char, self.pos
             ))),
-            None => Err(TorrentError::Invalid(
-                "unexpected end of input".to_string(),
-            )),
+            None => Err(TorrentError::Invalid("unexpected end of input".to_string())),
         }
     }
 

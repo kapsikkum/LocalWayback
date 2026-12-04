@@ -2105,6 +2105,7 @@ dependencies = [
  "localwayback-ingest",
  "localwayback-preview",
  "localwayback-storage",
+ "localwayback-testing",
  "localwayback-torrent",
  "mime_guess",
  "rust-embed",

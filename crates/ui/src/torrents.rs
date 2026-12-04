@@ -7,13 +7,13 @@
 use std::sync::Arc;
 
 use askama::Template;
+use axum::Router;
 use axum::body::Body;
 use axum::extract::{Form, Path, Query, State};
 use axum::http::header::{CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_TYPE};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
-use axum::Router;
 use localwayback_app::AppState;
 use localwayback_core::repos::items;
 use localwayback_torrent::model::{TorrentFacets, TorrentFilter, TorrentRecord};
@@ -263,7 +263,13 @@ async fn detail(
     .await;
     let (detail, item_links) = match result {
         Ok(Some(values)) => values,
-        Ok(None) => return not_found(&headers, query.theme.as_deref(), format!("/torrents/{info_hash}")),
+        Ok(None) => {
+            return not_found(
+                &headers,
+                query.theme.as_deref(),
+                format!("/torrents/{info_hash}"),
+            );
+        }
         Err(err) => return internal(err),
     };
     render(TorrentPage {
@@ -300,10 +306,7 @@ async fn set_policy(
     }
 }
 
-async fn download(
-    State(state): State<Arc<AppState>>,
-    Path(info_hash): Path<String>,
-) -> Response {
+async fn download(State(state): State<Arc<AppState>>, Path(info_hash): Path<String>) -> Response {
     let result: localwayback_torrent::Result<_> = async {
         let Some(torrent) = repo::get(&state.pool, &info_hash).await? else {
             return Ok(None);
@@ -320,7 +323,10 @@ async fn download(
     let (torrent, bytes) = match result {
         Ok(Some(values)) => values,
         Ok(None) => {
-            return (StatusCode::NOT_FOUND, "No archived .torrent for that hash.\n")
+            return (
+                StatusCode::NOT_FOUND,
+                "No archived .torrent for that hash.\n",
+            )
                 .into_response();
         }
         Err(err) => return internal(err),
@@ -369,7 +375,11 @@ fn row_view(record: &TorrentRecord) -> TorrentRowView {
         size: view::format_bytes(record.total_bytes),
         file_count: view::format_count(record.file_count),
         availability_pct: pct(record.availability_pct),
-        availability_label: format!("{}%. {}", pct(record.availability_pct), view::format_bytes(record.bytes_held)),
+        availability_label: format!(
+            "{}%. {}",
+            pct(record.availability_pct),
+            view::format_bytes(record.bytes_held)
+        ),
         state_css,
         state_label,
         kind_label: view::media_label(&record.kind),
@@ -382,7 +392,11 @@ fn detail_view(
 ) -> TorrentView {
     let record = &detail.torrent;
     let (state_css, state_label) = state_style(&record.state);
-    let held = detail.files.iter().filter(|file| file.state == "present").count();
+    let held = detail
+        .files
+        .iter()
+        .filter(|file| file.state == "present")
+        .count();
     let files = detail
         .files
         .iter()
@@ -418,7 +432,10 @@ fn detail_view(
             .unwrap_or_else(|| "unknown".to_string()),
         private: record.private,
         is_hybrid: record.is_hybrid,
-        created_by: record.created_by.clone().unwrap_or_else(|| "unknown".to_string()),
+        created_by: record
+            .created_by
+            .clone()
+            .unwrap_or_else(|| "unknown".to_string()),
         creation_date: record
             .creation_date
             .map(view::format_datetime)
@@ -466,7 +483,11 @@ fn detail_view(
                 kind: tracker.kind.clone(),
             })
             .collect(),
-        webseeds: detail.webseeds.iter().map(|webseed| webseed.url.clone()).collect(),
+        webseeds: detail
+            .webseeds
+            .iter()
+            .map(|webseed| webseed.url.clone())
+            .collect(),
         sources: detail
             .sources
             .iter()

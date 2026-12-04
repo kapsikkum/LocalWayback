@@ -1538,7 +1538,14 @@ async fn torrent_show_cmd(config_path: Option<&Path>, infohash: &str) -> Result<
         println!("info_hash_v2: {v2}");
     }
     println!("state: {}", t.state);
-    println!("source: {}{}", t.source, t.source_ref.as_deref().map(|v| format!(" ({v})")).unwrap_or_default());
+    println!(
+        "source: {}{}",
+        t.source,
+        t.source_ref
+            .as_deref()
+            .map(|v| format!(" ({v})"))
+            .unwrap_or_default()
+    );
     println!("download_policy: {}", t.download_policy);
     println!("files: {}", t.file_count);
     println!("bytes: {}", t.total_bytes);
@@ -1550,16 +1557,25 @@ async fn torrent_show_cmd(config_path: Option<&Path>, infohash: &str) -> Result<
         println!("magnet: {magnet}");
     }
     for file in &detail.files {
-        println!("file {} {} {} {}", file.idx, file.state, file.size_bytes, file.path);
+        println!(
+            "file {} {} {} {}",
+            file.idx, file.state, file.size_bytes, file.path
+        );
     }
     for tracker in &detail.trackers {
-        println!("tracker {} tier={} {}", tracker.kind, tracker.tier, tracker.url);
+        println!(
+            "tracker {} tier={} {}",
+            tracker.kind, tracker.tier, tracker.url
+        );
     }
     for webseed in &detail.webseeds {
         println!("webseed {}", webseed.url);
     }
     for source in &detail.sources {
-        println!("source_row {} {} policy={}", source.kind, source.value, source.policy);
+        println!(
+            "source_row {} {} policy={}",
+            source.kind, source.value, source.policy
+        );
     }
     Ok(())
 }

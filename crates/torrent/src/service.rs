@@ -94,7 +94,8 @@ impl TorrentService {
         if let Some(existing) = self.find_existing(&parsed).await? {
             return self.merge_existing(existing, &source).await;
         }
-        self.insert_new(parsed, bytes, filename, source, actor).await
+        self.insert_new(parsed, bytes, filename, source, actor)
+            .await
     }
 
     pub async fn add_magnet(&self, uri: &str) -> Result<TorrentIngestResult> {
@@ -116,9 +117,12 @@ impl TorrentService {
         let identifier = validate_ia_identifier(identifier)?;
         let url = format!("https://archive.org/download/{identifier}/{identifier}_archive.torrent");
         let source = SourceSpec::ia(identifier);
-        let response = self.client.get(&url).send().await.map_err(|err| {
-            TorrentError::Remote(format!("could not fetch {url}: {err}"))
-        })?;
+        let response = self
+            .client
+            .get(&url)
+            .send()
+            .await
+            .map_err(|err| TorrentError::Remote(format!("could not fetch {url}: {err}")))?;
         if !response.status().is_success() {
             return Err(TorrentError::Remote(format!(
                 "{url} returned HTTP {}",
@@ -225,7 +229,9 @@ impl TorrentService {
         actor: &str,
     ) -> Result<TorrentIngestResult> {
         let now = now_ms();
-        let item = self.ingest_torrent(&parsed, &bytes, filename, &source, actor).await?;
+        let item = self
+            .ingest_torrent(&parsed, &bytes, filename, &source, actor)
+            .await?;
         let magnet = parsed.magnet();
         let new = NewTorrent {
             info_hash: &parsed.info_hash,

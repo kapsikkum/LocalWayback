@@ -133,14 +133,12 @@ pub async fn insert_files(
         .execute(&mut *tx)
         .await?;
     }
-    sqlx::query(
-        "UPDATE torrents SET file_count = ?, updated_at = ? WHERE info_hash = ?",
-    )
-    .bind(i64::try_from(files.len()).unwrap_or(i64::MAX))
-    .bind(now)
-    .bind(info_hash)
-    .execute(&mut *tx)
-    .await?;
+    sqlx::query("UPDATE torrents SET file_count = ?, updated_at = ? WHERE info_hash = ?")
+        .bind(i64::try_from(files.len()).unwrap_or(i64::MAX))
+        .bind(now)
+        .bind(info_hash)
+        .execute(&mut *tx)
+        .await?;
     tx.commit().await?;
     Ok(())
 }
@@ -321,14 +319,13 @@ pub async fn set_policy(
     policy: &str,
     now: i64,
 ) -> Result<bool> {
-    let result = sqlx::query(
-        "UPDATE torrents SET download_policy = ?, updated_at = ? WHERE info_hash = ?",
-    )
-    .bind(policy)
-    .bind(now)
-    .bind(info_hash)
-    .execute(pool)
-    .await?;
+    let result =
+        sqlx::query("UPDATE torrents SET download_policy = ?, updated_at = ? WHERE info_hash = ?")
+            .bind(policy)
+            .bind(now)
+            .bind(info_hash)
+            .execute(pool)
+            .await?;
     Ok(result.rows_affected() == 1)
 }
 
@@ -384,7 +381,9 @@ fn push_filter(query: &mut QueryBuilder<Sqlite>, filter: &TorrentFilter) {
     }
     match filter.size.as_deref() {
         Some("small") => {
-            query.push(" AND t.total_bytes < ").push_bind(1_073_741_824i64);
+            query
+                .push(" AND t.total_bytes < ")
+                .push_bind(1_073_741_824i64);
         }
         Some("medium") => {
             query
@@ -426,7 +425,10 @@ pub async fn list(
         .push_bind(limit)
         .push(" OFFSET ")
         .push_bind(offset);
-    let rows = query.build_query_as::<TorrentRecord>().fetch_all(pool).await?;
+    let rows = query
+        .build_query_as::<TorrentRecord>()
+        .fetch_all(pool)
+        .await?;
     Ok(rows)
 }
 

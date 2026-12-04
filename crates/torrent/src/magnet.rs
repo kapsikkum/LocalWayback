@@ -239,7 +239,8 @@ mod tests {
     #[test]
     fn parses_btmh() {
         let hash = "a".repeat(64);
-        let magnet = parse_magnet(&format!("magnet:?xt=urn:btmh:1220{hash}&xl=42")).expect("magnet");
+        let magnet =
+            parse_magnet(&format!("magnet:?xt=urn:btmh:1220{hash}&xl=42")).expect("magnet");
         assert_eq!(magnet.info_hash_v2.as_deref(), Some(hash.as_str()));
         assert_eq!(magnet.exact_length, Some(42));
     }
