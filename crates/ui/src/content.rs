@@ -12,11 +12,11 @@ use askama::Template;
 use axum::{
     Router,
     body::Body,
-    extract::{Extension, Path, Request, State},
+    extract::{Extension, Form, Path, Query, Request, State},
     http::{HeaderMap, HeaderValue, StatusCode, header},
     middleware::{self, Next},
-    response::{Html, IntoResponse, Response},
-    routing::get,
+    response::{Html, IntoResponse, Redirect, Response},
+    routing::{get, post},
 };
 use localwayback_app::AppState;
 use localwayback_core::repos::replicas;
@@ -31,6 +31,8 @@ use fixture_data::{
     ContentState as Fixtures, GitRepo, Ingest, Issue, Pull, Releases, TorrentDetail, TorrentIndex,
     Wiki,
 };
+use localwayback_ia::{IaService, ItemRequest, repo as ia_repo, url_key_variants};
+use serde::Deserialize;
 
 /// Static assets owned by this shard. The integrator serves these from the
 /// core `/static/*` handler; the shard deliberately does not add a route.
@@ -108,18 +110,22 @@ async fn with_theme(mut req: Request, next: Next) -> Response {
 
 const CSP: &str = "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; frame-ancestors 'self'";
 
-/// Build the fixture-backed content router (used by the shard's own tests).
+/// Build the content router (fixtures only; used by the shard tests).
 pub fn router() -> Router {
-    with_state(Arc::new(ContentState::fixtures()))
+    build(None)
 }
 
-/// Build the content router against real archive data.
+/// Build the content router with the real application state.
 pub fn router_with_state(app: Arc<AppState>) -> Router {
-    with_state(Arc::new(ContentState::live(app)))
+    build(Some(app))
 }
 
-fn with_state(state: Arc<ContentState>) -> Router {
-    Router::new()
+fn build(app: Option<Arc<AppState>>) -> Router {
+    let state = Arc::new(match app.clone() {
+        Some(ref app) => ContentState::live(app.clone()),
+        None => ContentState::fixtures(),
+    });
+    let router = Router::new()
         .route("/git", get(git_index))
         .route("/git/{source}/{owner}/{repo}", get(git_repo))
         .route(
@@ -137,9 +143,10 @@ fn with_state(state: Arc<ContentState>) -> Router {
         .route("/torrents/{infohash}", get(torrent))
         .route("/export", get(export))
         .route("/web", get(web))
-        .route("/web/{timestamp}/{url}", get(web_replay))
+        .route("/web/{timestamp}/{*url}", get(web_replay))
         .route("/web/timemap/{url}", get(timemap))
         .route("/ingest", get(ingest))
+        .route("/ingest/ia", post(ingest_enqueue))
         .layer(middleware::from_fn(with_theme))
         .layer(SetResponseHeaderLayer::overriding(
             header::CONTENT_SECURITY_POLICY,
@@ -152,8 +159,12 @@ fn with_state(state: Arc<ContentState>) -> Router {
         .layer(SetResponseHeaderLayer::overriding(
             header::REFERRER_POLICY,
             HeaderValue::from_static("same-origin"),
-        ))
-        .with_state(state)
+        ));
+    let router = match app {
+        Some(app) => router.layer(Extension(app)),
+        None => router,
+    };
+    router.with_state(state)
 }
 
 fn render<T: Template>(t: T) -> Response {
@@ -1419,23 +1430,140 @@ async fn export(
     })
 }
 
-#[derive(Template)]
-#[template(path = "content/ingest.html")]
-struct IngestTmpl<'a> {
-    theme: &'static str,
-    nav: &'static str,
-    ingest: &'a Ingest,
+#[derive(Debug, Clone, Default)]
+struct CaptureView {
+    timestamp: String,
+    display: String,
+    url: String,
+    status: String,
+    mime: String,
+    origin: String,
+    origin_css: String,
+    payload: bool,
+    digest: String,
+    nearest: bool,
 }
 
-async fn ingest(
-    State(state): State<Arc<ContentState>>,
-    Extension(Theme(theme)): Extension<Theme>,
-) -> Response {
-    render(IngestTmpl {
-        theme,
-        nav: "ingest",
-        ingest: &state.data.ingest,
-    })
+#[derive(Debug, Clone, Default)]
+struct YearView {
+    year: String,
+    label: String,
+}
+
+#[derive(Debug, Clone, Default)]
+struct WebView {
+    target: String,
+    count: i64,
+    payload_count: i64,
+    captures: Vec<CaptureView>,
+    years: Vec<YearView>,
+    nearest: Option<CaptureView>,
+    recent: Vec<CaptureView>,
+    error: Option<String>,
+}
+
+fn capture_view(record: &ia_repo::CaptureRecord) -> CaptureView {
+    CaptureView {
+        timestamp: record.timestamp_14.clone(),
+        display: record.display_timestamp(),
+        url: record.original_url.clone(),
+        status: record
+            .status
+            .map(|status| status.to_string())
+            .unwrap_or_else(|| "—".to_string()),
+        mime: record.mime.clone().unwrap_or_else(|| "—".to_string()),
+        origin: capture_origin_label(&record.origin),
+        origin_css: capture_origin_css(&record.origin),
+        payload: record.payload_present,
+        digest: record
+            .digest
+            .clone()
+            .filter(|digest| !digest.trim().is_empty())
+            .unwrap_or_else(|| "—".to_string()),
+        nearest: false,
+    }
+}
+
+fn capture_origin_label(origin: &str) -> String {
+    match origin {
+        "ia_wayback" => "IA · wayback".to_string(),
+        "ia_cdx" => "IA · CDX".to_string(),
+        "crawl" => "crawl".to_string(),
+        "warc_import" => "WARC".to_string(),
+        other => other.replace('_', " "),
+    }
+}
+
+fn capture_origin_css(origin: &str) -> String {
+    match origin {
+        "ia_wayback" => "o-ia-wayback".to_string(),
+        "ia_cdx" => "o-ia-item".to_string(),
+        "crawl" => "o-crawl".to_string(),
+        "warc_import" => "o-warc".to_string(),
+        _ => "o-ia-item".to_string(),
+    }
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct WebQuery {
+    url: Option<String>,
+}
+
+async fn load_web_view(app: Option<&Arc<AppState>>, url: &str) -> WebView {
+    let mut view = WebView {
+        target: url.trim().to_string(),
+        ..WebView::default()
+    };
+    let Some(app) = app else {
+        view.error = Some("No capture database is attached to this UI shard.".to_string());
+        return view;
+    };
+    if view.target.is_empty() {
+        match ia_repo::list_recent(&app.pool, 50).await {
+            Ok(rows) => view.recent = rows.iter().map(capture_view).collect(),
+            Err(err) => view.error = Some(err.to_string()),
+        }
+        view.count = ia_repo::count(&app.pool).await.unwrap_or(0);
+        view.payload_count = ia_repo::count_with_payload(&app.pool).await.unwrap_or(0);
+        return view;
+    }
+
+    let keys = url_key_variants(&view.target);
+    if keys.is_empty() {
+        view.error = Some(format!("{:?} is not an http(s) URL", view.target));
+        return view;
+    }
+    match ia_repo::list_for_keys(&app.pool, &keys, 500).await {
+        Ok(rows) => view.captures = rows.iter().map(capture_view).collect(),
+        Err(err) => view.error = Some(err.to_string()),
+    }
+    view.count = ia_repo::count_for_keys(&app.pool, &keys).await.unwrap_or(0);
+    view.payload_count = ia_repo::count_with_payload_for_keys(&app.pool, &keys)
+        .await
+        .unwrap_or(0);
+    view.nearest = ia_repo::nearest(&app.pool, &keys, "99999999999999")
+        .await
+        .ok()
+        .flatten()
+        .map(|row| capture_view(&row));
+    match ia_repo::counts_by_year(&app.pool, &keys).await {
+        Ok(years) => {
+            view.years = years
+                .into_iter()
+                .map(|(year, count)| YearView {
+                    year,
+                    label: crate::view::format_count(count),
+                })
+                .collect();
+        }
+        Err(err) => view.error = Some(err.to_string()),
+    }
+    if let Some(nearest) = &view.nearest {
+        for capture in &mut view.captures {
+            capture.nearest = capture.timestamp == nearest.timestamp;
+        }
+    }
+    view
 }
 
 #[derive(Template)]
@@ -1443,44 +1571,58 @@ async fn ingest(
 struct WaybackTmpl {
     theme: &'static str,
     nav: &'static str,
-    capture: WaybackCapture,
+    view: WebView,
 }
 
-struct WaybackCapture {
-    url: String,
-    title: &'static str,
-    timestamp: String,
-    captured_by: &'static str,
-}
-
-async fn web(Extension(Theme(theme)): Extension<Theme>) -> Response {
-    let capture = crate::fixtures::core::capture();
+async fn web(
+    Extension(Theme(theme)): Extension<Theme>,
+    app: Option<Extension<Arc<AppState>>>,
+    Query(query): Query<WebQuery>,
+) -> Response {
+    let view = load_web_view(
+        app.as_ref().map(|Extension(app)| app),
+        query.url.as_deref().unwrap_or(""),
+    )
+    .await;
     render(WaybackTmpl {
         theme,
         nav: "web",
-        capture: WaybackCapture {
-            url: capture.url.to_string(),
-            title: capture.title,
-            timestamp: capture.timestamp.to_string(),
-            captured_by: capture.captured_by,
-        },
+        view,
     })
+}
+
+#[derive(Template)]
+#[template(path = "reader/replay.html")]
+struct ReplayTmpl {
+    theme: &'static str,
+    nav: &'static str,
+    timestamp: String,
+    url: String,
+    capture: Option<CaptureView>,
 }
 
 async fn web_replay(
     Extension(Theme(theme)): Extension<Theme>,
+    app: Option<Extension<Arc<AppState>>>,
     Path((timestamp, url)): Path<(String, String)>,
 ) -> Response {
-    let capture = crate::fixtures::core::capture();
-    render(WaybackTmpl {
+    let capture = match app.as_ref().map(|Extension(app)| app) {
+        Some(app) => {
+            let keys = url_key_variants(&url);
+            ia_repo::nearest(&app.pool, &keys, &timestamp)
+                .await
+                .ok()
+                .flatten()
+                .map(|row| capture_view(&row))
+        }
+        None => None,
+    };
+    render(ReplayTmpl {
         theme,
         nav: "web",
-        capture: WaybackCapture {
-            url,
-            title: capture.title,
-            timestamp,
-            captured_by: capture.captured_by,
-        },
+        timestamp,
+        url,
+        capture,
     })
 }
 
@@ -1489,15 +1631,201 @@ async fn web_replay(
 struct TimemapTmpl {
     theme: &'static str,
     nav: &'static str,
-    target: String,
+    view: WebView,
 }
 
-async fn timemap(Extension(Theme(theme)): Extension<Theme>, Path(url): Path<String>) -> Response {
+async fn timemap(
+    Extension(Theme(theme)): Extension<Theme>,
+    app: Option<Extension<Arc<AppState>>>,
+    Path(url): Path<String>,
+) -> Response {
+    let view = load_web_view(app.as_ref().map(|Extension(app)| app), &url).await;
     render(TimemapTmpl {
         theme,
         nav: "web",
-        target: url,
+        view,
     })
+}
+
+#[derive(Debug, Clone, Default)]
+struct IaFileView {
+    name: String,
+    size: String,
+    checksum: String,
+}
+
+#[derive(Debug, Clone, Default)]
+struct IaPanel {
+    identifier: String,
+    title: String,
+    collection: String,
+    files: Vec<IaFileView>,
+    file_count: usize,
+    total_bytes: String,
+    skipped: usize,
+    error: Option<String>,
+    enqueued: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct IngestQuery {
+    item: Option<String>,
+    collection: Option<String>,
+    files: Option<String>,
+    enqueued: Option<String>,
+    error: Option<String>,
+}
+
+#[derive(Template)]
+#[template(path = "content/ingest.html")]
+struct IngestTmpl<'a> {
+    theme: &'static str,
+    nav: &'static str,
+    ingest: &'a Ingest,
+    panel: Option<IaPanel>,
+}
+
+async fn ingest(
+    State(state): State<Arc<ContentState>>,
+    Extension(Theme(theme)): Extension<Theme>,
+    app: Option<Extension<Arc<AppState>>>,
+    Query(query): Query<IngestQuery>,
+) -> Response {
+    let mut panel = None;
+    if let (Some(app), Some(item)) = (
+        app.as_ref().map(|Extension(app)| app),
+        query.item.as_deref(),
+    ) {
+        let item = item.trim();
+        let collection = query.collection.clone().unwrap_or_default();
+        let files = query.files.clone().unwrap_or_default();
+        let mut view = IaPanel {
+            identifier: item.to_string(),
+            collection: collection.clone(),
+            enqueued: query.enqueued.clone(),
+            error: query.error.clone(),
+            ..IaPanel::default()
+        };
+        if !item.is_empty() {
+            match IaService::from_ingest(app.ingest.clone()) {
+                Ok(service) => {
+                    let request = ItemRequest {
+                        identifier: item.to_string(),
+                        file_globs: files
+                            .split(',')
+                            .map(str::trim)
+                            .filter(|part| !part.is_empty())
+                            .map(str::to_string)
+                            .collect(),
+                        collection: (!collection.trim().is_empty()).then_some(collection.clone()),
+                        tags: Vec::new(),
+                    };
+                    match service.plan(&request).await {
+                        Ok(plan) => {
+                            view.title = plan.title;
+                            view.file_count = plan.file_count;
+                            view.total_bytes = crate::view::format_bytes(
+                                i64::try_from(plan.total_bytes).unwrap_or(i64::MAX),
+                            );
+                            view.skipped = plan.skipped;
+                            view.files = plan
+                                .files
+                                .into_iter()
+                                .map(|file| IaFileView {
+                                    name: file.name,
+                                    size: crate::view::format_bytes(
+                                        i64::try_from(file.size).unwrap_or(i64::MAX),
+                                    ),
+                                    checksum: file.checksum,
+                                })
+                                .collect();
+                        }
+                        Err(err) => view.error = Some(err.to_string()),
+                    }
+                }
+                Err(err) => view.error = Some(err.to_string()),
+            }
+        }
+        panel = Some(view);
+    }
+    render(IngestTmpl {
+        theme,
+        nav: "ingest",
+        ingest: &state.data.ingest,
+        panel,
+    })
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct IaEnqueueForm {
+    item: String,
+    #[serde(default)]
+    collection: String,
+    #[serde(default)]
+    files: String,
+    #[serde(default)]
+    tags: String,
+}
+
+async fn ingest_enqueue(
+    app: Option<Extension<Arc<AppState>>>,
+    Form(form): Form<IaEnqueueForm>,
+) -> Response {
+    let identifier = form.item.trim().to_string();
+    if identifier.is_empty() {
+        return Redirect::to("/ingest?error=An+identifier+is+required").into_response();
+    }
+    let Some(app) = app.map(|Extension(app)| app) else {
+        return Redirect::to("/ingest?error=The+job+queue+is+not+attached").into_response();
+    };
+    let Some(queue) = &app.jobs else {
+        return Redirect::to("/ingest?error=The+job+queue+is+not+running").into_response();
+    };
+    let request = ItemRequest {
+        identifier: identifier.clone(),
+        file_globs: form
+            .files
+            .split(',')
+            .map(str::trim)
+            .filter(|part| !part.is_empty())
+            .map(str::to_string)
+            .collect(),
+        collection: Some(form.collection.clone()).filter(|value| !value.trim().is_empty()),
+        tags: form
+            .tags
+            .split(',')
+            .map(str::trim)
+            .filter(|part| !part.is_empty())
+            .map(str::to_string)
+            .collect(),
+    };
+    let payload = match serde_json::to_value(&request) {
+        Ok(payload) => payload,
+        Err(err) => {
+            return Redirect::to(&format!("/ingest?error={}", urlencode(&err.to_string())))
+                .into_response();
+        }
+    };
+    match queue
+        .enqueue(localwayback_ia::IA_ITEM_INGEST, &payload, 20)
+        .await
+    {
+        Ok(job) => Redirect::to(&format!(
+            "/ingest?item={}&collection={}&files={}&enqueued={}",
+            urlencode(&identifier),
+            urlencode(&form.collection),
+            urlencode(&form.files),
+            urlencode(&job)
+        ))
+        .into_response(),
+        Err(err) => {
+            Redirect::to(&format!("/ingest?error={}", urlencode(&err.to_string()))).into_response()
+        }
+    }
+}
+
+fn urlencode(value: &str) -> String {
+    url::form_urlencoded::byte_serialize(value.as_bytes()).collect()
 }
 
 #[derive(Template)]

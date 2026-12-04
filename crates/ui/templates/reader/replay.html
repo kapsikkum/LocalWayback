@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+{% block title %}Replay not implemented · LocalWayback{% endblock %}
+{% block content %}
+
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/web">Web captures</a><span class="sep-dot"></span><span>Replay</span></nav>
+<div class="page-head">
+<div>
+<h1 class="t-title">Replay is not implemented yet</h1>
+<p class="lede"><span class="mono">{{ url }}</span> · requested capture <span class="mono">{{ timestamp }}</span>. The index has the capture metadata{% match capture %}{% when Some with (_) %} and a stored payload{% when None %} but no matching row{% endmatch %}, but the replay pipeline (WARC record extraction, HTML/CSS rewriting and the sandboxed frame) is a later phase.</p>
+</div>
+<div class="row"><a class="btn" href="/web?url={{ url }}"><svg class="i"><use href="#i-clock"/></svg>All captures</a><a class="btn" href="/web/timemap/{{ url }}"><svg class="i"><use href="#i-list"/></svg>TimeMap</a></div>
+</div>
+<section class="panel">
+<div class="panel-h"><h2><svg class="i"><use href="#i-alert"/></svg>Placeholder</h2></div>
+<div class="panel-b stack">
+<p>No bytes are served from this route. Capture rows and payload blobs are indexed; replay, URL rewriting and the Memento TimeGate remain stubbed.</p>
+{% match capture %}
+{% when Some with (capture) %}
+<dl class="kv">
+<dt>Captured</dt><dd class="mono">{{ capture.display }}</dd>
+<dt>Status</dt><dd>{{ capture.status }}</dd>
+<dt>MIME</dt><dd>{{ capture.mime }}</dd>
+<dt>Digest</dt><dd class="mono">{{ capture.digest }}</dd>
+<dt>Origin</dt><dd><span class="origin {{ capture.origin_css }}">{{ capture.origin }}</span></dd>
+<dt>Payload</dt><dd>{% if capture.payload %}stored{% else %}missing{% endif %}</dd>
+</dl>
+{% when None %}
+<p class="t-sm t-2">No capture row matches this timestamp for the URL.</p>
+{% endmatch %}
+</div>
+<div class="panel-f">Replay is explicitly out of scope for this phase.</div>
+</section>
+{% endblock %}

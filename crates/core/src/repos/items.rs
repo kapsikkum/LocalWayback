@@ -193,6 +193,22 @@ pub async fn get_visible(pool: &SqlitePool, id: &str) -> Result<Option<ItemRecor
     Ok(row)
 }
 
+/// Record the upstream verification verdict (`verified|mismatch|not_published|not_checked`).
+pub async fn set_origin_verified(pool: &SqlitePool, id: &str, verdict: &str) -> Result<()> {
+    let result = sqlx::query(
+        "UPDATE items SET origin_verified = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL",
+    )
+    .bind(verdict)
+    .bind(now_ms())
+    .bind(id)
+    .execute(pool)
+    .await?;
+    if result.rows_affected() == 0 {
+        return Err(CoreError::NotFound(format!("item {id}")));
+    }
+    Ok(())
+}
+
 pub async fn set_pinned(pool: &SqlitePool, id: &str, pinned: bool) -> Result<()> {
     let result = sqlx::query(
         "UPDATE items SET pinned = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL",

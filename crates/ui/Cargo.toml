@@ -18,6 +18,7 @@ localwayback-auth = { path = "../auth" }
 localwayback-core = { path = "../core" }
 localwayback-git = { path = "../git" }
 localwayback-ingest = { path = "../ingest" }
+localwayback-ia = { path = "../ia" }
 localwayback-preview = { path = "../preview" }
 localwayback-storage = { path = "../storage" }
 mime_guess.workspace = true
@@ -31,6 +32,7 @@ tower.workspace = true
 tower-http.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+url.workspace = true
 
 [dev-dependencies]
 blake3.workspace = true

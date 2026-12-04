@@ -14,20 +14,51 @@
 <div class="stack-lg">
 <section class="panel" id="ia">
 <div class="panel-h">
-<h2><svg class="i"><use href="#i-download"/></svg>Internet Archive · item, search or CDX</h2>
+<h2><svg class="i"><use href="#i-download"/></svg>Internet Archive · item</h2>
 <span class="t-xs t-3">rate limited · 2 concurrent</span></div>
 <div class="panel-b stack">
-<div class="field"><label class="label-t" for="ia-input">Identifiers, search query, or CDX pattern</label><textarea class="textarea mono textarea-ia" id="ia-input">gratefuldead1977-05-08
-nightowl-bbs-1997
-cdx: example.org/docs/*</textarea><span class="hint">One per line. CDX lines accept <span class="mono">from</span>/<span class="mono">to</span> via the fields below.</span></div>
+<form class="stack" method="post" action="/ingest/ia" id="ia-form">
 <div class="grid-3">
-<div class="field"><label class="label-t">Collection</label><select class="select"><option>Dead tapes</option><option>Small web</option><option>Abandoned software</option></select></div>
-<div class="field"><label class="label-t">File filter</label><input class="input mono" value="*.flac,*.txt,*.pdf"></div>
-<div class="field"><label class="label-t">Tier</label><select class="select"><option>Inherit from collection (nas-warm)</option><option>s3-cold</option></select></div>
+<div class="field"><label class="label-t" for="ia-item">IA identifier</label><input class="input mono" id="ia-item" name="item" value="{% match panel %}{% when Some with (panel) %}{{ panel.identifier }}{% when None %}gratefuldead1977-05-08{% endmatch %}" placeholder="gratefuldead1977-05-08"></div>
+<div class="field"><label class="label-t" for="ia-collection">Collection (slug)</label><input class="input mono" id="ia-collection" name="collection" value="{% match panel %}{% when Some with (panel) %}{{ panel.collection }}{% when None %}{% endmatch %}" placeholder="dead-tapes"></div>
+<div class="field"><label class="label-t" for="ia-files">File globs</label><input class="input mono" id="ia-files" name="files" value="*.flac,*.txt,*.pdf" placeholder="*.flac,*.txt"></div>
 </div>
-<div class="spread mt-3"><label class="check wrap"><input type="checkbox" checked><span class="name">Also fetch the IA <span class="mono">_archive.torrent</span> and index it</span></label><label class="check wrap"><input type="checkbox" checked><span class="name">Verify against IA published md5/sha1</span></label></div>
+<div class="field"><label class="label-t" for="ia-tags">Extra tags</label><input class="input mono" id="ia-tags" name="tags" placeholder="project:dead"></div>
+<div class="spread mt-3">
+<span class="hint">Dry run fetches metadata only. Enqueue writes the files, verifies IA md5/sha1/crc32 and stores the raw metadata JSON.</span>
+<div class="row">
+<button class="btn" type="submit" formaction="/ingest" formmethod="get">Dry run</button>
+<button class="btn btn-primary" type="submit">Enqueue ingest</button>
+</div>
+</div>
+</form>
 <div class="hr"></div>
-<b>Dry run</b>
+{% match panel %}
+{% when Some with (panel) %}
+{% match panel.error %}
+{% when Some with (error) %}
+<div class="alert s-bad-box"><svg class="i"><use href="#i-alert"/></svg><div>{{ error }}</div></div>
+{% when None %}{% endmatch %}
+{% match panel.enqueued %}
+{% when Some with (job) %}
+<div class="alert s-ok-box"><svg class="i"><use href="#i-check"/></svg><div>Queued <span class="mono">ia_item_ingest</span> job <span class="mono">{{ job }}</span>.</div></div>
+{% when None %}{% endmatch %}
+{% if panel.file_count > 0 %}
+<b>Dry run · {{ panel.title }}</b>
+<div class="tbl-wrap">
+<table class="tbl">
+<thead><tr><th>File</th><th class="num">Bytes</th><th>Dedupe key</th></tr></thead>
+<tbody>
+{% for file in panel.files %}
+<tr><td class="mono">{{ file.name }}</td><td class="num">{{ file.size }}</td><td class="mono t-xs">{{ file.checksum }}</td></tr>
+{% endfor %}
+</tbody>
+</table>
+</div>
+<div class="spread"><span class="t-sm t-2">{{ panel.file_count }} file(s) · {{ panel.total_bytes }} · {{ panel.skipped }} skipped</span><span class="t-xs t-3">Origin will be <span class="mono">ia_item</span>.</span></div>
+{% endif %}
+{% when None %}
+<b>Dry run (sample)</b>
 <div class="tbl-wrap">
 <table class="tbl">
 <thead>
@@ -52,9 +83,10 @@ cdx: example.org/docs/*</textarea><span class="hint">One per line. CDX lines acc
 </tbody>
 </table>
 </div>
-<div class="spread"><span class="t-sm t-2">3 jobs · 2.8 GiB · ~14 min at 2 concurrent, 1 req/s</span><a class="btn btn-primary" href="#">Enqueue 3 jobs</a></div>
+<span class="t-sm t-2">Enter an identifier and run a dry run to see the real file plan.</span>
+{% endmatch %}
 </div>
-<div class="panel-f">Origin is set to <span class="mono">ia_item</span> or <span class="mono">ia_wayback</span> at ingest and cannot be edited by users.</div>
+<div class="panel-f">Origin is set to <span class="mono">ia_item</span> at ingest and cannot be edited by users.</div>
 </section>
 <section class="panel" id="warc">
 <div class="panel-h">

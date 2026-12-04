@@ -19,6 +19,7 @@ localwayback-core = { path = "../core" }
 localwayback-admin = { path = "../admin" }
 localwayback-git = { path = "../git" }
 localwayback-ingest = { path = "../ingest" }
+localwayback-ia = { path = "../ia" }
 localwayback-server = { path = "../server" }
 localwayback-storage = { path = "../storage" }
 serde_json.workspace = true

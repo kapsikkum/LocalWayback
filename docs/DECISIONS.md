@@ -304,7 +304,7 @@ A blob row is only purged after `delete_if_unreferenced` succeeds, so live
 replicas or item references keep the derivatives. A single derivative larger
 than `cache_bytes` remains until the next GC, as the preview engine specifies.
 
-## Phase 5 needs
+## D037 — `url_key` is scheme-independent
 
 - Capture/replay tables for `/web*`; the templates and fixture routes are ready.
 - Git and torrent mirrors for `/git*` and `/torrents*`.
@@ -344,3 +344,25 @@ transaction and leaves replicas, tags, collections and provenance untouched.
 `get_visible` hides the item from listings and public API/download routes, while
 the item page uses `items::get` to render the tombstone notice. Rejections only
 update the request row with a reason. Both paths append audit rows.
+The Wayback key is a SURT-ish reversed-host string plus path and sorted query
+(`com,example)/a?b=1`). The scheme is deliberately omitted so `http://` and
+`https://` share one key; `original_url` keeps the verbatim form. Lookup tries
+the exact key, the `www.` toggle and the trailing-slash toggle. This makes the
+nearest-capture scan a single `(url_key, timestamp_14)` range walk.
+
+## D038 — WARC offsets for `.warc.gz` are decompressed offsets
+
+The import path streams gzip members sequentially and records each record's
+offset and content length in the decompressed byte stream. True gzip-member
+seeking is not attempted in this phase; a plain `.warc` offset is the file
+offset. `warc_blob_hash` plus the offset identifies the source record, and WARC
+writing/replay remain future work.
+
+## D039 — A checksum mismatch keeps the item but marks it
+
+An IA file whose bytes fail a published md5/sha1/crc32 check is still ingested
+(content-addressed bytes are never discarded silently), but the item is marked
+`origin_verified = mismatch`, the file is moved to `<data>/tmp/ia/quarantine`,
+a `quarantine` row and an `ia_checksum_mismatch` notification are written, and
+`origin_checks` records expected vs actual. The rest of the item's files
+continue; a re-run skips the ledger row rather than redownloading it.

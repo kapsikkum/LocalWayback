@@ -16,6 +16,8 @@ use localwayback_core::repos::{collections, replicas, tiers, users};
 use localwayback_core::search;
 use localwayback_git::jobs::{GIT_REPO_SYNC, GIT_THREAD_SYNC, register_git_jobs};
 use localwayback_git::{GitService, GitSettings, store as git_store};
+use localwayback_ia::jobs::register_ia_jobs;
+use localwayback_ia::service::{CdxRequest, IaService, ItemRequest};
 use localwayback_ingest::jobs::register_ingest_jobs;
 use localwayback_ingest::{ImportOptions, IngestService, import_dir};
 use localwayback_storage::StorageRouter;
@@ -97,6 +99,16 @@ enum Command {
         #[command(subcommand)]
         command: GitCommand,
     },
+    /// Internet Archive ingest.
+    Ia {
+        #[command(subcommand)]
+        command: IaCommand,
+    },
+    /// WARC files.
+    Warc {
+        #[command(subcommand)]
+        command: WarcCommand,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -134,6 +146,41 @@ enum TokenCommand {
 }
 
 #[derive(Debug, Subcommand)]
+enum IaCommand {
+    /// Download and ingest one Internet Archive item.
+    Item {
+        identifier: String,
+        #[arg(long)]
+        collection: Option<String>,
+        /// Comma-separated globs, e.g. *.flac,*.txt
+        #[arg(long)]
+        files: Option<String>,
+        /// Comma-separated tags.
+        #[arg(long)]
+        tags: Option<String>,
+        /// Only fetch metadata and print the file plan.
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Import a CDX range.
+    Cdx {
+        pattern: String,
+        #[arg(long)]
+        from: Option<String>,
+        #[arg(long)]
+        to: Option<String>,
+        #[arg(long, default_value = "prefix")]
+        match_type: String,
+        #[arg(long)]
+        collapse: Option<String>,
+        #[arg(long, default_value_t = 100)]
+        limit: u32,
+        #[arg(long)]
+        max_captures: Option<u64>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
 enum GitCommand {
     /// Register a repository URL and run its first mirror sync.
     Add {
@@ -145,6 +192,18 @@ enum GitCommand {
     Sync { repo: String },
     /// List mirrored repositories.
     List,
+}
+
+#[derive(Debug, Subcommand)]
+enum WarcCommand {
+    /// Store a .warc/.warc.gz and index its response records.
+    Import {
+        file: PathBuf,
+        #[arg(long)]
+        collection: Option<String>,
+        #[arg(long)]
+        tags: Option<String>,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -302,6 +361,53 @@ async fn run() -> Result<()> {
             GitCommand::Sync { repo } => git_sync(cli.config.as_deref(), &repo).await,
             GitCommand::List => git_list(cli.config.as_deref()).await,
         },
+        Command::Ia { command } => match command {
+            IaCommand::Item {
+                identifier,
+                collection,
+                files,
+                tags,
+                dry_run,
+            } => {
+                ia_item_cmd(
+                    cli.config.as_deref(),
+                    identifier,
+                    collection,
+                    files,
+                    tags,
+                    dry_run,
+                )
+                .await
+            }
+            IaCommand::Cdx {
+                pattern,
+                from,
+                to,
+                match_type,
+                collapse,
+                limit,
+                max_captures,
+            } => {
+                ia_cdx_cmd(
+                    cli.config.as_deref(),
+                    pattern,
+                    from,
+                    to,
+                    match_type,
+                    collapse,
+                    limit,
+                    max_captures,
+                )
+                .await
+            }
+        },
+        Command::Warc { command } => match command {
+            WarcCommand::Import {
+                file,
+                collection,
+                tags,
+            } => warc_import_cmd(cli.config.as_deref(), file, collection, tags).await,
+        },
     }
 }
 
@@ -422,6 +528,8 @@ async fn serve(config_path: Option<&Path>, bind_override: Option<String>) -> Res
         GitSettings::from_config(&config),
     ));
     register_git_jobs(&mut registry, git);
+    let ia = IaService::from_ingest(ingest.clone()).map_err(|err| anyhow!("{err}"))?;
+    register_ia_jobs(&mut registry, ia);
     if let Some(previews) = &previews {
         registry.insert(BlobGcHandler::with_purger(
             router.clone(),
@@ -446,6 +554,9 @@ async fn serve(config_path: Option<&Path>, bind_override: Option<String>) -> Res
     per_kind.insert("tier_migrate".to_string(), 1usize);
     per_kind.insert(GIT_REPO_SYNC.to_string(), 1usize);
     per_kind.insert(GIT_THREAD_SYNC.to_string(), 1usize);
+    per_kind.insert("ia_item_ingest".to_string(), 1usize);
+    per_kind.insert("ia_cdx_ingest".to_string(), 1usize);
+    per_kind.insert("warc_index".to_string(), 1usize);
     let jobs = queue.clone();
     let runner = Arc::new(JobRunner::new(
         queue,
@@ -1193,5 +1304,138 @@ async fn tier_migrate(
     });
     let id = queue.enqueue("tier_migrate", &payload, 10).await?;
     println!("queued tier_migrate job {id}");
+    Ok(())
+}
+
+async fn open_ia(config: &Config, pool: &sqlx::SqlitePool) -> Result<Arc<IaService>> {
+    let router = build_router(config, pool, None).await?;
+    let ingest = open_ingest(config, pool, router).await?;
+    IaService::from_ingest(ingest).map_err(|err| anyhow!("{err}"))
+}
+
+fn split_list(value: Option<&str>) -> Vec<String> {
+    value
+        .unwrap_or_default()
+        .split(',')
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+async fn ia_item_cmd(
+    config_path: Option<&Path>,
+    identifier: String,
+    collection: Option<String>,
+    files: Option<String>,
+    tags: Option<String>,
+    dry_run: bool,
+) -> Result<()> {
+    let config = load_config(config_path)?;
+    prepare_dirs(&config)?;
+    let pool = open_pool(&config).await?;
+    let service = open_ia(&config, &pool).await?;
+    let request = ItemRequest {
+        identifier,
+        file_globs: split_list(files.as_deref()),
+        collection,
+        tags: split_list(tags.as_deref()),
+    };
+    if dry_run {
+        let plan = service
+            .plan(&request)
+            .await
+            .map_err(|err| anyhow!("{err}"))?;
+        println!(
+            "{} · {} file(s) · {} bytes · {} skipped",
+            plan.identifier, plan.file_count, plan.total_bytes, plan.skipped
+        );
+        for file in &plan.files {
+            println!("  {}  {}  {}", file.size, file.checksum, file.name);
+        }
+        return Ok(());
+    }
+    let report = service
+        .ingest_item(&request)
+        .await
+        .map_err(|err| anyhow!("{err}"))?;
+    println!(
+        "identifier={} downloaded={} skipped={} verified={} quarantined={}",
+        report.identifier, report.downloaded, report.skipped, report.verified, report.quarantined
+    );
+    for file in &report.files {
+        println!(
+            "  {} {} {} {}",
+            file.status, file.verification, file.size_bytes, file.filename
+        );
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn ia_cdx_cmd(
+    config_path: Option<&Path>,
+    pattern: String,
+    from: Option<String>,
+    to: Option<String>,
+    match_type: String,
+    collapse: Option<String>,
+    limit: u32,
+    max_captures: Option<u64>,
+) -> Result<()> {
+    let config = load_config(config_path)?;
+    prepare_dirs(&config)?;
+    let pool = open_pool(&config).await?;
+    let service = open_ia(&config, &pool).await?;
+    let report = service
+        .ingest_cdx(&CdxRequest {
+            url_pattern: pattern,
+            from,
+            to,
+            match_type: Some(match_type),
+            collapse,
+            limit: Some(limit),
+            offset: 0,
+            max_captures,
+        })
+        .await
+        .map_err(|err| anyhow!("{err}"))?;
+    println!(
+        "rows={} inserted={} payloads={} missing={} rejected={}",
+        report.rows, report.inserted, report.payloads, report.missing_payloads, report.rejected
+    );
+    if let Some(next) = report.next_offset {
+        println!("next_offset={next}");
+    }
+    Ok(())
+}
+
+async fn warc_import_cmd(
+    config_path: Option<&Path>,
+    file: PathBuf,
+    collection: Option<String>,
+    tags: Option<String>,
+) -> Result<()> {
+    let config = load_config(config_path)?;
+    prepare_dirs(&config)?;
+    let pool = open_pool(&config).await?;
+    let service = open_ia(&config, &pool).await?;
+    let filename = file
+        .file_name()
+        .map(|name| name.to_string_lossy().to_string())
+        .ok_or_else(|| anyhow!("not a file: {}", file.display()))?;
+    let report = service
+        .import_warc(
+            &file,
+            &filename,
+            collection.as_deref(),
+            &split_list(tags.as_deref()),
+        )
+        .await
+        .map_err(|err| anyhow!("{err}"))?;
+    println!(
+        "filename={} item={} records={} responses={}",
+        report.filename, report.item_id, report.records, report.responses
+    );
     Ok(())
 }

@@ -24,6 +24,41 @@ All notable changes to LocalWayback are recorded here. Phases follow `PLAN.md`
   metadata, and no raw/download link.
 - Tests: config secret exclusion, ring order/filter/redaction, backup
   create/verify/tamper/delete, takedown apply/reject audit and public 404s.
+## Unreleased — Phase 5 (IA ingest)
+
+### Added — Internet Archive ingest
+- New `localwayback-ia` crate: IA metadata (`GET /metadata/{id}`), resumable
+  `Range` downloads with retry/backoff through a shared per-host limiter,
+  published md5/sha1/crc32 verification, CDX capture import and a minimal WARC
+  indexer.
+- Migration `0006_captures.sql` adds `web_captures` (SURT `url_key` index,
+  payload/blob references, WARC offsets), `ia_item_files` (idempotency by
+  `(identifier, filename, checksum)`) and `warc_imports` (by filename + sha256).
+- IA item ingest stores every selected file as `origin = ia_item` with
+  `provenance_json.ia`, maps title/description/creator/date/subject/license to
+  item fields and `source:ia`/`license:*`/`year:*` tags, and stores the raw
+  metadata JSON as its own item. A checksum mismatch sets
+  `origin_verified = mismatch`, writes `origin_checks`, quarantines the file and
+  raises an `ia_checksum_mismatch` notification.
+- CDX ingest paginates by cursor, canonicalises URLs into a scheme-independent
+  SURT-ish key, fetches `/{ts}id_/` payloads into blobs, and inserts one
+  `web_captures` row per CDX row. Unknown payloads keep `payload_present = 0`.
+  Captures from private/CGNAT/loopback targets are rejected by the SSRF guard.
+- WARC import indexes `response`/`resource`/`revisit` records from
+  `.warc`/`.warc.gz` with record offsets and lengths; re-importing the same file
+  is idempotent.
+- Jobs: `ia_item_ingest`, `ia_cdx_ingest` (cursor continuation) and
+  `warc_index`, registered by the CLI worker.
+- CLI: `localwayback ia item <id> [--collection] [--files] [--tags] [--dry-run]`,
+  `ia cdx <pattern> --from/--to/--match-type/--collapse`, `warc import <file>`.
+- UI: `/ingest` has a real metadata-only dry run and enqueues IA item jobs;
+  `/web` and `/web/timemap/{url}` read `web_captures` for counts, the capture
+  table and nearest capture. `/web/{ts}/{url}` is an explicit replay
+  placeholder.
+
+### Still stubbed
+- Replay (WARC record extraction, HTML/CSS rewriting, Memento TimeGate),
+  WARC writing and CDX/WARC export.
 
 ## 0.4.0 — 2026-12-04 (Phase 4)
 

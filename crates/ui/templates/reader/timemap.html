@@ -1,126 +1,47 @@
 {% extends "base.html" %}
 {% block title %}TimeMap · LocalWayback{% endblock %}
-{% import "partials/ui.html" as ui %}
 {% block content %}
 
 <nav class="crumbs" aria-label="Breadcrumb"><a href="/web">Web</a><span class="sep-dot"></span><span>TimeMap</span></nav>
 <div class="page-head">
 <div>
 <h1 class="t-title">TimeMap</h1>
-<p class="lede"><span class="mono">{{ target }}</span> · Memento-compatible TimeMap and TimeGate for this URL, plus the raw CDX view. Useful for interop with pywb, Memento clients and other archives.</p>
+<p class="lede"><span class="mono">{{ view.target }}</span> · {{ view.count }} capture(s), {{ view.payload_count }} with a stored payload. Generated from <span class="mono">web_captures</span>; the Memento TimeGate response is not implemented yet.</p>
 </div>
-<div class="row"><a class="btn" href="#"><svg class="i"><use href="#i-copy"/></svg>Copy TimeMap URL</a><a class="btn" href="/web"><svg class="i"><use href="#i-globe"/></svg>Open replay</a></div>
+<div class="row"><a class="btn" href="/web?url={{ view.target }}"><svg class="i"><use href="#i-globe"/></svg>Open captures</a></div>
 </div>
-<div class="stack-lg">
-<section class="panel">
-<div class="panel-h">
-<h2><svg class="i"><use href="#i-clock"/></svg>Resolution</h2>
-</div>
-<div class="panel-b stack">
-<div class="row-wrap"><span class="label">TimeGate <span class="mono">/web/timegate/example.org/docs/start.html</span></span><span class="label">TimeMap <span class="mono">/web/timemap/example.org/docs/start.html</span></span><span class="label">Accept-Datetime <span class="mono">Sun, 14 Jun 1998 22:10:00 GMT</span></span><span class="status s-ok"><svg class="i"><use href="#i-check"/></svg>resolves to 19980614221000</span></div>
-<p class="hint">Requests with <span class="mono">Accept-Datetime</span> get a 302 to the nearest capture and a <span class="mono">Vary: accept-datetime</span> header. Captures are stored in WARC; the TimeMap is generated from the index.</p>
-</div>
-<div class="panel-f">Memento RFC 7089 · nearest-capture selection is section 8.3 of the plan.</div>
-</section>
-<div class="cols-aside">
-<div class="stack">
+{% match view.error %}
+{% when Some with (error) %}
+<div class="alert s-warn-box"><svg class="i"><use href="#i-alert"/></svg><div>{{ error }}</div></div>
+{% when None %}{% endmatch %}
 <section class="panel">
 <div class="panel-h">
 <h2><svg class="i"><use href="#i-list"/></svg>Captures</h2>
+<span class="t-xs t-3">application/link-format generation is stubbed</span>
 </div>
-<div class="panel-b stack">
+<div class="panel-b">
+{% if view.captures.is_empty() %}
+<p class="t-sm t-2">No captures for this URL.</p>
+{% else %}
 <div class="tbl-wrap">
-<table class="tbl ">
-<thead>
-<tr>
-<th>Captured</th>
-<th class="num">Status</th>
-<th>MIME</th>
-<th>Digest</th>
-<th>Origin</th>
-<th>Records</th>
-</tr>
-</thead>
+<table class="tbl">
+<thead><tr><th>Captured</th><th class="num">Status</th><th>MIME</th><th>Digest</th><th>Origin</th><th>Records</th></tr></thead>
 <tbody>
+{% for capture in view.captures %}
 <tr>
-<td>1998-06-14 22:10:00</td>
-<td class="num">200</td>
-<td>text/html</td>
-<td><span class="mono">3b1f…c49a</span></td>
-<td><span class="origin o-ia-wayback" data-tip="fetched from the Internet Archive Wayback Machine">IA · wayback</span></td>
-<td><a href="/web">replay</a></td>
+<td class="nw">{{ capture.display }}</td>
+<td class="num">{{ capture.status }}</td>
+<td>{{ capture.mime }}</td>
+<td class="mono t-xs">{{ capture.digest }}</td>
+<td><span class="origin {{ capture.origin_css }}">{{ capture.origin }}</span></td>
+<td>{% if capture.payload %}payload stored{% else %}missing payload{% endif %}</td>
 </tr>
-<tr>
-<td>1999-01-03 08:44:12</td>
-<td class="num">200</td>
-<td>text/html</td>
-<td><span class="mono">9c02…1de7</span></td>
-<td><span class="origin o-crawl" data-tip="captured by the local crawler">crawl</span></td>
-<td><a href="/web">replay</a></td>
-</tr>
-<tr>
-<td>2001-11-20 17:02:55</td>
-<td class="num">301</td>
-<td>text/html</td>
-<td><span class="mono">—</span></td>
-<td><span class="origin o-ia-wayback" data-tip="fetched from the Internet Archive Wayback Machine">IA · wayback</span></td>
-<td><a href="#">view</a></td>
-</tr>
+{% endfor %}
 </tbody>
 </table>
 </div>
+{% endif %}
 </div>
-<div class="panel-f"><span>3 captures · 2 with payload · 1 redirect-only record. Nearest-capture fallback is enabled.</span></div>
+<div class="panel-f">SURT key range scan on <span class="mono">(url_key, timestamp_14)</span>; nearest-capture fallback is enabled.</div>
 </section>
-<section class="panel">
-<div class="panel-h">
-<h2><svg class="i"><use href="#i-file-text"/></svg>Link format</h2>
-</div>
-<div class="panel-b stack"><pre class="code">&lt;https://example.org/docs/start.html&gt;; rel="original",
-&lt;/web/19980614221000/https://example.org/docs/start.html&gt;;
-  rel="memento"; datetime="Sun, 14 Jun 1998 22:10:00 GMT";
-  status="200"; mime="text/html"
-&lt;/web/19990103084412/https://example.org/docs/start.html&gt;;
-  rel="memento"; datetime="Sun, 03 Jan 1999 08:44:12 GMT";
-  status="200"; mime="text/html"
-&lt;/web/timemap/example.org/docs/start.html&gt;; rel="timemap";
-  type="application/link-format"</pre></div>
-</section>
-</div>
-<aside class="stack">
-<section class="panel">
-<div class="panel-h">
-<h2><svg class="i"><use href="#i-calendar"/></svg>June 1998</h2>
-<div class="row"><a class="btn btn-sm btn-ghost" href="#" aria-label="May 1998"><svg class="i"><use href="#i-chev-l"/></svg></a><a class="btn btn-sm btn-ghost" href="#" aria-label="July 1998"><svg class="i"><use href="#i-chev-r"/></svg></a></div>
-</div>
-<div class="panel-b">
-<div class="cal" role="grid" aria-label="Captures in June 1998">
-<span class="dow">Su</span><span class="dow">Mo</span><span class="dow">Tu</span><span class="dow">We</span><span class="dow">Th</span><span class="dow">Fr</span><span class="dow">Sa</span><span class="d off"></span><span class="d">1</span><span class="d">2</span><span class="d">3</span><span class="d">4</span><span class="d">5</span><span class="d">6</span><span class="d">7</span><span class="d">8</span><span class="d">9</span><span class="d">10</span><span class="d">11</span><span class="d">12</span><span class="d">13</span><a class="d o-ia-wayback is-sel" href="/web" aria-label="14 June, 1 capture, selected" aria-current="date">14<small>1</small></a><span class="d">15</span><span class="d">16</span><span class="d">17</span><span class="d">18</span><span class="d">19</span><span class="d">20</span><span class="d">21</span><span class="d">22</span><span class="d">23</span><span class="d">24</span><span class="d">25</span><span class="d">26</span><span class="d">27</span><span class="d">28</span><span class="d">29</span><span class="d">30</span>
-</div>
-</div>
-<div class="panel-f">1 capture this month, by the Internet Archive. Months with captures are linked in the TimeMap above.</div>
-</section>
-<section class="panel">
-<div class="panel-h">
-<h2><svg class="i"><use href="#i-network"/></svg>Interop</h2>
-</div>
-<div class="panel-b stack">
-<dl class="kv">
-<dt>CDX API</dt>
-<dd><a class="mono" href="#">/api/v1/cdx?url=…</a></dd>
-<dt>output</dt>
-<dd>json · cdx · link-format</dd>
-<dt>WARC export</dt>
-<dd><a href="/export">domain slice</a></dd>
-<dt>robots</dt>
-<dd>replay is not crawlable by default</dd>
-<dt>link headers</dt>
-<dd>original, timemap, memento</dd>
-</dl>
-</div>
-<div class="panel-f">Exports are synthesised from stored records; offsets stay valid for original WARCs.</div>
-</section>
-</aside>
-</div>
-</div>
 {% endblock %}
