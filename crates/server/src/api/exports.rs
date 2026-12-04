@@ -128,7 +128,6 @@ fn view(record: &localwayback_export::ExportRecord) -> serde_json::Value {
         "state": record.state,
         "bytes": record.bytes,
         "items": record.item_count,
-        "path": record.path,
         "etag": record.artifact_sha256,
         "progress": progress,
         "error": record.error,

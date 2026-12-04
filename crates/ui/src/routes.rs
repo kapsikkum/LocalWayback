@@ -334,12 +334,9 @@ async fn search(
             .tags
             .iter()
             .map(|facet| view::FacetView {
-                key: facet
-                    .label
-                    .clone()
-                    .map(|value| view::tag_name(&facet.key, &value))
-                    .unwrap_or_else(|| facet.key.clone()),
-                label: facet.label.clone().unwrap_or_else(|| facet.key.clone()),
+                // The facet query already returns `namespace:value` as the key.
+                key: facet.key.clone(),
+                label: facet.key.clone(),
                 count: facet.count,
                 count_label: view::format_count(facet.count),
                 css: String::new(),

@@ -154,13 +154,37 @@ fn content_type(item: &ItemRecord) -> String {
     raw.to_string()
 }
 
+/// Active content that must never render inline on the application origin.
+///
+/// Any XML flavour is included: an XML document in the XHTML namespace runs
+/// script even when served as `text/xml` or `application/xml`.
 fn is_dangerous_inline(mime: &str) -> bool {
     let lower = mime.to_ascii_lowercase();
-    lower.starts_with("text/html")
-        || lower.starts_with("application/xhtml")
-        || lower.starts_with("image/svg")
-        || lower.starts_with("application/javascript")
-        || lower.starts_with("text/javascript")
+    let essence = lower.split(';').next().unwrap_or("").trim();
+    essence.starts_with("text/html")
+        || essence.starts_with("text/xml")
+        || essence.starts_with("text/xsl")
+        || essence.starts_with("text/cache-manifest")
+        || essence.starts_with("text/javascript")
+        || essence.starts_with("application/xml")
+        || essence.starts_with("application/xhtml")
+        || essence.starts_with("application/javascript")
+        || essence.starts_with("application/x-javascript")
+        || essence.starts_with("application/ecmascript")
+        || essence.starts_with("application/x-shockwave-flash")
+        || essence.starts_with("image/svg")
+        || essence.ends_with("+xml")
+}
+
+/// CSP applied to every raw or download response so that, even if a browser
+/// decides to render the payload, it runs in an opaque origin with no scripts.
+/// PDFs are the one exception: Chromium's viewer refuses to open sandboxed PDFs.
+fn payload_csp(mime: &str) -> &'static str {
+    if mime.to_ascii_lowercase().starts_with("application/pdf") {
+        "default-src 'none'; frame-ancestors 'self'"
+    } else {
+        "default-src 'none'; style-src 'unsafe-inline'; img-src data:; media-src 'self'; sandbox; frame-ancestors 'self'"
+    }
 }
 
 pub async fn raw(
@@ -284,10 +308,33 @@ async fn serve_inner(
             HeaderValue::from_static("nosniff"),
         ),
         (
+            axum::http::header::CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static(payload_csp(&mime)),
+        ),
+        (
             CONTENT_LENGTH,
             header_value(&(end.saturating_sub(start)).to_string()),
         ),
     ];
+    // PLAN §2.4: every download names where the bytes came from.
+    response_headers.push((
+        axum::http::HeaderName::from_static("x-lw-origin"),
+        header_value(&item.origin),
+    ));
+    response_headers.push((
+        axum::http::HeaderName::from_static("x-lw-sha256"),
+        header_value(&blob.sha256_hex),
+    ));
+    if let Some(upstream) = item
+        .source_ref
+        .as_deref()
+        .filter(|value| value.starts_with("http://") || value.starts_with("https://"))
+    {
+        response_headers.push((
+            axum::http::HeaderName::from_static("x-lw-upstream-url"),
+            header_value(upstream),
+        ));
+    }
     if status == StatusCode::PARTIAL_CONTENT {
         response_headers.push((
             CONTENT_RANGE,
@@ -427,6 +474,10 @@ mod tests {
     fn dangerous_mime_is_attachment() {
         assert!(is_dangerous_inline("text/html; charset=utf-8"));
         assert!(is_dangerous_inline("image/svg+xml"));
+        assert!(is_dangerous_inline("text/xml"));
+        assert!(is_dangerous_inline("Application/XML; charset=utf-8"));
+        assert!(is_dangerous_inline("application/rss+xml"));
         assert!(!is_dangerous_inline("image/png"));
+        assert!(!is_dangerous_inline("application/pdf"));
     }
 }

@@ -1118,13 +1118,18 @@ fn error_response(err: AdminError) -> Response {
     let status = err.status();
     if status == StatusCode::INTERNAL_SERVER_ERROR {
         tracing::error!(error = %err, "admin command failed");
+        return (
+            status,
+            "the server could not complete this request; see the server log\n",
+        )
+            .into_response();
     }
     (status, format!("{err}\n")).into_response()
 }
 
 fn redirect_to(next: Option<String>, fallback: &str) -> Response {
     let target = next
-        .filter(|value| value.starts_with('/') && !value.starts_with("//"))
+        .filter(|value| crate::auth::is_local_path(value))
         .unwrap_or_else(|| fallback.to_string());
     Redirect::to(&target).into_response()
 }

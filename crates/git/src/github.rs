@@ -38,12 +38,22 @@ pub enum AttachmentFetch {
     Skipped { reason: String },
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct GitHubClient {
     base: String,
     token: Option<String>,
     http: reqwest::Client,
     max_attachment_bytes: u64,
+}
+
+impl std::fmt::Debug for GitHubClient {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GitHubClient")
+            .field("base", &self.base)
+            .field("token", &self.token.as_ref().map(|_| "<redacted>"))
+            .field("max_attachment_bytes", &self.max_attachment_bytes)
+            .finish_non_exhaustive()
+    }
 }
 
 impl GitHubClient {
@@ -208,10 +218,14 @@ impl GitHubClient {
     }
 
     pub async fn attachment(&self, url: &str) -> Result<AttachmentFetch> {
+        let mut headers = self.headers(None);
+        if !self.sends_credentials_to(url) {
+            headers.remove(AUTHORIZATION);
+        }
         let response = self
             .http
             .get(url)
-            .headers(self.headers(None))
+            .headers(headers)
             .send()
             .await
             .map_err(|err| GitError::Provider(format!("attachment request failed: {err}")))?;
@@ -237,6 +251,18 @@ impl GitHubClient {
         Ok(AttachmentFetch::Archived {
             bytes: bytes.to_vec(),
         })
+    }
+
+    /// The token goes only to the provider API host and github.com, never to a
+    /// third-party host named in an issue body.
+    fn sends_credentials_to(&self, url: &str) -> bool {
+        let (Ok(target), Ok(base)) = (reqwest::Url::parse(url), reqwest::Url::parse(&self.base))
+        else {
+            return false;
+        };
+        let same_provider = target.host_str() == base.host_str()
+            && target.port_or_known_default() == base.port_or_known_default();
+        same_provider || target.host_str() == Some("github.com")
     }
 
     pub fn max_attachment_bytes(&self) -> u64 {

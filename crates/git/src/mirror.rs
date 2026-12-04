@@ -103,7 +103,8 @@ impl Mirror {
                 .map_err(|err| GitError::io(parent, err))?;
         }
         let bare_text = bare.to_string_lossy().to_string();
-        self.command(&["clone", "--mirror", upstream_url, &bare_text], None)
+        // `--` stops a hostile URL such as `--upload-pack=...` from being read as an option.
+        self.command(&["clone", "--mirror", "--", upstream_url, &bare_text], None)
             .await?;
         Ok(())
     }

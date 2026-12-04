@@ -63,11 +63,25 @@ impl ApiError {
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
+        // Server faults carry SQL, filesystem paths and backend messages in
+        // their text. Log them; never hand them to the caller.
+        let detail =
+            if self.status.is_server_error() && self.status != StatusCode::SERVICE_UNAVAILABLE {
+                tracing::error!(
+                    status = self.status.as_u16(),
+                    title = self.title,
+                    detail = %self.detail,
+                    "api request failed"
+                );
+                "the server could not complete this request; see the server log".to_string()
+            } else {
+                self.detail
+            };
         let payload = json!({
             "type": "about:blank",
             "title": self.title,
             "status": self.status.as_u16(),
-            "detail": self.detail,
+            "detail": detail,
         });
         (
             self.status,

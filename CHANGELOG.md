@@ -24,6 +24,25 @@ All notable changes to LocalWayback are recorded here. Phases follow `PLAN.md`
 - Tests: URL/CSS/srcset/base rewrites, WARC/HTTP parsing, cookie stripping,
   header-injection refusal, nearest-capture direction, TimeGate/TimeMap and
   non-HTML byte passthrough.
+## Unreleased — UI and security audit (2026-12-05)
+
+### Fixed
+- Raw/download responses force all XML types to attachment and carry a sandbox
+  CSP plus `X-LW-Origin`, `X-LW-Sha256`, `X-LW-Upstream-URL` (stored XSS via
+  `text/xml`).
+- Git attachments are fetched only from GitHub attachment hosts or the
+  configured provider; the token is never sent elsewhere. `git clone` takes a
+  `--` separator.
+- CSRF fields are injected into every POST form, whatever the attribute order
+  (ingest, export and takedown forms failed under auth).
+- `/jobs` needs admin, `/ingest` needs write, `/preferences` POST is public.
+- `/ingest` no longer serves fixture dry-run tables or prefilled sample values;
+  the base thumbnails no longer carry invented titles.
+- Search tag facets link to real tag pages; 5xx bodies no longer carry SQL or
+  paths; export JSON drops the artifact path; database and backup files are
+  `0600`; login/admin `next` rejects backslashes and control characters.
+- Logs, job progress, upload progress bar and icon-only nav layout fixes.
+- Full report: `docs/AUDIT-2026-12-05.md`. (Audit 2026-12-05: fix stored XSS on raw, git attachment SSRF, CSRF injection, /jobs exposure, fixture leaks)
 
 ## Unreleased — admin operations
 

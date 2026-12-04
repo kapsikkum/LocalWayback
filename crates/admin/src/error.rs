@@ -71,11 +71,16 @@ impl IntoResponse for AdminError {
         if status == StatusCode::INTERNAL_SERVER_ERROR {
             tracing::error!(error = %self, "admin request failed");
         }
+        let detail = if status == StatusCode::INTERNAL_SERVER_ERROR {
+            "the server could not complete this request; see the server log".to_string()
+        } else {
+            self.to_string()
+        };
         let payload = json!({
             "type": "about:blank",
             "title": self.title(),
             "status": status.as_u16(),
-            "detail": self.to_string(),
+            "detail": detail,
         });
         (
             status,

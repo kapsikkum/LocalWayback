@@ -46,7 +46,7 @@
 <div class="t-xs t-3">{{ q.tier }} · {{ q.size }} · {{ q.reason }}</div>
 <div class="t-xs t-3">holding key <span class="mono">{{ q.quarantine_key }}</span> · found {{ q.found }}</div>
 </div>
-<div class="row"><form method="post" action="/admin/integrity/quarantine/{{ q.id }}/adopt"><input type="hidden" name="next" value="/admin/integrity"><button class="btn btn-sm" type="submit">Adopt</button></form><form method="post" action="/admin/integrity/quarantine/{{ q.id }}/purge"><input type="hidden" name="next" value="/admin/integrity"><button class="btn btn-sm btn-danger" type="submit">Purge</button></form></div>
+<div class="row"><form method="post" action="/admin/integrity/quarantine/{{ q.id }}/adopt"><input type="hidden" name="next" value="/admin/integrity"><button class="btn btn-sm" type="submit">Adopt</button></form><form method="post" action="/admin/integrity/quarantine/{{ q.id }}/purge" data-confirm="Purge this quarantined object permanently? This cannot be undone."><input type="hidden" name="next" value="/admin/integrity"><button class="btn btn-sm btn-danger" type="submit">Purge</button></form></div>
 </div>
 {% endfor %}
 {% if quarantine.is_empty() %}<p class="t-2">Quarantine is empty.</p>{% endif %}

@@ -210,15 +210,22 @@ fn append_cookie(response: &mut Response, cookie: String) {
     }
 }
 
+/// True for a same-origin absolute path that is safe to put in a `Location`
+/// header: it starts with one `/`, has no backslash (browsers treat `/\` as
+/// `//`) and no control characters (which `Location` cannot carry).
+pub fn is_local_path(value: &str) -> bool {
+    value.starts_with('/')
+        && !value.starts_with("//")
+        && !value.contains('\\')
+        && !value.chars().any(char::is_control)
+}
+
 /// Only allow same-origin absolute paths as a post-login destination.
 fn sanitize_next(next: Option<&str>) -> String {
-    let Some(next) = next else {
-        return "/".to_string();
-    };
-    if !next.starts_with('/') || next.starts_with("//") || next.contains('\\') {
-        return "/".to_string();
+    match next {
+        Some(next) if is_local_path(next) => next.to_string(),
+        _ => "/".to_string(),
     }
-    next.to_string()
 }
 
 /// True for a principal resolved from a cookie session.
@@ -236,6 +243,8 @@ mod tests {
         assert_eq!(sanitize_next(Some("//evil.example")), "/");
         assert_eq!(sanitize_next(Some("https://evil.example")), "/");
         assert_eq!(sanitize_next(Some("/x\\y")), "/");
+        assert_eq!(sanitize_next(Some("/\\evil.example")), "/");
+        assert_eq!(sanitize_next(Some("/ok\r\nSet-Cookie: x=1")), "/");
         assert_eq!(sanitize_next(None), "/");
     }
 }

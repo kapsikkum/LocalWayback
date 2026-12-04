@@ -247,11 +247,24 @@ fn need_for(path: &str, method: &Method) -> Need {
     if path.starts_with("/api/v1/auth/") {
         return Need::Auth;
     }
-    if path == "/admin" || path.starts_with("/admin/") || path.starts_with("/api/v1/admin") {
+    if path == "/admin"
+        || path.starts_with("/admin/")
+        || path == "/jobs"
+        || path.starts_with("/jobs/")
+        || path.starts_with("/api/v1/admin")
+    {
         return Need::Admin;
     }
-    if path == "/upload" || path.starts_with("/api/v1/uploads") {
+    if path == "/upload"
+        || path.starts_with("/api/v1/uploads")
+        || path == "/ingest"
+        || path.starts_with("/ingest/")
+    {
         return Need::Write;
+    }
+    // The theme form only sets a cookie; readers and viewers must be able to use it.
+    if path == "/preferences" && is_mutation(method) {
+        return Need::Public;
     }
     if is_mutation(method) {
         return Need::Write;
@@ -500,29 +513,40 @@ fn subnav_admin_fragment(principal: &AuthPrincipal, path: &str) -> String {
 }
 
 /// Add a hidden CSRF field to every POST form so server-rendered forms work
-/// without touching each template.
+/// without touching each template. The `method` attribute may appear anywhere
+/// in the tag, so match on the whole opening tag rather than a fixed prefix.
 fn inject_csrf(html: &str, csrf: &str) -> String {
-    let marker = "<form method=\"post\"";
     let field = format!(
         "<input type=\"hidden\" name=\"csrf_token\" value=\"{}\">",
         escape_html(csrf)
     );
     let mut out = String::with_capacity(html.len() + field.len());
     let mut rest = html;
-    while let Some(index) = rest.find(marker) {
+    while let Some(index) = rest.find("<form") {
         let (before, after) = rest.split_at(index);
         out.push_str(before);
-        if let Some(end) = after.find('>') {
-            out.push_str(&after[..=end]);
-            out.push_str(&field);
-            rest = &after[end + 1..];
-        } else {
+        let Some(end) = after.find('>') else {
             out.push_str(after);
             rest = "";
+            break;
+        };
+        let tag = &after[..=end];
+        out.push_str(tag);
+        let boundary = after[5..].chars().next().is_some_and(char::is_whitespace);
+        if boundary && is_post_form_tag(tag) {
+            out.push_str(&field);
         }
+        rest = &after[end + 1..];
     }
     out.push_str(rest);
     out
+}
+
+fn is_post_form_tag(tag: &str) -> bool {
+    let lower = tag.to_ascii_lowercase();
+    lower.contains("method=\"post\"")
+        || lower.contains("method='post'")
+        || lower.contains("method=post")
 }
 
 fn escape_html(value: &str) -> String {
@@ -563,6 +587,24 @@ mod tests {
         assert!(
             out.contains("<form method=\"post\" action=\"/x\"><input type=\"hidden\" name=\"csrf_token\" value=\"abc\">")
         );
+    }
+
+    #[test]
+    fn injects_csrf_when_method_is_not_the_first_attribute() {
+        let html = "<form class=\"stack\" method=\"post\" action=\"/x\">a</form>\
+                    <form id=\"e\" action=\"/y\" method=\"post\">b</form>\
+                    <form class=\"s\" action=\"/search\">c</form>";
+        let out = inject_csrf(html, "abc");
+        assert_eq!(out.matches("name=\"csrf_token\"").count(), 2);
+        assert!(!out.contains("action=\"/search\"><input"));
+    }
+
+    #[test]
+    fn preferences_form_needs_no_write_role() {
+        assert_eq!(need_for("/preferences", &Method::POST), Need::Public);
+        assert_eq!(need_for("/preferences", &Method::GET), Need::Read);
+        assert_eq!(need_for("/jobs", &Method::GET), Need::Admin);
+        assert_eq!(need_for("/ingest", &Method::GET), Need::Write);
     }
 
     #[test]

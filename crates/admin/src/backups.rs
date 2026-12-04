@@ -105,6 +105,12 @@ pub async fn create(state: &AdminState) -> Result<BackupRecord> {
         return Err(AdminError::Database(err));
     }
 
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = tokio::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).await;
+    }
+
     let metadata = tokio::fs::metadata(&path).await.map_err(io_error)?;
     let size_bytes = i64::try_from(metadata.len()).unwrap_or(i64::MAX);
     let sha256_hex = sha256_file(&path).await.map_err(io_error)?;

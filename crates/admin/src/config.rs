@@ -126,6 +126,13 @@ fn redact_value(value: &mut Value) {
 
 fn is_secret_key(key: &str) -> bool {
     let key = key.to_ascii_lowercase();
+    // Durations and limits are not secrets even when they name a session.
+    if ["_hours", "_days", "_secs", "_bytes", "_pct", "_per_minute"]
+        .iter()
+        .any(|suffix| key.ends_with(suffix))
+    {
+        return false;
+    }
     [
         "password",
         "passwd",

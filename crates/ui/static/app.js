@@ -26,6 +26,12 @@
     });
   });
 
+  // Destructive forms carry data-confirm; ask before submitting.
+  document.addEventListener('submit', function (e) {
+    var message = e.target && e.target.getAttribute && e.target.getAttribute('data-confirm');
+    if (message && !window.confirm(message)) e.preventDefault();
+  });
+
   document.addEventListener('keydown', function (e) {
     if (e.key === '/' && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) {
       var s = document.querySelector('.head-search input');

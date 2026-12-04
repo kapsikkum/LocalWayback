@@ -1132,6 +1132,28 @@ async fn git_placeholder(
     })
 }
 
+/// Upstream attachment names are untrusted: keep printable ASCII, drop path
+/// separators, quotes and control characters so the header cannot be broken.
+fn attachment_filename(name: &str) -> String {
+    let cleaned: String = name
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || matches!(ch, '.' | '-' | '_' | ' ' | '(' | ')') {
+                ch
+            } else {
+                '_'
+            }
+        })
+        .take(120)
+        .collect();
+    let cleaned = cleaned.trim_matches(|ch: char| ch == '.' || ch == ' ');
+    if cleaned.is_empty() {
+        "attachment".to_string()
+    } else {
+        cleaned.to_string()
+    }
+}
+
 async fn git_attachment(
     State(state): State<Arc<ContentState>>,
     Path((source, owner, repo, id)): Path<(String, String, String, String)>,
@@ -1168,7 +1190,7 @@ async fn git_attachment(
                     header::CONTENT_DISPOSITION,
                     format!(
                         "attachment; filename=\"{}\"",
-                        attachment.filename.replace('"', "_")
+                        attachment_filename(&attachment.filename)
                     ),
                 )
                 .body(body)
@@ -2587,11 +2609,10 @@ async fn ingest(
     Query(query): Query<IngestQuery>,
 ) -> Response {
     let mut panel = None;
-    if let (Some(app), Some(item)) = (
-        app.as_ref().map(|Extension(app)| app),
-        query.item.as_deref(),
-    ) {
-        let item = item.trim();
+    // A failed enqueue redirects here with only `?error=`; show it too.
+    let wants_panel = query.item.is_some() || query.error.is_some() || query.enqueued.is_some();
+    if let (Some(app), true) = (app.as_ref().map(|Extension(app)| app), wants_panel) {
+        let item = query.item.as_deref().unwrap_or_default().trim();
         let collection = query.collection.clone().unwrap_or_default();
         let files = query.files.clone().unwrap_or_default();
         let mut view = IaPanel {

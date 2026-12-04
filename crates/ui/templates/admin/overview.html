@@ -63,7 +63,7 @@
     <thead><tr><th>Job</th><th>Id</th><th>State</th><th class="w-prog">Progress</th><th class="num">Attempt</th><th class="num">Age</th></tr></thead>
     <tbody>
 {% for j in jobs %}
-      <tr{% if j.bad %} class="is-bad"{% endif %}><td class="mono"><a href="/jobs?job={{ j.id }}">{{ j.kind }}</a></td><td class="mono t-xs">{{ j.id }}</td><td>{% call ui::status(j.status_class, j.status_label) %}</td><td>{% if j.has_pct %}<progress class="meter-ctl thin" value="{{ j.pct }}" max="100">{{ j.pct }}%</progress><span class="t-xs t-3">{{ j.note }}</span>{% else %}<span class="dim t-xs">{{ j.note }}</span>{% endif %}</td><td class="num">{{ j.attempt }}</td><td class="num">{{ j.age }}</td></tr>
+      <tr{% if j.bad %} class="is-bad"{% endif %}><td class="mono"><a href="/jobs?job={{ j.id }}">{{ j.kind }}</a></td><td class="mono t-xs">{{ j.id }}</td><td>{% call ui::status(j.status_class, j.status_label) %}</td><td>{% if j.has_pct %}<progress class="meter-ctl thin" value="{{ j.pct }}" max="100">{{ j.pct }}%</progress><span class="t-xs t-3 note-clip" title="{{ j.note }}">{{ j.note }}</span>{% else %}<span class="dim t-xs note-clip" title="{{ j.note }}">{{ j.note }}</span>{% endif %}</td><td class="num">{{ j.attempt }}</td><td class="num">{{ j.age }}</td></tr>
 {% endfor %}
     </tbody>
   </table>

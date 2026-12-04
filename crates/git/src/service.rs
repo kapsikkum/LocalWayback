@@ -21,12 +21,23 @@ use crate::store;
 
 const PAGE_LIMIT: u32 = 20;
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct GitSettings {
     pub binary: PathBuf,
     pub github_api_base: String,
     pub token: Option<String>,
     pub max_attachment_bytes: u64,
+}
+
+impl std::fmt::Debug for GitSettings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GitSettings")
+            .field("binary", &self.binary)
+            .field("github_api_base", &self.github_api_base)
+            .field("token", &self.token.as_ref().map(|_| "<redacted>"))
+            .field("max_attachment_bytes", &self.max_attachment_bytes)
+            .finish()
+    }
 }
 
 impl GitSettings {
@@ -80,6 +91,9 @@ impl GitService {
 
     /// Register a repository URL under a named source (creating it if needed).
     pub async fn add_repository(&self, url: &str, source_name: &str) -> Result<(String, bool)> {
+        if url.trim_start().starts_with('-') {
+            return Err(GitError::InvalidReference(url.to_string()));
+        }
         let (owner, name) =
             parse_repo_url(url).ok_or_else(|| GitError::InvalidReference(url.to_string()))?;
         let source_id = store::create_source(&self.pool, source_name, Some(url)).await?;
@@ -540,7 +554,7 @@ impl GitService {
         let mut rewritten = body.to_string();
         let mut archived = 0;
         let mut skipped = 0;
-        for url in attachment_urls(body) {
+        for url in attachment_urls(body, &self.settings.github_api_base) {
             let result = client.attachment(&url).await;
             let filename = attachment_filename(&url);
             match result {
@@ -746,7 +760,7 @@ fn attachment_id_path(id: &str) -> String {
     format!("/attachments/{id}")
 }
 
-fn attachment_urls(body: &str) -> Vec<String> {
+fn attachment_urls(body: &str, api_base: &str) -> Vec<String> {
     let mut urls = Vec::new();
     for (index, _) in body.char_indices() {
         let tail = &body[index..];
@@ -757,18 +771,39 @@ fn attachment_urls(body: &str) -> Vec<String> {
             .find(|ch: char| ch.is_whitespace() || matches!(ch, ')' | ']' | '>' | '"' | '\'' | '<'))
             .unwrap_or(tail.len());
         let url = &tail[..end];
-        if is_attachment_url(url) && !urls.iter().any(|existing| existing == url) {
+        if is_attachment_url(url, api_base) && !urls.iter().any(|existing| existing == url) {
             urls.push(url.to_string());
         }
     }
     urls
 }
 
-fn is_attachment_url(url: &str) -> bool {
-    let lower = url.to_ascii_lowercase();
-    lower.contains("githubusercontent.com/")
-        || lower.contains("user-attachments/assets/")
-        || lower.contains("user-attachments/files/")
+/// Issue bodies are written by strangers. Only fetch from GitHub's own
+/// attachment hosts (or the configured provider), never from a host that merely
+/// contains `githubusercontent.com` in its path or query.
+fn is_attachment_url(url: &str, api_base: &str) -> bool {
+    let Ok(parsed) = reqwest::Url::parse(url) else {
+        return false;
+    };
+    let Some(host) = parsed.host_str().map(str::to_ascii_lowercase) else {
+        return false;
+    };
+    let path = parsed.path().to_ascii_lowercase();
+    let is_attachment_path = path.starts_with("/user-attachments/assets/")
+        || path.starts_with("/user-attachments/files/");
+
+    if let Ok(provider) = reqwest::Url::parse(api_base)
+        && provider.host_str().map(str::to_ascii_lowercase).as_deref() == Some(host.as_str())
+        && provider.port_or_known_default() == parsed.port_or_known_default()
+    {
+        return is_attachment_path;
+    }
+    if parsed.scheme() != "https" || parsed.port().is_some() || !parsed.username().is_empty() {
+        return false;
+    }
+    (host == "github.com" && is_attachment_path)
+        || host == "githubusercontent.com"
+        || host.ends_with(".githubusercontent.com")
 }
 
 fn attachment_filename(url: &str) -> String {

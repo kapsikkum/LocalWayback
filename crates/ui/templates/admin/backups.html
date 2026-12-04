@@ -61,7 +61,7 @@
 <td>
 <div class="row">
 <form method="post" action="/admin/backups/{{ row.id }}/verify"><input type="hidden" name="next" value="/admin/backups"><button class="btn btn-sm" type="submit">Verify</button></form>
-<form method="post" action="/admin/backups/{{ row.id }}/delete"><input type="hidden" name="next" value="/admin/backups"><button class="btn btn-sm btn-danger" type="submit">Delete</button></form>
+<form method="post" action="/admin/backups/{{ row.id }}/delete" data-confirm="Delete this snapshot file permanently? This cannot be undone."><input type="hidden" name="next" value="/admin/backups"><button class="btn btn-sm btn-danger" type="submit">Delete</button></form>
 </div>
 {% match row.error %}{% when Some with (error) %}<div class="t-xs t-3 mt-1">{{ error }}</div>{% when None %}{% endmatch %}
 </td>

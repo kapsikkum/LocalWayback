@@ -25,6 +25,17 @@ MARKERS=(
   "3 tiers healthy"
   "13 402"
   "1 204 items"
+  "Ithaca Times"
+  "Barton Hall"
+  "Pixel Pete"
+  "deadlists-2004"
+  "stafford-zines"
+  "nightowl-bbs-1997"
+  "petals-of-insanity"
+  "static-bloom-issues"
+  "18,402"
+  "96,288"
+  "night-owl-ansi-pack"
 )
 
 ROUTES=(
@@ -40,7 +51,9 @@ ROUTES=(
   "/ingest"
   "/upload"
   "/admin"
-  "/admin/jobs"
+  "/jobs"
+  "/collections/none"
+  "/torrents/1a4f000000000000000000000000000000009c02"
   "/admin/audit"
   "/admin/integrity"
   "/admin/users"
