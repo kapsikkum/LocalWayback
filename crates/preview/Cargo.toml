@@ -1,0 +1,41 @@
+[package]
+name = "localwayback-preview"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lib]
+name = "localwayback_preview"
+path = "src/lib.rs"
+
+[dependencies]
+async-trait.workspace = true
+blake3.workspace = true
+bytes.workspace = true
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+hex.workspace = true
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp", "bmp"] }
+kamadak-exif = "0.6"
+libc.workspace = true
+parking_lot.workspace = true
+pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
+ammonia = "4"
+roxmltree = "0.20"
+serde.workspace = true
+serde_json.workspace = true
+syntect = { version = "5", default-features = false, features = ["default-fancy", "default-syntaxes", "default-themes"] }
+tar = { version = "0.4", default-features = false }
+tempfile.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+zip = { version = "2", default-features = false, features = ["deflate"] }
+
+[dev-dependencies]
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+tar = { version = "0.4", default-features = false }
+tempfile.workspace = true
+tokio.workspace = true
+zip = { version = "2", default-features = false, features = ["deflate"] }

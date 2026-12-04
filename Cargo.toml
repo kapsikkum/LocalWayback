@@ -5,6 +5,7 @@ members = [
     "crates/server",
     "crates/cli",
     "crates/ingest",
+    "crates/preview",
     "crates/app",
     "crates/ui",
     "crates/testing",
