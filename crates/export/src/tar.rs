@@ -94,7 +94,7 @@ fn header(path: &str, size: u64) -> Result<[u8; BLOCK]> {
     put(&mut header[100..108], b"0000644\0")?;
     put(&mut header[108..116], b"0000000\0")?;
     put(&mut header[116..124], b"0000000\0")?;
-    let size_field = if size <= 0o7777_7777_777 {
+    let size_field = if size <= 0o77_777_777_777 {
         format!("{size:011o}\0").into_bytes()
     } else {
         // GNU base-256 encoding keeps archives portable for >8 GiB payloads.
