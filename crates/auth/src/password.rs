@@ -101,7 +101,7 @@ mod tests {
 
     #[test]
     fn rejects_short_passwords() {
-        let err = hash_password("too short").err().expect("error");
+        let err = hash_password("too short").expect_err("error");
         assert!(matches!(err, AuthError::PasswordTooShort));
     }
 
