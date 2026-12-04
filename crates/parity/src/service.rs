@@ -17,6 +17,7 @@
 //!   atomically renames on the local backend.
 //! * With `parity.enabled = false` every mutation refuses before touching disk.
 
+use std::collections::HashSet;
 use std::io;
 use std::sync::Arc;
 
@@ -263,6 +264,20 @@ impl ParityService {
         let data_shards = shards::split(&bytes, code.data_shards(), usize_from(chunk)?);
         drop(bytes);
         let parity = code.encode(&data_shards)?;
+
+        // Content-addressed shards of repetitive data can be byte-identical.
+        // They would collapse to one blob, so losing it would lose several
+        // shards at once and the nominal parity count would be a lie.
+        let mut seen = HashSet::new();
+        for shard in data_shards.iter().chain(parity.iter()) {
+            if !seen.insert(blake3::hash(shard)) {
+                return Err(ParityError::Invalid(
+                    "shards are not distinct (the blob is too repetitive); \
+                     parity would collapse into fewer stored blobs"
+                        .to_string(),
+                ));
+            }
+        }
 
         let set_id = new_id();
         repo::insert_set(

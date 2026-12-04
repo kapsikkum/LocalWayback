@@ -682,3 +682,30 @@ async fn create_job_runs_and_disabled_job_fails_loudly() {
         row.last_error
     );
 }
+
+#[tokio::test]
+async fn repetitive_shards_are_refused_instead_of_collapsing() {
+    let env = enabled_env().await;
+    let data = vec![0u8; 1_000];
+    let hash = put_blob(&env, &data).await;
+    let error = service(&env)
+        .create(
+            &CreateRequest {
+                blob_hash: hash,
+                collection: None,
+            },
+            "test",
+        )
+        .await
+        .expect_err("identical shards must be refused");
+    assert!(
+        error.to_string().contains("not distinct"),
+        "unexpected error: {error}"
+    );
+    assert!(
+        repo::for_blob(&env.pool, &blake3::hash(&data).to_hex())
+            .await
+            .expect("lookup")
+            .is_none()
+    );
+}
