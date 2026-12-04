@@ -727,7 +727,15 @@ pub async fn storage_overview(state: &AdminState) -> Result<StorageOverview> {
     let mut tiers = tier_rows(&state.pool).await?;
     let mut last_probe: Option<i64> = None;
 
-    if let Some(router) = state.storage.as_ref() {
+    // Admin views must not fsync a canary on every page load. Probe at most
+    // once per TTL; otherwise serve the recorded result.
+    const PROBE_TTL_MS: i64 = 30_000;
+    let recorded = latest_tier_probe(&state.pool).await?;
+    let fresh = recorded
+        .map(|checked_at| now_ms().saturating_sub(checked_at) < PROBE_TTL_MS)
+        .unwrap_or(false);
+
+    if let Some(router) = state.storage.as_ref().filter(|_| !fresh) {
         let reports = router.probe_tiers().await;
         let now = now_ms();
         for report in reports {
