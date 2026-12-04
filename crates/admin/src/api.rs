@@ -8,9 +8,10 @@ use std::sync::Arc;
 use axum::Json;
 use axum::Router;
 use axum::extract::{Path, Query, State};
+use axum::http::StatusCode;
 use axum::middleware;
 use axum::response::Response;
-use axum::routing::{delete, get, post};
+use axum::routing::{delete, get, patch, post};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -23,6 +24,7 @@ use crate::logs::LogFilter;
 use crate::queries::{self, AuditFilter, JobFilter};
 use crate::state::{Actor, AdminState};
 use crate::takedowns;
+use crate::users::{self as user_ops, NewToken, NewUser, UserPatch, VisibilityPatch};
 
 #[derive(Debug, Default, Deserialize)]
 pub struct JobListQuery {
@@ -115,6 +117,28 @@ pub fn router(state: Arc<AdminState>) -> Router {
         .route("/api/v1/admin/blobs/{hash}/verify", post(blob_verify))
         .route("/api/v1/admin/storage", get(storage))
         .route("/api/v1/admin/audit", get(audit))
+        .route("/api/v1/admin/users", get(list_users).post(create_user))
+        .route(
+            "/api/v1/admin/users/{id}",
+            get(user_detail).patch(patch_user).delete(delete_user),
+        )
+        .route(
+            "/api/v1/admin/users/{id}/tokens",
+            get(list_user_tokens).post(create_user_token),
+        )
+        .route(
+            "/api/v1/admin/users/{id}/tokens/{token_id}",
+            delete(revoke_user_token),
+        )
+        .route("/api/v1/admin/users/{id}/logout", post(force_logout_user))
+        .route(
+            "/api/v1/admin/collections/visibility",
+            get(list_collection_visibility),
+        )
+        .route(
+            "/api/v1/admin/collections/{slug}/visibility",
+            patch(set_collection_visibility),
+        )
         .route("/api/v1/admin/stats", get(stats))
         .route("/api/v1/admin/config", get(config_view))
         .route("/api/v1/admin/crawl", get(crawl_overview))
@@ -553,4 +577,99 @@ async fn crawl_unblock_host(
 ) -> Result<Json<serde_json::Value>, AdminError> {
     crawl::set_host_blocklisted(&state, &host, false).await?;
     Ok(Json(json!({"host": host, "blocklisted": false})))
+}
+// ------------------------------------------------------------------ users
+
+async fn list_users(State(state): State<Arc<AdminState>>) -> Result<Json<Value>, AdminError> {
+    let rows = user_ops::list_users(&state.pool).await?;
+    Ok(Json(json!({"users": rows})))
+}
+
+async fn user_detail(
+    State(state): State<Arc<AdminState>>,
+    Path(id): Path<String>,
+) -> Result<Json<user_ops::UserSummary>, AdminError> {
+    Ok(Json(user_ops::get_user(&state.pool, &id).await?))
+}
+
+async fn create_user(
+    State(state): State<Arc<AdminState>>,
+    Actor(actor): Actor,
+    Json(body): Json<NewUser>,
+) -> Result<(StatusCode, Json<user_ops::UserSummary>), AdminError> {
+    let user = user_ops::create_user(&state, &actor, body).await?;
+    Ok((StatusCode::CREATED, Json(user)))
+}
+
+async fn patch_user(
+    State(state): State<Arc<AdminState>>,
+    Path(id): Path<String>,
+    Actor(actor): Actor,
+    Json(body): Json<UserPatch>,
+) -> Result<Json<user_ops::UserSummary>, AdminError> {
+    Ok(Json(
+        user_ops::update_user(&state, &actor, &id, body).await?,
+    ))
+}
+
+async fn delete_user(
+    State(state): State<Arc<AdminState>>,
+    Path(id): Path<String>,
+    Actor(actor): Actor,
+) -> Result<Json<user_ops::UserSummary>, AdminError> {
+    Ok(Json(user_ops::delete_user(&state, &actor, &id).await?))
+}
+
+async fn force_logout_user(
+    State(state): State<Arc<AdminState>>,
+    Path(id): Path<String>,
+    Actor(actor): Actor,
+) -> Result<Json<Value>, AdminError> {
+    user_ops::force_logout(&state, &actor, &id).await?;
+    Ok(Json(json!({"id": id, "logged_out": true})))
+}
+
+async fn list_user_tokens(
+    State(state): State<Arc<AdminState>>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, AdminError> {
+    let tokens = user_ops::list_tokens(&state.pool, &id).await?;
+    Ok(Json(json!({"tokens": tokens})))
+}
+
+async fn create_user_token(
+    State(state): State<Arc<AdminState>>,
+    Path(id): Path<String>,
+    Actor(actor): Actor,
+    Json(body): Json<NewToken>,
+) -> Result<(StatusCode, Json<user_ops::CreatedUserToken>), AdminError> {
+    let created = user_ops::create_user_token(&state, &actor, &id, body).await?;
+    Ok((StatusCode::CREATED, Json(created)))
+}
+
+async fn revoke_user_token(
+    State(state): State<Arc<AdminState>>,
+    Path((id, token_id)): Path<(String, String)>,
+    Actor(actor): Actor,
+) -> Result<Json<Value>, AdminError> {
+    let revoked = user_ops::revoke_user_token(&state, &actor, &id, &token_id).await?;
+    Ok(Json(json!({"id": token_id, "revoked": revoked})))
+}
+
+async fn list_collection_visibility(
+    State(state): State<Arc<AdminState>>,
+) -> Result<Json<Value>, AdminError> {
+    let collections = user_ops::list_collection_visibility(&state.pool).await?;
+    Ok(Json(json!({"collections": collections})))
+}
+
+async fn set_collection_visibility(
+    State(state): State<Arc<AdminState>>,
+    Path(slug): Path<String>,
+    Actor(actor): Actor,
+    Json(body): Json<VisibilityPatch>,
+) -> Result<Json<user_ops::CollectionVisibility>, AdminError> {
+    Ok(Json(
+        user_ops::set_collection_visibility(&state, &actor, &slug, &body.visibility).await?,
+    ))
 }

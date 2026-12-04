@@ -8,117 +8,226 @@
 <div class="page-head">
 <div>
 <h1 class="t-title">Users and quotas</h1>
-<p class="lede">Roles are admin, curator, uploader and viewer. Quotas apply to uploaded bytes only; ingested material counts against the instance, not a person.</p>
+<p class="lede">Roles are admin, curator, uploader and viewer. Quotas apply to bytes accepted through an upload; ingested material counts against the instance, not a person.</p>
 </div>
-<div class="row"><a class="btn" href="#"><svg class="i"><use href="#i-plus"/></svg>Invite user</a></div>
+<a class="btn" href="#create-user"><svg class="i"><use href="#i-plus"/></svg>Create user</a>
 </div>
+
+{% if !auth_enabled %}
+<div class="alert s-warn-box"><svg class="i"><use href="#i-alert"/></svg>
+<div><b>Authentication is disabled.</b> Every caller is the single-operator admin, so these controls are open to anyone who can reach this loopback-bound console. The table below is the real <code>users</code> table; it may be empty. Enable <code>auth.enabled</code> and restart to require credentials.</div>
+</div>
+{% endif %}
+
+{% if let Some(t) = new_token %}
+<div class="alert s-ok-box"><svg class="i"><use href="#i-lock"/></svg>
+<div><b>Token <code class="mono">{{ t.name }}</code> for {{ t.user }} created.</b>
+<p class="mono t-sm">{{ t.token }}</p>
+<p class="t-sm t-2">Scopes: {{ t.scopes }}. Copy this value now: it is shown once and only its hash is stored. The browser cannot copy it for you without inline script.</p></div>
+</div>
+{% endif %}
+
+<div class="grid-2">
+<section class="panel" id="create-user">
+<div class="panel-h">
+<h2><svg class="i"><use href="#i-plus"/></svg>Create user</h2>
+</div>
+<div class="panel-b stack">
+<form class="stack" method="post" action="/admin/users">
+<input type="hidden" name="next" value="/admin/users">
+<label class="field"><span class="label-t">Username</span><input class="input" name="username" required maxlength="64" autocomplete="off"></label>
+<label class="field"><span class="label-t">Password (at least 12 characters)</span><input class="input" name="password" type="password" required minlength="12" autocomplete="new-password"></label>
+<div class="grid-2">
+<label class="field"><span class="label-t">Role</span>
+<select class="input" name="role">
+{% for r in roles %}<option value="{{ r }}">{{ r }}</option>{% endfor %}
+</select>
+</label>
+<label class="field"><span class="label-t">Quota (GiB, blank = unlimited)</span><input class="input" name="quota_gib" inputmode="decimal" placeholder="100"></label>
+</div>
+<div class="row"><button class="btn btn-primary" type="submit"><svg class="i"><use href="#i-user"/></svg>Create user</button></div>
+</form>
+<p class="hint">Passwords are hashed with Argon2id. The raw password is never stored, logged or audited.</p>
+</div>
+</section>
+
+<section class="panel" id="first-admin">
+<div class="panel-h">
+<h2><svg class="i"><use href="#i-shield"/></svg>First admin</h2>
+</div>
+<div class="panel-b stack">
+<p class="t-sm t-2">On a fresh instance there is no account. Create the first one above with the <b>admin</b> role, or run this from the host:</p>
+<pre class="mono t-sm">localwayback user add &lt;name&gt; --role admin
+localwayback user list</pre>
+<p class="t-sm t-2">The last enabled admin cannot be disabled or demoted from this page; the server rejects that change.</p>
+</div>
+</section>
+</div>
+
 <section class="panel">
 <div class="panel-h">
 <h2><svg class="i"><use href="#i-users"/></svg>Users</h2>
+<span class="t-xs t-3">{{ users.len() }} account(s)</span>
 </div>
 <div class="panel-b stack">
+{% if !any_users %}
+<div class="empty"><p class="t-h">No users exist yet.</p><p class="t-sm t-2">Create the first account above, or follow the <a href="#first-admin">first-admin setup</a>. No placeholder rows are shown.</p></div>
+{% else %}
 <div class="tbl-wrap">
 <table class="tbl">
 <thead>
 <tr>
 <th>User</th>
 <th>Role</th>
-<th>Quota</th>
-<th>Used</th>
+<th>Quota / used</th>
 <th>Last login</th>
 <th>State</th>
+<th>Sessions</th>
+<th>Controls</th>
 </tr>
 </thead>
 <tbody>
-{% for u in state.users %}
+{% for u in users %}
 <tr>
-<td><span class="avatar">{{ u.initial }}</span> <b>{{ u.name }}</b><span class="sub">{{ u.sub }}</span></td>
+<td><span class="avatar">{{ u.initial }}</span> <a href="/admin/users?user={{ u.id }}"><b>{{ u.name }}</b></a><span class="sub mono">{{ u.id }}</span></td>
 <td>{{ u.role }}</td>
-<td>{{ u.quota }}</td>
-<td>{% if u.pct > 0 %}<progress class="meter-ctl thin" value="{{ u.pct }}" max="100">{{ u.pct }}%</progress><span class="t-xs t-3">{{ u.used }}</span>{% else %}—{% endif %}</td>
-<td>{{ u.last }}</td>
+<td>
+{% if u.has_quota %}
+<progress class="meter-ctl thin" value="{{ u.pct }}" max="100">{{ u.pct }}%</progress>
+<div class="t-xs t-3">{{ u.used_label }} of {{ u.quota_label }}</div>
+{% else %}
+<div class="t-xs t-3">{{ u.used_label }} used · {{ u.quota_label }}</div>
+{% endif %}
+</td>
+<td>{{ u.last_login }}</td>
 <td>{% call ui::status(u.status_class, u.status_label) %}</td>
+<td class="num">{{ u.sessions }}</td>
+<td>
+<div class="stack-sm">
+<form class="row-wrap" method="post" action="/admin/users/{{ u.id }}/update">
+<input type="hidden" name="next" value="/admin/users?user={{ u.id }}">
+<select class="input" name="role" aria-label="Role for {{ u.name }}">
+{% for r in roles %}<option value="{{ r }}"{% if u.role.as_str() == r.as_str() %} selected{% endif %}>{{ r }}</option>{% endfor %}
+</select>
+<input class="input" name="quota_gib" value="{{ u.quota_gib }}" inputmode="decimal" aria-label="Quota in GiB for {{ u.name }}" placeholder="unlimited">
+<label class="check"><input type="checkbox" name="disabled" value="1"{% if u.disabled %} checked{% endif %}> disabled</label>
+<button class="btn btn-sm" type="submit">Save</button>
+</form>
+<div class="row-wrap">
+<form method="post" action="/admin/users/{{ u.id }}/logout">
+<input type="hidden" name="next" value="/admin/users?user={{ u.id }}">
+<button class="btn btn-sm" type="submit">Force logout</button>
+</form>
+<form method="post" action="/admin/users/{{ u.id }}/delete">
+<input type="hidden" name="next" value="/admin/users">
+<button class="btn btn-sm btn-danger" type="submit">Disable</button>
+</form>
+<a class="btn btn-sm" href="/admin/users?user={{ u.id }}#tokens">Tokens</a>
+</div>
+</div>
+</td>
 </tr>
 {% endfor %}
 </tbody>
 </table>
 </div>
+{% endif %}
 </div>
-<div class="panel-f">Passwords are Argon2id. Admin accounts can be required to use TOTP; the setting is enforced at login, not shown as a nudge.</div>
+<div class="panel-f">Disabling revokes every session for that account. Deleting is a soft delete: the row stays disabled so audit history and ownership references remain valid.</div>
 </section>
-<div class="grid-2">
-<section class="panel">
+
+{% if let Some(detail) = selected %}
+<section class="panel" id="tokens">
 <div class="panel-h">
-<h2><svg class="i"><use href="#i-shield"/></svg>Roles</h2>
+<h2><svg class="i"><use href="#i-lock"/></svg>{{ detail.username }} · API tokens</h2>
+{% call ui::status(detail.status_class, detail.status_label) %}
 </div>
 <div class="panel-b stack">
 <dl class="kv">
-<dt>admin</dt>
-<dd>everything, including tiers, users, config, takedowns</dd>
-<dt>curator</dt>
-<dd>edit metadata, collections and rules; no storage or user changes</dd>
-<dt>uploader</dt>
-<dd>upload within quota; edit own items until reviewed</dd>
-<dt>viewer</dt>
-<dd>read public and unlisted material</dd>
+<dt>role</dt><dd>{{ detail.role }}</dd>
+<dt>quota</dt><dd>{{ detail.used_label }} of {{ detail.quota_label }}</dd>
+<dt>last login</dt><dd>{{ detail.last_login }}</dd>
+<dt>created</dt><dd>{{ detail.created }}</dd>
+<dt>open sessions</dt><dd>{{ detail.sessions }}</dd>
 </dl>
+<form class="stack" method="post" action="/admin/users/{{ detail.id }}/tokens">
+<input type="hidden" name="next" value="/admin/users?user={{ detail.id }}#tokens">
+<label class="field"><span class="label-t">Token name</span><input class="input" name="name" required placeholder="backup script"></label>
+<div class="grid-2">
+<label class="field"><span class="label-t">Scopes (comma separated: read, write, admin)</span><input class="input" name="scopes" value="read" placeholder="read"></label>
+<label class="field"><span class="label-t">Expires in days (optional)</span><input class="input" name="expires_in_days" inputmode="numeric" placeholder="365"></label>
 </div>
-<div class="panel-f">Every role change is written to the audit log with the actor and the before/after value.</div>
-</section>
-<section class="panel">
-<div class="panel-h">
-<h2><svg class="i"><use href="#i-info"/></svg>Quota policy</h2>
-</div>
-<div class="panel-b stack">
-<dl class="kv wide">
-<dt>default upload quota</dt>
-<dd>100 GiB</dd>
-<dt>overflow behaviour</dt>
-<dd>reject at 100%, warn at 80%</dd>
-<dt>derived data</dt>
-<dd>does not count</dd>
-<dt>ingest jobs</dt>
-<dd>count against the instance, not the user</dd>
-<dt>over-quota grace</dt>
-<dd>none</dd>
-</dl>
-</div>
-<div class="panel-f">Quotas are enforced before the first byte is accepted, so a rejected upload never leaves a partial file.</div>
-</section>
-</div>
-<section class="panel">
-<div class="panel-h">
-<h2 id="tokens"><svg class="i"><use href="#i-lock"/></svg>API tokens</h2>
-</div>
-<div class="panel-b stack">
+<div class="row"><button class="btn btn-primary" type="submit"><svg class="i"><use href="#i-lock"/></svg>Create token</button></div>
+</form>
+<p class="hint">The secret is returned once in this response. Only its SHA-256 hash is stored; create a new token if it is lost.</p>
+
+{% if tokens.is_empty() %}
+<p class="t-sm t-2">No API tokens for this account.</p>
+{% else %}
 <div class="tbl-wrap">
 <table class="tbl">
-<thead>
-<tr>
-<th>Name</th>
-<th>Owner</th>
-<th>Scopes</th>
-<th>Last used</th>
-<th>Expires</th>
-<th></th>
-</tr>
-</thead>
+<thead><tr><th>Name</th><th>Scopes</th><th>Created</th><th>Last used</th><th>Expires</th><th></th></tr></thead>
 <tbody>
-{% for t in state.tokens %}
+{% for t in tokens %}
 <tr>
 <td>{{ t.name }}</td>
-<td>{{ t.owner }}</td>
 <td>{{ t.scopes }}</td>
-<td>{{ t.last }}</td>
+<td>{{ t.created }}</td>
+<td>{{ t.last_used }}</td>
 <td>{{ t.expires }}</td>
-<td><a class="btn btn-sm btn-danger" href="#">Revoke</a></td>
+<td>
+<form method="post" action="/admin/users/{{ detail.id }}/tokens/{{ t.id }}/delete">
+<input type="hidden" name="next" value="/admin/users?user={{ detail.id }}#tokens">
+<button class="btn btn-sm btn-danger" type="submit">Revoke</button>
+</form>
+</td>
 </tr>
 {% endfor %}
 </tbody>
 </table>
 </div>
+{% endif %}
 </div>
-<div class="panel-f">Token values are shown once at creation and stored only as hashes. Scopes are checked per route.</div>
+</section>
+{% endif %}
+
+<section class="panel" id="visibility">
+<div class="panel-h">
+<h2><svg class="i"><use href="#i-eye"/></svg>Collection visibility</h2>
+<span class="t-xs t-3">{{ collections.len() }} collection(s)</span>
+</div>
+<div class="panel-b stack">
+<p class="t-sm t-2">Visibility is a per-collection ceiling: private content is not served by public reads, unlisted content is reachable only by direct link, public content is listed.</p>
+{% if collections.is_empty() %}
+<div class="empty"><p class="t-h">No collections yet.</p><p class="t-sm t-2">Collections are created by ingest and the collections API; there is nothing to set visibility on.</p></div>
+{% else %}
+<div class="tbl-wrap">
+<table class="tbl">
+<thead><tr><th>Slug</th><th>Name</th><th>Visibility</th></tr></thead>
+<tbody>
+{% for c in collections %}
+<tr>
+<td class="mono">{{ c.slug }}</td>
+<td>{{ c.name }}</td>
+<td>
+<form class="row" method="post" action="/admin/users/collections/{{ c.slug }}">
+<input type="hidden" name="next" value="/admin/users#visibility">
+<select class="input" name="visibility" aria-label="Visibility for {{ c.slug }}">
+<option value="public"{% if c.visibility == "public" %} selected{% endif %}>public</option>
+<option value="unlisted"{% if c.visibility == "unlisted" %} selected{% endif %}>unlisted</option>
+<option value="private"{% if c.visibility == "private" %} selected{% endif %}>private</option>
+</select>
+<button class="btn btn-sm" type="submit">Save</button>
+</form>
+</td>
+</tr>
+{% endfor %}
+</tbody>
+</table>
+</div>
+{% endif %}
+</div>
+<div class="panel-f">Every role, quota, disable and visibility change is written to the audit log with the acting principal and before/after values.</div>
 </section>
 </div>
 </div>

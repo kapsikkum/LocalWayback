@@ -17,6 +17,7 @@ async-trait.workspace = true
 axum.workspace = true
 hex.workspace = true
 localwayback-core = { path = "../core" }
+localwayback-auth = { path = "../auth" }
 localwayback-crawl = { path = "../crawl" }
 localwayback-storage = { path = "../storage" }
 parking_lot.workspace = true

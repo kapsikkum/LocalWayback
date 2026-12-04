@@ -62,6 +62,10 @@ pub async fn create(
             &upload_actor(&principal),
         )
         .await?;
+    if let Some(user_id) = principal.user_id.as_deref() {
+        localwayback_core::repos::uploads::set_user_id(&state.pool, &created.upload_id, user_id)
+            .await?;
+    }
     Ok((StatusCode::CREATED, Json(created)))
 }
 

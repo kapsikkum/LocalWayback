@@ -12,7 +12,7 @@ use localwayback_core::db;
 use localwayback_core::jobs::JobQueue;
 use localwayback_core::repos::blobs::{self, NewBlob};
 use localwayback_core::repos::items::{self, NewItem};
-use localwayback_core::repos::replicas;
+use localwayback_core::repos::{collections, replicas};
 use localwayback_ingest::IngestService;
 use localwayback_storage::StorageRouter;
 use localwayback_ui::admin::{router, static_router};
@@ -152,6 +152,26 @@ async fn post_form(app: &Router, uri: &str, body: &str) -> (StatusCode, HeaderMa
         .await
         .expect("router responds");
     (response.status(), response.headers().clone())
+}
+
+async fn post_form_body(app: &Router, uri: &str, body: &str) -> (StatusCode, String) {
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(uri)
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Body::from(body.to_string()))
+                .expect("request"),
+        )
+        .await
+        .expect("router responds");
+    let status = response.status();
+    let bytes = to_bytes(response.into_body(), 4 * 1024 * 1024)
+        .await
+        .expect("body reads");
+    (status, String::from_utf8(bytes.to_vec()).expect("utf-8"))
 }
 
 async fn seed_item(env: &Env, data: &[u8], title: &str) -> String {
@@ -508,4 +528,82 @@ fn hrefs(body: &str) -> Vec<String> {
         }
     }
     out
+}
+
+#[tokio::test]
+async fn users_page_is_real_and_forms_create_tokens_and_set_visibility() {
+    let env = env().await;
+    let app = app(env.state.clone());
+
+    let (status, body, _) = get(&app, "/admin/users").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains("No users exist yet."));
+    assert!(body.contains("Create user"));
+    assert!(!body.contains("not implemented"));
+    assert!(!body.contains("Phase 5"));
+    assert!(!body.contains("No account data is shown"));
+
+    let (status, _) = post_form(
+        &app,
+        "/admin/users",
+        "username=archivist&password=correct+horse+battery&role=admin&quota_gib=5&next=%2Fadmin%2Fusers",
+    )
+    .await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+
+    let id: String = sqlx::query_scalar("SELECT id FROM users WHERE username = 'archivist'")
+        .fetch_one(&env.state.pool)
+        .await
+        .expect("created user");
+    let (status, body, _) = get(&app, &format!("/admin/users?user={id}")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains("archivist"));
+    assert!(body.contains("5.00 GiB"));
+    assert!(body.contains("API tokens"));
+    assert!(!body.contains("No users exist yet."));
+
+    let (status, body) = post_form_body(
+        &app,
+        &format!("/admin/users/{id}/tokens"),
+        "name=nightly&scopes=read%2Cwrite&expires_in_days=30",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains("lwb_"), "raw token is shown once");
+    assert!(body.contains("Copy this value now"));
+
+    let token_id: String =
+        sqlx::query_scalar("SELECT id FROM api_tokens WHERE user_id = ? AND name = 'nightly'")
+            .bind(&id)
+            .fetch_one(&env.state.pool)
+            .await
+            .expect("token row");
+    let (status, _) = post_form(
+        &app,
+        &format!("/admin/users/{id}/tokens/{token_id}/delete"),
+        &format!("next=%2Fadmin%2Fusers%3Fuser%3D{id}%23tokens"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+
+    collections::create(&env.state.pool, "photos", "Photos", None, None)
+        .await
+        .expect("collection");
+    let (status, _) = post_form(
+        &app,
+        "/admin/users/collections/photos",
+        "visibility=private&next=%2Fadmin%2Fusers%23visibility",
+    )
+    .await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    let record = collections::get_by_slug(&env.state.pool, "photos")
+        .await
+        .expect("read")
+        .expect("collection");
+    assert_eq!(record.visibility, "private");
+
+    let (status, body, _) = get(&app, "/admin/users").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains("Collection visibility"));
+    assert!(body.contains("private"));
 }

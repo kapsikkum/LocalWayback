@@ -15,6 +15,7 @@ pub mod logs;
 pub mod queries;
 pub mod state;
 pub mod takedowns;
+pub mod users;
 pub use api::router;
 pub use error::{AdminError, Result};
 pub use jobs::register_admin_jobs;

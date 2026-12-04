@@ -23,7 +23,8 @@ use localwayback_admin::queries::{
     TierStorage,
 };
 use localwayback_admin::takedowns as takedown_ops;
-use localwayback_admin::{Actor, AdminError, AdminState, commands};
+use localwayback_admin::users::{self as user_ops, Actor};
+use localwayback_admin::{AdminError, AdminState, commands};
 use localwayback_app::AppState;
 use localwayback_core::repos::items::OriginCheckRecord;
 use localwayback_core::repos::replicas::ReplicaRecord;
@@ -75,7 +76,19 @@ pub fn router(state: Arc<AppState>) -> Router {
 
     Router::new()
         .route("/admin", get(overview))
-        .route("/admin/users", get(users))
+        .route("/admin/users", get(users).post(create_user))
+        .route("/admin/users/{id}/update", post(update_user))
+        .route("/admin/users/{id}/logout", post(force_logout_user))
+        .route("/admin/users/{id}/delete", post(delete_user))
+        .route("/admin/users/{id}/tokens", post(create_user_token))
+        .route(
+            "/admin/users/{id}/tokens/{token_id}/delete",
+            post(revoke_user_token),
+        )
+        .route(
+            "/admin/users/collections/{slug}",
+            post(set_collection_visibility),
+        )
         .route("/admin/audit", get(audit))
         .route("/admin/backups", get(backups).post(create_backup))
         .route("/admin/backups/{id}/verify", post(verify_backup))
@@ -659,6 +672,78 @@ struct TakedownPreviewView {
 }
 
 #[derive(Template)]
+#[template(path = "admin/users.html")]
+struct UsersPage {
+    theme: String,
+    nav: &'static str,
+    active: &'static str,
+    auth_enabled: bool,
+    any_users: bool,
+    users: Vec<UserRowView>,
+    roles: Vec<String>,
+    selected: Option<UserDetailView>,
+    tokens: Vec<TokenRowView>,
+    new_token: Option<NewTokenView>,
+    collections: Vec<CollectionVisibilityView>,
+}
+
+#[allow(dead_code)]
+struct UserRowView {
+    id: String,
+    initial: String,
+    name: String,
+    role: String,
+    quota_label: String,
+    quota_gib: String,
+    used_label: String,
+    has_quota: bool,
+    pct: u8,
+    last_login: String,
+    disabled: bool,
+    status_class: &'static str,
+    status_label: String,
+    sessions: String,
+}
+
+#[allow(dead_code)]
+struct UserDetailView {
+    id: String,
+    username: String,
+    role: String,
+    quota_label: String,
+    quota_gib: String,
+    used_label: String,
+    last_login: String,
+    created: String,
+    disabled: bool,
+    status_class: &'static str,
+    status_label: String,
+    sessions: String,
+}
+
+struct TokenRowView {
+    id: String,
+    name: String,
+    scopes: String,
+    created: String,
+    last_used: String,
+    expires: String,
+}
+
+struct NewTokenView {
+    token: String,
+    name: String,
+    scopes: String,
+    user: String,
+}
+
+struct CollectionVisibilityView {
+    slug: String,
+    name: String,
+    visibility: String,
+}
+
+#[derive(Template)]
 #[template(path = "admin/torrents.html")]
 struct TorrentsAdminPage {
     theme: &'static str,
@@ -702,16 +787,6 @@ struct DhtBlockView {
     reason: String,
     added: String,
     source: String,
-}
-
-#[derive(Template)]
-#[template(path = "admin/phase5.html")]
-struct PlaceholderPage {
-    theme: String,
-    nav: &'static str,
-    active: &'static str,
-    title: String,
-    description: String,
 }
 
 #[derive(Template)]
@@ -1286,15 +1361,384 @@ async fn overview(
     })
 }
 
-async fn users(Theme(theme): Theme) -> Response {
-    placeholder(
-        theme,
-        "users",
-        "Users and quotas",
-        "User CRUD, roles, quotas, API tokens and per-collection visibility are not \
-         implemented yet (Phase 5). No account data is shown because no admin user \
-         backend exists.",
-    )
+#[derive(Deserialize)]
+struct UsersQuery {
+    user: Option<String>,
+}
+
+async fn users(
+    State(admin): State<Arc<AdminState>>,
+    Theme(theme): Theme,
+    Query(query): Query<UsersQuery>,
+) -> Response {
+    render_users_page(&admin, theme, query.user.as_deref(), None).await
+}
+
+async fn render_users_page(
+    admin: &Arc<AdminState>,
+    theme: &'static str,
+    selected_id: Option<&str>,
+    new_token: Option<NewTokenView>,
+) -> Response {
+    let auth_enabled = admin
+        .config
+        .as_ref()
+        .map(|config| config.auth.enabled)
+        .unwrap_or(false);
+    let result: Result<_, AdminError> = async {
+        let rows = user_ops::list_users(&admin.pool).await?;
+        let collections = user_ops::list_collection_visibility(&admin.pool).await?;
+        let selected = match selected_id.filter(|id| !id.is_empty()) {
+            Some(id) => Some(user_ops::get_user(&admin.pool, id).await?),
+            None => None,
+        };
+        let tokens = match selected.as_ref() {
+            Some(user) => user_ops::list_tokens(&admin.pool, &user.id).await?,
+            None => Vec::new(),
+        };
+        Ok((rows, collections, selected, tokens))
+    }
+    .await;
+    let (rows, collections, selected, tokens) = match result {
+        Ok(values) => values,
+        Err(err) => return error_response(err),
+    };
+
+    let users = rows.iter().map(user_row).collect::<Vec<_>>();
+    let selected_view = selected.as_ref().map(user_detail_view);
+    render(&UsersPage {
+        theme: theme.to_string(),
+        nav: "admin",
+        active: "users",
+        auth_enabled,
+        any_users: !users.is_empty(),
+        users,
+        roles: user_roles(),
+        selected: selected_view,
+        tokens: tokens.iter().map(token_row).collect(),
+        new_token,
+        collections: collections.iter().map(collection_row).collect(),
+    })
+}
+
+fn user_roles() -> Vec<String> {
+    localwayback_core::domain::UserRole::ALL
+        .iter()
+        .map(|role| role.as_str().to_string())
+        .collect()
+}
+
+fn user_row(user: &user_ops::UserSummary) -> UserRowView {
+    UserRowView {
+        id: user.id.clone(),
+        initial: avatar_initial(&user.username),
+        name: user.username.clone(),
+        role: user.role.clone(),
+        quota_label: user_ops::format_quota(user.quota_bytes),
+        quota_gib: quota_gib_value(user.quota_bytes),
+        used_label: format_bytes(user.used_bytes),
+        has_quota: user.quota_bytes.is_some(),
+        pct: quota_pct(user.quota_bytes, user.used_bytes),
+        last_login: user
+            .last_login_at
+            .map(date_label)
+            .unwrap_or_else(|| "never".to_string()),
+        disabled: user.disabled,
+        status_class: if user.disabled { "bad" } else { "ok" },
+        status_label: if user.disabled {
+            "disabled".to_string()
+        } else {
+            "active".to_string()
+        },
+        sessions: format_count(user.open_sessions),
+    }
+}
+
+fn user_detail_view(user: &user_ops::UserSummary) -> UserDetailView {
+    UserDetailView {
+        id: user.id.clone(),
+        username: user.username.clone(),
+        role: user.role.clone(),
+        quota_label: user_ops::format_quota(user.quota_bytes),
+        quota_gib: quota_gib_value(user.quota_bytes),
+        used_label: format_bytes(user.used_bytes),
+        last_login: user
+            .last_login_at
+            .map(date_label)
+            .unwrap_or_else(|| "never".to_string()),
+        created: date_label(user.created_at),
+        disabled: user.disabled,
+        status_class: if user.disabled { "bad" } else { "ok" },
+        status_label: if user.disabled {
+            "disabled".to_string()
+        } else {
+            "active".to_string()
+        },
+        sessions: format_count(user.open_sessions),
+    }
+}
+
+fn token_row(token: &user_ops::TokenSummary) -> TokenRowView {
+    TokenRowView {
+        id: token.id.clone(),
+        name: token.name.clone(),
+        scopes: token.scopes.join(", "),
+        created: date_label(token.created_at),
+        last_used: token
+            .last_used_at
+            .map(date_label)
+            .unwrap_or_else(|| "never".to_string()),
+        expires: token
+            .expires_at
+            .map(date_label)
+            .unwrap_or_else(|| "never".to_string()),
+    }
+}
+
+fn collection_row(collection: &user_ops::CollectionVisibility) -> CollectionVisibilityView {
+    CollectionVisibilityView {
+        slug: collection.slug.clone(),
+        name: collection.name.clone(),
+        visibility: collection.visibility.clone(),
+    }
+}
+
+fn avatar_initial(name: &str) -> String {
+    name.chars()
+        .next()
+        .map(|ch| ch.to_uppercase().to_string())
+        .unwrap_or_else(|| "?".to_string())
+}
+
+fn quota_pct(quota: Option<i64>, used: i64) -> u8 {
+    match quota {
+        Some(quota) if quota > 0 => {
+            u8::try_from((used.saturating_mul(100) / quota).clamp(0, 100)).unwrap_or(100)
+        }
+        Some(_) => 100,
+        None => 0,
+    }
+}
+
+fn quota_gib_value(quota: Option<i64>) -> String {
+    const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
+    quota
+        .map(|bytes| {
+            let value = bytes as f64 / GIB;
+            let text = format!("{value:.2}");
+            text.trim_end_matches('0').trim_end_matches('.').to_string()
+        })
+        .unwrap_or_default()
+}
+
+fn parse_quota_gib(value: Option<&str>) -> Result<Option<i64>, AdminError> {
+    let Some(raw) = value.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Ok(None);
+    };
+    let gib = raw.parse::<f64>().map_err(|_| {
+        AdminError::Invalid("quota must be a number of GiB (blank means unlimited)".to_string())
+    })?;
+    if !gib.is_finite() || gib < 0.0 {
+        return Err(AdminError::Invalid(
+            "quota must be zero or a positive number of GiB".to_string(),
+        ));
+    }
+    let bytes = gib * 1024.0 * 1024.0 * 1024.0;
+    if bytes > i64::MAX as f64 {
+        return Err(AdminError::Invalid("quota is too large".to_string()));
+    }
+    Ok(Some(bytes.round() as i64))
+}
+
+fn parse_repeated_scopes(raw: Option<&str>) -> Vec<String> {
+    raw.unwrap_or_default()
+        .split(',')
+        .map(str::trim)
+        .filter(|scope| !scope.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+fn parse_expiry_days(value: Option<&str>) -> Result<Option<i64>, AdminError> {
+    let Some(raw) = value.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Ok(None);
+    };
+    let days = raw
+        .parse::<i64>()
+        .map_err(|_| AdminError::Invalid("expiry must be a whole number of days".to_string()))?;
+    if !(1..=36_500).contains(&days) {
+        return Err(AdminError::Invalid(
+            "expiry must be between 1 and 36500 days".to_string(),
+        ));
+    }
+    Ok(Some(days))
+}
+
+#[derive(Deserialize)]
+struct CreateUserForm {
+    username: String,
+    password: String,
+    #[serde(default)]
+    role: Option<String>,
+    #[serde(default)]
+    quota_gib: Option<String>,
+    next: Option<String>,
+}
+
+async fn create_user(
+    State(admin): State<Arc<AdminState>>,
+    Actor(actor): Actor,
+    Form(form): Form<CreateUserForm>,
+) -> Response {
+    let quota = match parse_quota_gib(form.quota_gib.as_deref()) {
+        Ok(quota) => quota,
+        Err(err) => return error_response(err),
+    };
+    let request = user_ops::NewUser {
+        username: form.username,
+        password: form.password,
+        role: form.role.unwrap_or_else(|| "viewer".to_string()),
+        quota_bytes: quota,
+    };
+    match user_ops::create_user(&admin, &actor, request).await {
+        Ok(user) => redirect_to(form.next, &format!("/admin/users?user={}", user.id)),
+        Err(err) => error_response(err),
+    }
+}
+
+#[derive(Deserialize)]
+struct UpdateUserForm {
+    role: String,
+    #[serde(default)]
+    quota_gib: Option<String>,
+    #[serde(default)]
+    disabled: Option<String>,
+    next: Option<String>,
+}
+
+async fn update_user(
+    State(admin): State<Arc<AdminState>>,
+    Path(id): Path<String>,
+    Actor(actor): Actor,
+    Form(form): Form<UpdateUserForm>,
+) -> Response {
+    let quota = match parse_quota_gib(form.quota_gib.as_deref()) {
+        Ok(quota) => quota,
+        Err(err) => return error_response(err),
+    };
+    let patch = user_ops::UserPatch {
+        role: Some(form.role),
+        quota_bytes: Some(quota),
+        disabled: Some(form.disabled.is_some()),
+        force_logout: false,
+    };
+    match user_ops::update_user(&admin, &actor, &id, patch).await {
+        Ok(_) => redirect_to(form.next, &format!("/admin/users?user={id}")),
+        Err(err) => error_response(err),
+    }
+}
+
+async fn force_logout_user(
+    State(admin): State<Arc<AdminState>>,
+    Path(id): Path<String>,
+    Actor(actor): Actor,
+    Form(form): Form<ActionForm>,
+) -> Response {
+    match user_ops::force_logout(&admin, &actor, &id).await {
+        Ok(()) => redirect_to(form.next, &format!("/admin/users?user={id}")),
+        Err(err) => error_response(err),
+    }
+}
+
+async fn delete_user(
+    State(admin): State<Arc<AdminState>>,
+    Path(id): Path<String>,
+    Actor(actor): Actor,
+    Form(form): Form<ActionForm>,
+) -> Response {
+    match user_ops::delete_user(&admin, &actor, &id).await {
+        Ok(_) => redirect_to(form.next, "/admin/users"),
+        Err(err) => error_response(err),
+    }
+}
+
+#[derive(Deserialize)]
+struct CreateTokenForm {
+    name: String,
+    #[serde(default)]
+    scopes: Option<String>,
+    #[serde(default)]
+    expires_in_days: Option<String>,
+}
+
+async fn create_user_token(
+    State(admin): State<Arc<AdminState>>,
+    Path(id): Path<String>,
+    Actor(actor): Actor,
+    Theme(theme): Theme,
+    Form(form): Form<CreateTokenForm>,
+) -> Response {
+    let expires_in_days = match parse_expiry_days(form.expires_in_days.as_deref()) {
+        Ok(days) => days,
+        Err(err) => return error_response(err),
+    };
+    let request = user_ops::NewToken {
+        name: form.name,
+        scopes: parse_repeated_scopes(form.scopes.as_deref()),
+        expires_at: None,
+        expires_in_days,
+    };
+    match user_ops::create_user_token(&admin, &actor, &id, request).await {
+        Ok(created) => {
+            let username = user_ops::get_user(&admin.pool, &id)
+                .await
+                .map(|user| user.username)
+                .unwrap_or_else(|_| id.clone());
+            render_users_page(
+                &admin,
+                theme,
+                Some(&id),
+                Some(NewTokenView {
+                    token: created.token,
+                    name: created.name,
+                    scopes: created.scopes.join(", "),
+                    user: username,
+                }),
+            )
+            .await
+        }
+        Err(err) => error_response(err),
+    }
+}
+
+async fn revoke_user_token(
+    State(admin): State<Arc<AdminState>>,
+    Path((id, token_id)): Path<(String, String)>,
+    Actor(actor): Actor,
+    Form(form): Form<ActionForm>,
+) -> Response {
+    match user_ops::revoke_user_token(&admin, &actor, &id, &token_id).await {
+        Ok(_) => redirect_to(form.next, &format!("/admin/users?user={id}#tokens")),
+        Err(err) => error_response(err),
+    }
+}
+
+#[derive(Deserialize)]
+struct VisibilityForm {
+    visibility: String,
+    next: Option<String>,
+}
+
+async fn set_collection_visibility(
+    State(admin): State<Arc<AdminState>>,
+    Path(slug): Path<String>,
+    Actor(actor): Actor,
+    Form(form): Form<VisibilityForm>,
+) -> Response {
+    match user_ops::set_collection_visibility(&admin, &actor, &slug, &form.visibility).await {
+        Ok(_) => redirect_to(form.next, "/admin/users#visibility"),
+        Err(err) => error_response(err),
+    }
 }
 
 async fn backups(State(admin): State<Arc<AdminState>>, Theme(theme): Theme) -> Response {
@@ -2104,21 +2548,6 @@ async fn torrents(State(app): State<Arc<AppState>>, Theme(theme): Theme) -> Resp
             .collect();
     }
     render(&page)
-}
-
-fn placeholder(
-    theme: &'static str,
-    active: &'static str,
-    title: &str,
-    description: &str,
-) -> Response {
-    render(&PlaceholderPage {
-        theme: theme.to_string(),
-        nav: "admin",
-        active,
-        title: title.to_string(),
-        description: description.to_string(),
-    })
 }
 
 #[derive(Deserialize)]

@@ -43,5 +43,6 @@ hex.workspace = true
 http-body-util = "0.1"
 localwayback-testing = { path = "../testing" }
 sha2.workspace = true
+sqlx.workspace = true
 tempfile.workspace = true
 tower = { workspace = true, features = ["util"] }

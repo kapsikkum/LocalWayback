@@ -152,3 +152,13 @@ pub async fn mark_login(pool: &SqlitePool, user_id: &str) -> Result<()> {
         .await?;
     Ok(())
 }
+
+/// Add completed uploaded bytes to a user's quota usage.
+pub async fn add_used_bytes(pool: &SqlitePool, user_id: &str, bytes: i64) -> Result<()> {
+    sqlx::query("UPDATE users SET used_bytes = used_bytes + ? WHERE id = ?")
+        .bind(bytes.max(0))
+        .bind(user_id)
+        .execute(pool)
+        .await?;
+    Ok(())
+}

@@ -122,6 +122,19 @@ pub async fn set_size_hint(pool: &SqlitePool, id: &str, size_hint: u64) -> Resul
     Ok(())
 }
 
+/// Attach an already-created upload to the authenticated caller. The bind is
+/// deliberately separate so the existing upload tests and CLI paths keep their
+/// current shape; quota enforcement reads this column at completion.
+pub async fn set_user_id(pool: &SqlitePool, id: &str, user_id: &str) -> Result<()> {
+    sqlx::query("UPDATE uploads SET user_id = ?, updated_at = ? WHERE id = ?")
+        .bind(user_id)
+        .bind(now_ms())
+        .bind(id)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
 /// Atomically move a session from one state to another.
 pub async fn transition(pool: &SqlitePool, id: &str, from: &str, to: &str) -> Result<bool> {
     let result =

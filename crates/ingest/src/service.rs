@@ -14,7 +14,7 @@ use localwayback_core::ids::{new_id, now_ms};
 use localwayback_core::repos::blobs::NewBlob;
 use localwayback_core::repos::items::NewItem;
 use localwayback_core::repos::uploads::{NewUpload, UploadRecord};
-use localwayback_core::repos::{audit, blobs, collections, ingest_tx, items, tags, uploads};
+use localwayback_core::repos::{audit, blobs, collections, ingest_tx, items, tags, uploads, users};
 use localwayback_storage::{BlobReader, StorageRouter};
 use serde::Serialize;
 use serde_json::json;
@@ -724,6 +724,25 @@ impl IngestService {
             return Err(IngestError::TooLarge);
         }
 
+        // Quota applies to bytes accepted through an upload. The upload row is
+        // bound to the authenticated caller at creation; anonymous
+        // single-operator uploads have no user and therefore no quota.
+        let upload_user = match upload.user_id.as_deref() {
+            Some(user_id) => users::get(&self.pool, user_id).await?,
+            None => None,
+        };
+        if let Some(user) = upload_user.as_ref()
+            && let Some(quota) = user.quota_bytes
+        {
+            let received_i64 = i64::try_from(received).unwrap_or(i64::MAX);
+            if user.used_bytes.saturating_add(received_i64) > quota {
+                return Err(IngestError::InvalidUpload(format!(
+                    "upload would exceed the user's quota of {quota} bytes ({} used)",
+                    user.used_bytes
+                )));
+            }
+        }
+
         let tags: Vec<String> = upload
             .tags_json
             .as_deref()
@@ -758,6 +777,15 @@ impl IngestService {
         let outcome = self
             .finish_ingest(reader, request, Some(id), Some(received))
             .await?;
+
+        if let Some(user) = upload_user.as_ref() {
+            users::add_used_bytes(
+                &self.pool,
+                &user.id,
+                i64::try_from(received).unwrap_or(i64::MAX),
+            )
+            .await?;
+        }
 
         let _ = tokio::fs::remove_file(&path).await;
         audit::append(

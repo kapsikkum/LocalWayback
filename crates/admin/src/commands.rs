@@ -2,9 +2,11 @@
 //!
 //! All commands are idempotent: a second identical call returns the current
 //! state instead of creating duplicate work. Every state change appends an
-//! `audit_log` row with actor `admin`; the audit write is best-effort only in
-//! the sense that its error is propagated, never swallowed.
+//! `audit_log` row; user administration uses the request principal as actor,
+//! everything else uses the single-operator default. The audit write is
+//! best-effort only in the sense that its error is propagated, never swallowed.
 
+use crate::users::ACTOR;
 use localwayback_core::domain::Origin;
 use localwayback_core::ids::now_ms;
 use localwayback_core::repos::audit;
@@ -56,9 +58,27 @@ pub(crate) async fn audit_change(
     target_id: &str,
     detail: serde_json::Value,
 ) -> Result<()> {
+    audit_change_as(state, &state.actor, action, target_type, target_id, detail).await
+}
+
+/// Append an audit row for a named actor. User administration passes the
+/// request principal here so shared deployments can attribute the change.
+pub(crate) async fn audit_change_as(
+    state: &AdminState,
+    actor: &str,
+    action: &str,
+    target_type: &str,
+    target_id: &str,
+    detail: serde_json::Value,
+) -> Result<()> {
+    let actor = if actor.trim().is_empty() {
+        ACTOR
+    } else {
+        actor
+    };
     audit::append(
         &state.pool,
-        &state.actor,
+        actor,
         action,
         Some(target_type),
         Some(target_id),
