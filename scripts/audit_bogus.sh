@@ -53,7 +53,6 @@ ROUTES=(
   "/admin"
   "/jobs"
   "/collections/none"
-  "/torrents/1a4f000000000000000000000000000000009c02"
   "/admin/audit"
   "/admin/integrity"
   "/admin/users"
