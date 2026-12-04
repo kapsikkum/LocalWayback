@@ -473,7 +473,9 @@ pub fn capture_url(web_base: &str, timestamp_14: &str, original_url: &str) -> St
     )
 }
 
-fn build_http(pin: Option<(&str, &[SocketAddr])>) -> std::result::Result<reqwest::Client, reqwest::Error> {
+fn build_http(
+    pin: Option<(&str, &[SocketAddr])>,
+) -> std::result::Result<reqwest::Client, reqwest::Error> {
     let mut builder = reqwest::Client::builder()
         .user_agent(USER_AGENT)
         .timeout(REQUEST_TIMEOUT)
@@ -701,11 +703,7 @@ mod tests {
                     let mut buffer = [0u8; 2048];
                     let read = socket.read(&mut buffer).await.unwrap_or(0);
                     let request = String::from_utf8_lossy(&buffer[..read]).to_string();
-                    let path = request
-                        .split_whitespace()
-                        .nth(1)
-                        .unwrap_or("/")
-                        .to_string();
+                    let path = request.split_whitespace().nth(1).unwrap_or("/").to_string();
                     let body = routes
                         .iter()
                         .find(|(route, _)| *route == path)

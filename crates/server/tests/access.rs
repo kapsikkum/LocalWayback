@@ -118,7 +118,10 @@ async fn call(
     let bytes = axum::body::to_bytes(response.into_body(), 4 * 1024 * 1024)
         .await
         .expect("body");
-    (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
 }
 
 async fn status_of(app: &Router, method: &str, path: &str, token: Option<&str>) -> StatusCode {
@@ -271,7 +274,13 @@ async fn unlisted_is_readable_by_id_but_absent_from_lists_and_search() {
     let app = &fixture.app;
 
     assert_eq!(
-        status_of(app, "GET", &format!("/api/v1/items/{}", items.unlisted), None).await,
+        status_of(
+            app,
+            "GET",
+            &format!("/api/v1/items/{}", items.unlisted),
+            None
+        )
+        .await,
         StatusCode::OK
     );
     assert_eq!(
@@ -311,7 +320,11 @@ async fn unlisted_is_readable_by_id_but_absent_from_lists_and_search() {
     );
     let html = app
         .clone()
-        .oneshot(Request::get("/search?q=needle").body(Body::empty()).expect("request"))
+        .oneshot(
+            Request::get("/search?q=needle")
+                .body(Body::empty())
+                .expect("request"),
+        )
         .await
         .expect("search page");
     let bytes = axum::body::to_bytes(html.into_body(), 4 * 1024 * 1024)
@@ -320,7 +333,10 @@ async fn unlisted_is_readable_by_id_but_absent_from_lists_and_search() {
     let page = String::from_utf8_lossy(&bytes);
     assert!(page.contains(&format!("/items/{}", items.public)));
     for hidden in [&items.private, &items.unlisted, &items.embargoed] {
-        assert!(!page.contains(&format!("/items/{hidden}")), "{hidden} leaked");
+        assert!(
+            !page.contains(&format!("/items/{hidden}")),
+            "{hidden} leaked"
+        );
     }
 }
 
@@ -447,7 +463,10 @@ async fn uploads_belong_to_the_creating_user() {
     };
 
     // Bob: every verb is a 404, never a 403, so ids cannot be probed.
-    assert_eq!(status_of(app, "GET", &path, Some(&bob)).await, StatusCode::NOT_FOUND);
+    assert_eq!(
+        status_of(app, "GET", &path, Some(&bob)).await,
+        StatusCode::NOT_FOUND
+    );
     assert_eq!(chunk(&bob).await, StatusCode::NOT_FOUND);
     assert_eq!(
         status_of(app, "POST", &format!("{path}/complete"), Some(&bob)).await,
@@ -459,17 +478,16 @@ async fn uploads_belong_to_the_creating_user() {
     );
 
     // The owner and an admin are fine.
-    assert_eq!(status_of(app, "GET", &path, Some(&alice)).await, StatusCode::OK);
-    assert_eq!(status_of(app, "GET", &path, Some(&admin)).await, StatusCode::OK);
+    assert_eq!(
+        status_of(app, "GET", &path, Some(&alice)).await,
+        StatusCode::OK
+    );
+    assert_eq!(
+        status_of(app, "GET", &path, Some(&admin)).await,
+        StatusCode::OK
+    );
     assert_eq!(chunk(&alice).await, StatusCode::OK);
-    let (status, done) = call(
-        app,
-        "POST",
-        &format!("{path}/complete"),
-        Some(&alice),
-        None,
-    )
-    .await;
+    let (status, done) = call(app, "POST", &format!("{path}/complete"), Some(&alice), None).await;
     assert_eq!(status, StatusCode::OK, "{done}");
 
     // Bob's attempt did not damage anything.
@@ -623,7 +641,10 @@ async fn single_operator_mode_is_audited_as_the_explicit_operator() {
     let rows = audit::for_target(&fixture.state.pool, "takedown", id)
         .await
         .expect("audit");
-    assert!(rows.iter().all(|row| row.actor == localwayback_auth::SINGLE_OPERATOR));
+    assert!(
+        rows.iter()
+            .all(|row| row.actor == localwayback_auth::SINGLE_OPERATOR)
+    );
     // Private items stay reachable for the operator, so the demo keeps working.
     let other = ingest(&fixture.state, "solo two", b"solo two").await;
     sqlx::query("UPDATE items SET visibility = 'private' WHERE id = ?")

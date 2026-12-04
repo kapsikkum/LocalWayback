@@ -85,6 +85,18 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/admin/blobs", get(blob_index))
         .route("/admin/blobs/{hash}", get(blob))
         .route("/admin/crawl", get(crawl))
+        .route("/admin/crawl/seeds/{id}/run", post(crawl_run_seed))
+        .route("/admin/crawl/seeds/{id}/pause", post(crawl_pause_seed))
+        .route("/admin/crawl/seeds/{id}/resume", post(crawl_resume_seed))
+        .route("/admin/crawl/seeds/{id}/dry-run", post(crawl_dry_run))
+        .route("/admin/crawl/runs/{id}/pause", post(crawl_pause_run))
+        .route("/admin/crawl/runs/{id}/resume", post(crawl_resume_run))
+        .route("/admin/crawl/runs/{id}/cancel", post(crawl_cancel_run))
+        .route("/admin/crawl/hosts/{host}/block", post(crawl_block_host))
+        .route(
+            "/admin/crawl/hosts/{host}/unblock",
+            post(crawl_unblock_host),
+        )
         .route("/admin/integrity", get(integrity))
         .route("/admin/torrents", get(torrents))
         .route("/admin/takedowns", get(takedowns).post(create_takedown))
@@ -1529,14 +1541,491 @@ fn takedown_detail(
     }
 }
 
-async fn crawl(Theme(theme): Theme) -> Response {
-    placeholder(
-        theme,
-        "crawl",
-        "Crawler",
-        "Crawl seeds, schedules, live runs and host state are not implemented yet \
-         (Phase 5). No crawl figures are shown.",
-    )
+struct CrawlSeedView {
+    id: String,
+    name: String,
+    kind: String,
+    entry: String,
+    schedule: String,
+    last: String,
+    pages: String,
+    bytes: String,
+    status_class: &'static str,
+    status_label: String,
+    paused: bool,
+}
+
+struct CrawlHostView {
+    host: String,
+    robots: String,
+    delay: String,
+    failures: String,
+    bytes: String,
+    status_class: &'static str,
+    status_label: String,
+    blocklisted: bool,
+}
+
+#[derive(Clone)]
+struct CrawlRunView {
+    id: String,
+    seed: String,
+    status_class: &'static str,
+    status_label: String,
+    pages: String,
+    bytes: String,
+    frontier: String,
+    elapsed: String,
+    current_url: String,
+    max_pages: String,
+}
+
+struct CrawlKvView {
+    key: String,
+    value: String,
+}
+
+struct CrawlDryHostView {
+    host: String,
+    robots: String,
+    status_class: &'static str,
+}
+
+struct CrawlDryView {
+    seed: String,
+    discoverable: String,
+    within: String,
+    archived: String,
+    estimated: String,
+    fetched: String,
+    hosts: Vec<CrawlDryHostView>,
+    note: String,
+}
+
+#[derive(Template)]
+#[template(path = "admin/crawl.html")]
+struct CrawlPage {
+    theme: String,
+    nav: &'static str,
+    active: &'static str,
+    enabled: bool,
+    stats: Vec<StatView>,
+    seeds: Vec<CrawlSeedView>,
+    hosts: Vec<CrawlHostView>,
+    runs: Vec<CrawlRunView>,
+    live: Option<CrawlRunView>,
+    politeness: Vec<CrawlKvView>,
+    dry_run: Option<CrawlDryView>,
+    seed_summary: String,
+}
+
+async fn crawl(
+    State(admin): State<Arc<AdminState>>,
+    State(app): State<Arc<AppState>>,
+    Theme(theme): Theme,
+) -> Response {
+    render_crawl(admin, app, theme, None).await
+}
+
+async fn crawl_run_seed(State(admin): State<Arc<AdminState>>, Path(id): Path<String>) -> Response {
+    match localwayback_admin::crawl::run_seed(&admin, &id).await {
+        Ok(_) => redirect_to(Some("/admin/crawl".to_string()), "/admin/crawl"),
+        Err(err) => error_response(err),
+    }
+}
+
+async fn crawl_pause_seed(
+    State(admin): State<Arc<AdminState>>,
+    Path(id): Path<String>,
+) -> Response {
+    match localwayback_admin::crawl::pause_seed(&admin, &id, true).await {
+        Ok(()) => redirect_to(Some("/admin/crawl".to_string()), "/admin/crawl"),
+        Err(err) => error_response(err),
+    }
+}
+
+async fn crawl_resume_seed(
+    State(admin): State<Arc<AdminState>>,
+    Path(id): Path<String>,
+) -> Response {
+    match localwayback_admin::crawl::pause_seed(&admin, &id, false).await {
+        Ok(()) => redirect_to(Some("/admin/crawl".to_string()), "/admin/crawl"),
+        Err(err) => error_response(err),
+    }
+}
+
+async fn crawl_pause_run(State(admin): State<Arc<AdminState>>, Path(id): Path<String>) -> Response {
+    match localwayback_admin::crawl::pause_run(&admin, &id, true).await {
+        Ok(_) => redirect_to(Some("/admin/crawl".to_string()), "/admin/crawl"),
+        Err(err) => error_response(err),
+    }
+}
+
+async fn crawl_resume_run(
+    State(admin): State<Arc<AdminState>>,
+    Path(id): Path<String>,
+) -> Response {
+    match localwayback_admin::crawl::pause_run(&admin, &id, false).await {
+        Ok(_) => redirect_to(Some("/admin/crawl".to_string()), "/admin/crawl"),
+        Err(err) => error_response(err),
+    }
+}
+
+async fn crawl_cancel_run(
+    State(admin): State<Arc<AdminState>>,
+    Path(id): Path<String>,
+) -> Response {
+    match localwayback_admin::crawl::cancel_run(&admin, &id).await {
+        Ok(_) => redirect_to(Some("/admin/crawl".to_string()), "/admin/crawl"),
+        Err(err) => error_response(err),
+    }
+}
+
+async fn crawl_block_host(
+    State(admin): State<Arc<AdminState>>,
+    Path(host): Path<String>,
+) -> Response {
+    match localwayback_admin::crawl::set_host_blocklisted(&admin, &host, true).await {
+        Ok(()) => redirect_to(Some("/admin/crawl".to_string()), "/admin/crawl"),
+        Err(err) => error_response(err),
+    }
+}
+
+async fn crawl_unblock_host(
+    State(admin): State<Arc<AdminState>>,
+    Path(host): Path<String>,
+) -> Response {
+    match localwayback_admin::crawl::set_host_blocklisted(&admin, &host, false).await {
+        Ok(()) => redirect_to(Some("/admin/crawl".to_string()), "/admin/crawl"),
+        Err(err) => error_response(err),
+    }
+}
+
+async fn crawl_dry_run(
+    State(admin): State<Arc<AdminState>>,
+    State(app): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Theme(theme): Theme,
+) -> Response {
+    match localwayback_admin::crawl::dry_run(&admin, &id).await {
+        Ok(report) => {
+            let dry = CrawlDryView {
+                seed: report
+                    .seed_id
+                    .clone()
+                    .split('-')
+                    .next()
+                    .unwrap_or(&report.seed_id)
+                    .to_string(),
+                discoverable: format_count(report.urls_discoverable as i64),
+                within: format_count(report.within_scope as i64),
+                archived: format_count(report.already_archived as i64),
+                estimated: format_bytes(report.estimated_bytes as i64),
+                fetched: report.fetched.join(" · "),
+                hosts: report
+                    .hosts
+                    .iter()
+                    .map(|host| CrawlDryHostView {
+                        host: host.host.clone(),
+                        robots: host.robots.clone(),
+                        status_class: if host.allowed { "ok" } else { "warn" },
+                    })
+                    .collect(),
+                note: report.note,
+            };
+            render_crawl(admin, app, theme, Some(dry)).await
+        }
+        Err(err) => error_response(err),
+    }
+}
+
+async fn render_crawl(
+    admin: Arc<AdminState>,
+    app: Arc<AppState>,
+    theme: &'static str,
+    dry_run: Option<CrawlDryView>,
+) -> Response {
+    let overview = match localwayback_admin::crawl::overview(&admin).await {
+        Ok(overview) => overview,
+        Err(err) => return error_response(err),
+    };
+    let now = now_ms();
+
+    let mut seeds = Vec::new();
+    for seed in &overview.seeds {
+        let run = overview
+            .runs
+            .iter()
+            .find(|run| run.seed_id.as_deref() == Some(seed.id.as_str()));
+        let counters = run.map(|run| run.counters());
+        let (status_class, status_label) = if seed.paused {
+            ("warn", "paused".to_string())
+        } else if !seed.enabled {
+            ("none", "disabled".to_string())
+        } else if let Some(run) = run {
+            let (class, label) = crawl_run_status(run.status.as_str());
+            match &run.stopped_reason {
+                Some(reason) => (class, format!("{label} · {reason}")),
+                None => (class, label),
+            }
+        } else {
+            ("none", "never run".to_string())
+        };
+        seeds.push(CrawlSeedView {
+            id: seed.id.clone(),
+            name: seed.name.clone(),
+            kind: seed.kind.as_str().to_string(),
+            entry: seed_entry_label(&seed.entry_json),
+            schedule: seed
+                .schedule_cron
+                .clone()
+                .unwrap_or_else(|| "manual".to_string()),
+            last: run
+                .and_then(|run| run.started_at)
+                .map(date_label)
+                .unwrap_or_else(|| "never".to_string()),
+            pages: counters
+                .as_ref()
+                .map(|counters| format_count(counters.pages_done as i64))
+                .unwrap_or_else(|| "0".to_string()),
+            bytes: counters
+                .as_ref()
+                .map(|counters| format_bytes(counters.bytes as i64))
+                .unwrap_or_else(|| "0 B".to_string()),
+            status_class,
+            status_label,
+            paused: seed.paused,
+        });
+    }
+
+    let mut hosts = Vec::new();
+    for host in &overview.hosts {
+        let circuit_open = host.circuit_open_until.is_some_and(|until| until > now);
+        let (status_class, status_label) = if host.blocklisted {
+            ("bad", "blocklisted".to_string())
+        } else if circuit_open {
+            ("warn", "circuit open".to_string())
+        } else if host.robots_status.as_deref() == Some("deferred") {
+            ("warn", "deferred".to_string())
+        } else {
+            ("ok", "closed".to_string())
+        };
+        hosts.push(CrawlHostView {
+            host: host.host.clone(),
+            robots: crawl_robots_label(host.robots_status.as_deref(), host.crawl_delay_ms),
+            delay: format!(
+                "{} ms",
+                host.crawl_delay_ms
+                    .unwrap_or(app.config.crawl.default_delay_ms as i64)
+            ),
+            failures: host.consecutive_failures.to_string(),
+            bytes: format_bytes(host.bytes_today),
+            status_class,
+            status_label,
+            blocklisted: host.blocklisted,
+        });
+    }
+
+    let mut runs = Vec::new();
+    let mut live = None;
+    for run in &overview.runs {
+        let counters = run.counters();
+        let seed_name = run
+            .seed_id
+            .as_ref()
+            .and_then(|seed_id| overview.seeds.iter().find(|seed| &seed.id == seed_id))
+            .map(|seed| seed.name.clone())
+            .unwrap_or_else(|| "unknown seed".to_string());
+        let (status_class, status_label) = crawl_run_status(run.status.as_str());
+        let view = CrawlRunView {
+            id: run.id.clone(),
+            seed: seed_name,
+            status_class,
+            status_label,
+            pages: format_count(counters.pages_done as i64),
+            bytes: format_bytes(counters.bytes as i64),
+            frontier: format_count(counters.frontier_remaining as i64),
+            elapsed: run
+                .started_at
+                .map(|started| age_label(started, now))
+                .unwrap_or_else(|| "not started".to_string()),
+            current_url: counters.current_url.clone().unwrap_or_default(),
+            max_pages: run
+                .seed_id
+                .as_ref()
+                .and_then(|seed_id| overview.seeds.iter().find(|seed| &seed.id == seed_id))
+                .map(|seed| seed_max_pages(&seed.scope_json))
+                .unwrap_or_else(|| "unknown".to_string()),
+        };
+        if live.is_none() && matches!(run.status.as_str(), "queued" | "running") {
+            live = Some(CrawlRunView {
+                id: view.id.clone(),
+                seed: view.seed.clone(),
+                status_class: view.status_class,
+                status_label: view.status_label.clone(),
+                pages: view.pages.clone(),
+                bytes: view.bytes.clone(),
+                frontier: view.frontier.clone(),
+                elapsed: view.elapsed.clone(),
+                current_url: view.current_url.clone(),
+                max_pages: view.max_pages.clone(),
+            });
+        }
+        runs.push(view);
+    }
+    runs.truncate(20);
+
+    let total_pages: u64 = overview
+        .runs
+        .iter()
+        .map(|run| run.counters().pages_done)
+        .sum();
+    let total_bytes: i64 = overview.hosts.iter().map(|host| host.bytes_today).sum();
+    let stats = vec![
+        stat(
+            "active runs",
+            overview.active_runs.to_string(),
+            format!("{} seeds configured", overview.seeds.len()),
+        ),
+        stat(
+            "pages captured",
+            format_count(total_pages as i64),
+            "across recorded runs".to_string(),
+        ),
+        stat(
+            "bytes today",
+            format_bytes(total_bytes),
+            format!(
+                "cap {} per host",
+                format_bytes(app.config.crawl.max_host_bytes_per_day as i64)
+            ),
+        ),
+        stat(
+            "hosts paused",
+            overview.paused_hosts.to_string(),
+            format!("{} blocklisted", overview.blocklisted_hosts),
+        ),
+    ];
+
+    let crawl_config = &app.config.crawl;
+    let politeness = vec![
+        crawl_kv(
+            "global concurrency",
+            crawl_config.global_concurrency.to_string(),
+        ),
+        crawl_kv("per host", crawl_config.per_host_concurrency.to_string()),
+        crawl_kv(
+            "default delay",
+            format!("{} ms", crawl_config.default_delay_ms),
+        ),
+        crawl_kv(
+            "window",
+            crawl_config
+                .crawl_window
+                .clone()
+                .unwrap_or_else(|| "always".to_string()),
+        ),
+        crawl_kv("UA", crawl_config.user_agent()),
+        crawl_kv(
+            "private targets",
+            if crawl_config.allow_private_targets {
+                "allowlisted only".to_string()
+            } else {
+                "blocked".to_string()
+            },
+        ),
+        crawl_kv(
+            "batch",
+            format!(
+                "{} URLs / {} s",
+                crawl_config.batch_urls, crawl_config.batch_seconds
+            ),
+        ),
+        crawl_kv(
+            "SSRF guard",
+            "resolve, pin IP, re-check redirects".to_string(),
+        ),
+    ];
+
+    render(&CrawlPage {
+        theme: theme.to_string(),
+        nav: "admin",
+        active: "crawl",
+        enabled: overview.enabled,
+        stats,
+        seeds,
+        hosts,
+        runs,
+        live,
+        politeness,
+        dry_run,
+        seed_summary: format!(
+            "{} seeds · {} active runs · missed schedules coalesce into one catch-up run",
+            overview.seeds.len(),
+            overview.active_runs
+        ),
+    })
+}
+
+fn crawl_run_status(status: &str) -> (&'static str, String) {
+    match status {
+        "queued" => ("run", "queued".to_string()),
+        "running" => ("run", "running".to_string()),
+        "paused" => ("warn", "paused".to_string()),
+        "done" => ("ok", "done".to_string()),
+        "aborted" => ("warn", "aborted".to_string()),
+        "failed" => ("bad", "failed".to_string()),
+        other => ("none", other.to_string()),
+    }
+}
+
+fn crawl_robots_label(robots_status: Option<&str>, crawl_delay_ms: Option<i64>) -> String {
+    let status = robots_status.unwrap_or("unknown");
+    match status {
+        "ok" => match crawl_delay_ms {
+            Some(delay) if delay > 0 => format!("allow · crawl-delay {} s", delay / 1000),
+            _ => "allow".to_string(),
+        },
+        "missing" => "allow (no robots.txt)".to_string(),
+        "blocked" => "disallow (robots 403)".to_string(),
+        "deferred" => "deferred".to_string(),
+        other => other.to_string(),
+    }
+}
+
+fn seed_entry_label(entry_json: &str) -> String {
+    let Ok(value) = serde_json::from_str::<Value>(entry_json) else {
+        return "invalid entry".to_string();
+    };
+    for key in ["url", "sitemap", "feed", "query", "file", "warc_item_id"] {
+        if let Some(value) = value.get(key).and_then(Value::as_str) {
+            return value.to_string();
+        }
+    }
+    if let Some(url) = value
+        .get("urls")
+        .and_then(Value::as_array)
+        .and_then(|urls| urls.first())
+        .and_then(Value::as_str)
+    {
+        return url.to_string();
+    }
+    "—".to_string()
+}
+
+fn seed_max_pages(scope_json: &str) -> String {
+    serde_json::from_str::<Value>(scope_json)
+        .ok()
+        .and_then(|value| value.get("max_pages").and_then(Value::as_u64))
+        .map(|value| format_count(value as i64))
+        .unwrap_or_else(|| "unknown".to_string())
+}
+
+fn crawl_kv(key: &str, value: String) -> CrawlKvView {
+    CrawlKvView {
+        key: key.to_string(),
+        value,
+    }
 }
 
 async fn torrents(State(app): State<Arc<AppState>>, Theme(theme): Theme) -> Response {

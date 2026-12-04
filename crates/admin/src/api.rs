@@ -17,6 +17,7 @@ use serde_json::{Value, json};
 use crate::backups;
 use crate::commands;
 use crate::config;
+use crate::crawl;
 use crate::error::AdminError;
 use crate::logs::LogFilter;
 use crate::queries::{self, AuditFilter, JobFilter};
@@ -116,6 +117,37 @@ pub fn router(state: Arc<AdminState>) -> Router {
         .route("/api/v1/admin/audit", get(audit))
         .route("/api/v1/admin/stats", get(stats))
         .route("/api/v1/admin/config", get(config_view))
+        .route("/api/v1/admin/crawl", get(crawl_overview))
+        .route("/api/v1/admin/crawl/seeds/{id}/run", post(crawl_run_seed))
+        .route(
+            "/api/v1/admin/crawl/seeds/{id}/pause",
+            post(crawl_pause_seed),
+        )
+        .route(
+            "/api/v1/admin/crawl/seeds/{id}/resume",
+            post(crawl_resume_seed),
+        )
+        .route(
+            "/api/v1/admin/crawl/seeds/{id}/dry-run",
+            post(crawl_dry_run),
+        )
+        .route("/api/v1/admin/crawl/runs/{id}/pause", post(crawl_pause_run))
+        .route(
+            "/api/v1/admin/crawl/runs/{id}/resume",
+            post(crawl_resume_run),
+        )
+        .route(
+            "/api/v1/admin/crawl/runs/{id}/cancel",
+            post(crawl_cancel_run),
+        )
+        .route(
+            "/api/v1/admin/crawl/hosts/{host}/block",
+            post(crawl_block_host),
+        )
+        .route(
+            "/api/v1/admin/crawl/hosts/{host}/unblock",
+            post(crawl_unblock_host),
+        )
         .route("/api/v1/admin/logs", get(log_lines))
         .route(
             "/api/v1/admin/backups",
@@ -436,4 +468,89 @@ async fn reject_takedown(
 ) -> Result<Json<takedowns::TakedownAction>, AdminError> {
     let state = state.with_actor(&actor);
     Ok(Json(takedowns::reject(&state, &id, &body.reason).await?))
+}
+
+// ------------------------------------------------------------------ crawl
+
+async fn crawl_overview(
+    State(state): State<Arc<AdminState>>,
+) -> Result<Json<serde_json::Value>, AdminError> {
+    let overview = crawl::overview(&state).await?;
+    Ok(Json(serde_json::to_value(overview)?))
+}
+
+async fn crawl_run_seed(
+    State(state): State<Arc<AdminState>>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, AdminError> {
+    let run_id = crawl::run_seed(&state, &id).await?;
+    Ok(Json(json!({"run_id": run_id, "seed_id": id})))
+}
+
+async fn crawl_pause_seed(
+    State(state): State<Arc<AdminState>>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, AdminError> {
+    crawl::pause_seed(&state, &id, true).await?;
+    Ok(Json(json!({"seed_id": id, "paused": true})))
+}
+
+async fn crawl_resume_seed(
+    State(state): State<Arc<AdminState>>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, AdminError> {
+    crawl::pause_seed(&state, &id, false).await?;
+    Ok(Json(json!({"seed_id": id, "paused": false})))
+}
+
+async fn crawl_dry_run(
+    State(state): State<Arc<AdminState>>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, AdminError> {
+    let report = crawl::dry_run(&state, &id).await?;
+    Ok(Json(serde_json::to_value(report)?))
+}
+
+async fn crawl_pause_run(
+    State(state): State<Arc<AdminState>>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, AdminError> {
+    let changed = crawl::pause_run(&state, &id, true).await?;
+    Ok(Json(
+        json!({"run_id": id, "paused": true, "changed": changed}),
+    ))
+}
+
+async fn crawl_resume_run(
+    State(state): State<Arc<AdminState>>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, AdminError> {
+    let changed = crawl::pause_run(&state, &id, false).await?;
+    Ok(Json(
+        json!({"run_id": id, "paused": false, "changed": changed}),
+    ))
+}
+
+async fn crawl_cancel_run(
+    State(state): State<Arc<AdminState>>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, AdminError> {
+    let changed = crawl::cancel_run(&state, &id).await?;
+    Ok(Json(json!({"run_id": id, "cancelled": changed})))
+}
+
+async fn crawl_block_host(
+    State(state): State<Arc<AdminState>>,
+    Path(host): Path<String>,
+) -> Result<Json<serde_json::Value>, AdminError> {
+    crawl::set_host_blocklisted(&state, &host, true).await?;
+    Ok(Json(json!({"host": host, "blocklisted": true})))
+}
+
+async fn crawl_unblock_host(
+    State(state): State<Arc<AdminState>>,
+    Path(host): Path<String>,
+) -> Result<Json<serde_json::Value>, AdminError> {
+    crawl::set_host_blocklisted(&state, &host, false).await?;
+    Ok(Json(json!({"host": host, "blocklisted": false})))
 }

@@ -192,3 +192,42 @@ max_payload_bytes = 67_108_864
 # empty list allows any public host (private/loopback targets are always
 # rejected).
 passthrough_hosts = []
+
+[crawl]
+# The live crawler is off by default. While false, crawl jobs refuse to run and
+# /admin/crawl says so; nothing is fetched.
+enabled = false
+# Contact placed in the User-Agent: LocalWayback/<version> (+<contact>).
+operator_contact = ""
+# Optional RFC 7231 From: header.
+# from_header = "archive@example.org"
+global_concurrency = 8
+fetch_concurrency = 8
+per_host_concurrency = 2
+default_delay_ms = 1000
+batch_urls = 50
+batch_seconds = 60
+connect_timeout_secs = 10
+request_timeout_secs = 60
+body_idle_timeout_secs = 30
+max_redirects = 5
+max_object_bytes = 268435456
+warc_max_bytes = 1073741824
+robots_ttl_hours = 24
+robots_defer_minutes = 30
+circuit_failures = 5
+circuit_429s = 3
+circuit_cooldown_minutes = 30
+max_host_bytes_per_day = 1073741824
+max_pages_per_host = 500
+# Optional local-time window, e.g. "02:00-06:00".
+# crawl_window = "02:00-06:00"
+# Private targets stay unreachable unless both flags are set and the host is
+# explicitly allowlisted here.
+allow_private_targets = false
+private_allowlist = []
+# Extra query parameters stripped at canonicalisation time (utm_* and the
+# common click ids are always stripped).
+tracking_params = []
+# Store each response payload as its own blob (replay normally reads the WARC).
+store_payload_blobs = false

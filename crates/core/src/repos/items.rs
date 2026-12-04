@@ -294,9 +294,9 @@ pub async fn count_by_origin_in_collection(
         access.item_clause("i", true)
     );
     let rows = sqlx::query_as::<_, OriginStat>(&sql)
-    .bind(collection_id)
-    .fetch_all(pool)
-    .await?;
+        .bind(collection_id)
+        .fetch_all(pool)
+        .await?;
     Ok(rows)
 }
 
@@ -422,17 +422,16 @@ pub async fn count_by_origin(pool: &SqlitePool) -> Result<Vec<OriginStat>> {
 }
 
 /// Item counts and bytes by origin among items the caller may list.
-pub async fn count_by_origin_visible(
-    pool: &SqlitePool,
-    access: Access,
-) -> Result<Vec<OriginStat>> {
+pub async fn count_by_origin_visible(pool: &SqlitePool, access: Access) -> Result<Vec<OriginStat>> {
     let sql = format!(
         "SELECT origin, COUNT(*) AS count, COALESCE(SUM(size_bytes), 0) AS bytes
          FROM items WHERE {}
          GROUP BY origin ORDER BY count DESC, origin ASC",
         access.item_clause("", true)
     );
-    let rows = sqlx::query_as::<_, OriginStat>(&sql).fetch_all(pool).await?;
+    let rows = sqlx::query_as::<_, OriginStat>(&sql)
+        .fetch_all(pool)
+        .await?;
     Ok(rows)
 }
 

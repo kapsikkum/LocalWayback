@@ -193,11 +193,11 @@ pub async fn list_with_counts(
         access.item_clause("i", true)
     );
     let rows = sqlx::query_as::<_, TagCount>(&sql)
-    .bind(namespace)
-    .bind(namespace)
-    .bind(limit.clamp(1, 1000))
-    .fetch_all(pool)
-    .await?;
+        .bind(namespace)
+        .bind(namespace)
+        .bind(limit.clamp(1, 1000))
+        .fetch_all(pool)
+        .await?;
     Ok(rows)
 }
 
@@ -216,10 +216,10 @@ pub async fn item_count(
         access.item_clause("i", true)
     );
     let count: i64 = sqlx::query_scalar(&sql)
-    .bind(namespace)
-    .bind(value)
-    .fetch_one(pool)
-    .await?;
+        .bind(namespace)
+        .bind(value)
+        .fetch_one(pool)
+        .await?;
     Ok(count)
 }
 
@@ -245,11 +245,11 @@ pub async fn co_occurring(
         access.item_clause("i", true)
     );
     let rows = sqlx::query_as::<_, TagCount>(&sql)
-    .bind(namespace)
-    .bind(value)
-    .bind(limit.clamp(1, 100))
-    .fetch_all(pool)
-    .await?;
+        .bind(namespace)
+        .bind(value)
+        .bind(limit.clamp(1, 100))
+        .fetch_all(pool)
+        .await?;
     Ok(rows)
 }
 

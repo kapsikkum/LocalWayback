@@ -19,9 +19,9 @@ use axum::Router;
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, patch, post};
-use localwayback_core::{Access, CoreError};
 use localwayback_core::domain::{MediaKind, Origin, Visibility};
 use localwayback_core::repos::{collections as collections_repo, tags as tags_repo};
+use localwayback_core::{Access, CoreError};
 use localwayback_ingest::IngestError;
 use localwayback_storage::StorageError;
 use localwayback_torrent::TorrentError;
@@ -170,9 +170,7 @@ impl From<IngestError> for ApiError {
             }
             IngestError::UploadGone(_) => StatusCode::GONE,
             IngestError::UploadConflict(_) => StatusCode::CONFLICT,
-            IngestError::TooLarge | IngestError::QuotaExceeded(_) => {
-                StatusCode::PAYLOAD_TOO_LARGE
-            }
+            IngestError::TooLarge | IngestError::QuotaExceeded(_) => StatusCode::PAYLOAD_TOO_LARGE,
             IngestError::TooManyUploads(_) => StatusCode::TOO_MANY_REQUESTS,
             IngestError::InvalidUpload(_)
             | IngestError::InvalidFilename(_)

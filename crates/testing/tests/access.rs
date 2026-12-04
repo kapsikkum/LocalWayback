@@ -1,12 +1,12 @@
 //! Upload ownership, per-user caps and takedown reach, at the service level.
 
 use bytes::Bytes;
+use localwayback_core::domain::PlacementMode;
 use localwayback_core::repos::users;
 use localwayback_ingest::{
     CreateUploadRequest, IngestError, IngestService, UploadActor, parse_content_range,
 };
 use localwayback_testing::test_env_with;
-use localwayback_core::domain::PlacementMode;
 
 fn request(name: &str, size: u64) -> CreateUploadRequest {
     CreateUploadRequest {
@@ -156,7 +156,9 @@ async fn byte_quota_counts_open_and_completed_uploads_at_create_and_complete() {
         .await
         .expect("fits");
     assert!(matches!(
-        ingest.create_upload_for(request("more.bin", 10), &alice).await,
+        ingest
+            .create_upload_for(request("more.bin", 10), &alice)
+            .await,
         Err(IngestError::QuotaExceeded(_))
     ));
     // Per user: Bob has his own budget.

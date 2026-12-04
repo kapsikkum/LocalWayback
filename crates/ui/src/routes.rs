@@ -262,7 +262,8 @@ async fn search(
             media_kind: query.media_kind.clone().filter(|value| !value.is_empty()),
             ..Default::default()
         };
-        let page = match search::search(&state.pool, trimmed, &filter, limit, offset, access).await {
+        let page = match search::search(&state.pool, trimmed, &filter, limit, offset, access).await
+        {
             Ok(page) => page,
             Err(localwayback_core::CoreError::InvalidInput(_)) => search::SearchPage {
                 items: Vec::new(),

@@ -21,13 +21,13 @@ pub use password::{
 };
 pub use peer::PeerAddr;
 pub use principal::{AuthPrincipal, AuthVia, RequiredAccess, SINGLE_OPERATOR};
-pub use viewer::{Caller, Viewer};
 pub use service::{AuthError, AuthService, CreatedLogin};
 pub use session::{
     CSRF_COOKIE, CreatedSession, SESSION_COOKIE, SessionUser, create_session, delete_session,
     delete_session_by_id, delete_sessions_for_user,
 };
 pub use token::{CreatedToken, TokenUser, create_token, revoke_token, token_hash};
+pub use viewer::{Caller, Viewer};
 
 /// Result alias for authentication operations.
 pub type Result<T> = std::result::Result<T, AuthError>;

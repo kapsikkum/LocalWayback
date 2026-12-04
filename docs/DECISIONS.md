@@ -358,6 +358,39 @@ seeking is not attempted in this phase; a plain `.warc` offset is the file
 offset. `warc_blob_hash` plus the offset identifies the source record, and WARC
 writing/replay remain future work.
 
+## D041 — Crawler WARC segments are per batch, indexed by decompressed offset
+
+A `crawl_run` job executes one batch (50 URLs / 60 s) and writes one
+`<run>-<n>.warc.gz` segment. Segmenting per batch is what makes cancel, pause
+and crash recovery take effect within one batch: the segment is fsynced,
+renamed and ingested only after the batch's fetches finish. A killed process
+leaves `tmp/crawl/<run>-<n>.warc.gz.part`, which is discarded, and the frontier
+rows are reset to `queued` on startup. Record offsets in `web_captures` are
+decompressed offsets (D038), so replay can stream-decompress a segment and
+slice one record.
+
+## D042 — `match = "regex"` is a bounded glob
+
+The crawler scope's `regex` mode uses the same wildcard matcher as `include`
+and `exclude` (`*`, `?`, `[a-z]`, with leading `^`/trailing `$` stripped), not
+a backtracking regex engine. This removes a ReDoS surface from an
+operator-supplied field and is sufficient for URL patterns such as
+`https://example.org/.*`.
+
+## D043 — `allow_private_targets` is an allowlist switch, not a bypass
+
+`crawl.allow_private_targets = true` is rejected unless
+`crawl.private_allowlist` names at least one host, and the SSRF guard permits a
+private address only for a host on that list. Every other host still goes
+through resolve → reject-non-public → pin-IP, including after redirects.
+
+## D044 — `crawl_url_state.last_record_id` is a deliberate schema extension
+
+PLAN §5.3's `crawl_url_state` has no column for the previous WARC record id, but
+a conditional `304` must emit a `revisit` record with `WARC-Refers-To`. The
+migration adds `last_record_id TEXT`; it is populated from the response record
+id and used only for revisits.
+
 ## D039 — A checksum mismatch keeps the item but marks it
 
 An IA file whose bytes fail a published md5/sha1/crc32 check is still ingested

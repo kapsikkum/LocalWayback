@@ -16,8 +16,8 @@ use crate::github::{
     AttachmentFetch, GitHubClient, JsonResponse, is_github_upstream, parse_comment, parse_issue,
 };
 use crate::mirror::Mirror;
-use crate::policy::GitPolicy;
 use crate::model::{GitRepoRecord, GitSourceRecord, SnapshotOutcome, ThreadSyncOutcome};
+use crate::policy::GitPolicy;
 use crate::store;
 
 const PAGE_LIMIT: u32 = 20;

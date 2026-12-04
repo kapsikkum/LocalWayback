@@ -16,6 +16,7 @@ libc.workspace = true
 localwayback-app = { path = "../app" }
 localwayback-auth = { path = "../auth" }
 localwayback-core = { path = "../core" }
+localwayback-crawl = { path = "../crawl" }
 localwayback-admin = { path = "../admin" }
 localwayback-git = { path = "../git" }
 localwayback-export = { path = "../export" }

@@ -86,7 +86,8 @@ impl JobHandler for PreviewRenderHandler {
             }
         };
 
-        let item = match items::get_visible(&self.pool, &payload.item_id, Access::PRIVILEGED).await {
+        let item = match items::get_visible(&self.pool, &payload.item_id, Access::PRIVILEGED).await
+        {
             Ok(Some(item)) => item,
             Ok(None) => return JobOutcome::Success,
             Err(err) => {

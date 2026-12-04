@@ -204,6 +204,9 @@ mod tests {
         assert!(https_only.check_url("http://example.org/a/b").is_err());
         assert_eq!(https_only.allow_protocol_env(), "https");
         assert_eq!(permissive_local().allow_protocol_env(), "https:file");
-        assert_eq!(GitPolicy::default().allow_protocol_env(), "https:http:ssh:git");
+        assert_eq!(
+            GitPolicy::default().allow_protocol_env(),
+            "https:http:ssh:git"
+        );
     }
 }

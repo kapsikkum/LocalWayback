@@ -484,7 +484,10 @@ fn repo_url_parser_handles_https_ssh_and_paths() {
         Some(("acme".into(), "widgets".into()))
     );
     // Local paths parse only when the policy allows them.
-    assert_eq!(localwayback_git::parse_repo_url("/srv/git/acme/widgets"), None);
+    assert_eq!(
+        localwayback_git::parse_repo_url("/srv/git/acme/widgets"),
+        None
+    );
     let local = localwayback_git::GitPolicy::new(&["https".to_string()], true);
     assert_eq!(
         localwayback_git::parse_repo_url_with("/srv/git/acme/widgets", &local),

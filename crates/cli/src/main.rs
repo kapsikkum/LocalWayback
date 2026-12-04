@@ -14,6 +14,9 @@ use localwayback_core::db;
 use localwayback_core::jobs::{JobQueue, JobRegistry, JobRunner, RunnerConfig};
 use localwayback_core::repos::{collections, replicas, tiers, users};
 use localwayback_core::search;
+use localwayback_crawl::model::FrontierState;
+use localwayback_crawl::service::SeedEntry;
+use localwayback_crawl::{CrawlService, MatchKind, NewSeed, Scope, SeedKind};
 use localwayback_export::{BuildOptions, ExportFormat, ExportScope, ExportService, build, tar};
 use localwayback_git::jobs::{GIT_REPO_SYNC, GIT_THREAD_SYNC, register_git_jobs};
 use localwayback_git::{GitService, GitSettings, store as git_store};
@@ -118,6 +121,11 @@ enum Command {
         #[command(subcommand)]
         command: IaCommand,
     },
+    /// Polite live crawling (disabled unless `[crawl] enabled = true`).
+    Crawl {
+        #[command(subcommand)]
+        command: CrawlCommand,
+    },
     /// WARC files.
     Warc {
         #[command(subcommand)]
@@ -196,6 +204,74 @@ enum IaCommand {
         limit: u32,
         #[arg(long)]
         max_captures: Option<u64>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum CrawlCommand {
+    /// Create a seed.
+    Add {
+        /// Entry URL, sitemap, feed, CDX pattern, item id or file path.
+        #[arg(long)]
+        seed: String,
+        #[arg(long)]
+        name: Option<String>,
+        /// url | sitemap | feed | ia_cdx | warc | manifest | local_list
+        #[arg(long, default_value = "url")]
+        kind: String,
+        /// prefix | host | domain | regex
+        #[arg(long = "match", default_value = "prefix")]
+        match_kind: String,
+        #[arg(long)]
+        max_pages: Option<u64>,
+        #[arg(long)]
+        max_depth: Option<u32>,
+        #[arg(long)]
+        max_bytes: Option<u64>,
+        #[arg(long)]
+        max_duration: Option<u64>,
+        /// Extra glob patterns that must match.
+        #[arg(long = "include")]
+        include: Vec<String>,
+        /// Glob patterns that are never fetched.
+        #[arg(long = "exclude")]
+        exclude: Vec<String>,
+        /// Cron expression (stored; `serve` schedules it).
+        #[arg(long)]
+        schedule: Option<String>,
+        /// Restrict the crawl to the seed host.
+        #[arg(long)]
+        same_host: bool,
+    },
+    /// Start a run. Without a job worker, use --foreground.
+    Run {
+        seed_id: String,
+        #[arg(long)]
+        foreground: bool,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Show seeds, runs and host state.
+    Status {
+        #[arg(long)]
+        seed: Option<String>,
+    },
+    /// Pause a seed and its active run.
+    Pause { seed_id: String },
+    /// Resume a paused seed.
+    Resume { seed_id: String },
+    /// Concatenate a run's WARC segments.
+    ExportWarc {
+        run_id: String,
+        #[arg(long)]
+        out: PathBuf,
+    },
+    /// List frontier rows for a run.
+    ListUrls {
+        run_id: String,
+        /// queued | inflight | done | skipped | failed
+        #[arg(long)]
+        state: Option<String>,
     },
 }
 
@@ -536,6 +612,59 @@ async fn run() -> Result<()> {
                 .await
             }
         },
+        Command::Crawl { command } => match command {
+            CrawlCommand::Add {
+                seed,
+                name,
+                kind,
+                match_kind,
+                max_pages,
+                max_depth,
+                max_bytes,
+                max_duration,
+                include,
+                exclude,
+                schedule,
+                same_host,
+            } => {
+                crawl_add(
+                    cli.config.as_deref(),
+                    CrawlAddArgs {
+                        seed,
+                        name,
+                        kind,
+                        match_kind,
+                        max_pages,
+                        max_depth,
+                        max_bytes,
+                        max_duration,
+                        include,
+                        exclude,
+                        schedule,
+                        same_host,
+                    },
+                )
+                .await
+            }
+            CrawlCommand::Run {
+                seed_id,
+                foreground,
+                dry_run,
+            } => crawl_run(cli.config.as_deref(), &seed_id, foreground, dry_run).await,
+            CrawlCommand::Status { seed } => crawl_status(cli.config.as_deref(), seed).await,
+            CrawlCommand::Pause { seed_id } => {
+                crawl_set_paused(cli.config.as_deref(), &seed_id, true).await
+            }
+            CrawlCommand::Resume { seed_id } => {
+                crawl_set_paused(cli.config.as_deref(), &seed_id, false).await
+            }
+            CrawlCommand::ExportWarc { run_id, out } => {
+                crawl_export(cli.config.as_deref(), &run_id, &out).await
+            }
+            CrawlCommand::ListUrls { run_id, state } => {
+                crawl_list_urls(cli.config.as_deref(), &run_id, state).await
+            }
+        },
         Command::Warc { command } => match command {
             WarcCommand::Import {
                 file,
@@ -716,6 +845,21 @@ async fn serve(config_path: Option<&Path>, bind_override: Option<String>) -> Res
     register_git_jobs(&mut registry, git);
     let ia = IaService::from_ingest(ingest.clone()).map_err(|err| anyhow!("{err}"))?;
     register_ia_jobs(&mut registry, ia);
+    let crawl = localwayback_crawl::CrawlService::new(
+        pool.clone(),
+        Arc::new(config.clone()),
+        Some(ingest.clone()),
+        config.storage.data_dir.clone(),
+        None,
+        Some(queue.clone()),
+    )
+    .map_err(|err| anyhow!("{err}"))?;
+    match crawl.frontier().reset_on_startup().await {
+        Ok(0) => {}
+        Ok(count) => warn!(count, "reset interrupted crawl frontier rows to queued"),
+        Err(err) => warn!(error = %err, "could not reset crawl frontier rows"),
+    }
+    localwayback_crawl::register_crawl_jobs(&mut registry, crawl);
     let export_service = ExportService::new(
         pool.clone(),
         router.clone(),
@@ -751,6 +895,9 @@ async fn serve(config_path: Option<&Path>, bind_override: Option<String>) -> Res
     per_kind.insert("ia_cdx_ingest".to_string(), 1usize);
     per_kind.insert("warc_index".to_string(), 1usize);
     per_kind.insert("export_build".to_string(), 1usize);
+    per_kind.insert(localwayback_crawl::CRAWL_RUN.to_string(), 1usize);
+    per_kind.insert(localwayback_crawl::CRAWL_SEED_EXPAND.to_string(), 1usize);
+    per_kind.insert(localwayback_crawl::CRAWL_ROBOTS_REFRESH.to_string(), 1usize);
     let jobs = queue.clone();
     let runner = Arc::new(JobRunner::new(
         queue,
@@ -1498,6 +1645,269 @@ async fn open_ingest(
         config.uploads.clone(),
     )
     .map_err(|err| anyhow!("{err}"))
+}
+
+fn host_from_input(input: &str) -> String {
+    let rest = input.split("://").nth(1).unwrap_or(input);
+    let authority = rest.split('/').next().unwrap_or(rest);
+    authority
+        .split('@')
+        .next_back()
+        .unwrap_or(authority)
+        .split(':')
+        .next()
+        .unwrap_or(authority)
+        .to_ascii_lowercase()
+}
+
+struct CrawlAddArgs {
+    seed: String,
+    name: Option<String>,
+    kind: String,
+    match_kind: String,
+    max_pages: Option<u64>,
+    max_depth: Option<u32>,
+    max_bytes: Option<u64>,
+    max_duration: Option<u64>,
+    include: Vec<String>,
+    exclude: Vec<String>,
+    schedule: Option<String>,
+    same_host: bool,
+}
+
+async fn open_crawl_service(
+    config_path: Option<&Path>,
+    with_queue: bool,
+) -> Result<Arc<CrawlService>> {
+    let config = load_config(config_path)?;
+    prepare_dirs(&config)?;
+    let pool = open_pool(&config).await?;
+    let queue = with_queue.then(|| {
+        Arc::new(JobQueue::new(
+            pool.clone(),
+            format!(
+                "{}-{}",
+                std::process::id(),
+                localwayback_core::ids::new_id()
+            ),
+            Duration::from_secs(60),
+        ))
+    });
+    let router = build_router(&config, &pool, queue.clone()).await?;
+    let ingest = open_ingest(&config, &pool, router).await?;
+    let data_dir = config.storage.data_dir.clone();
+    let service = CrawlService::new(pool, Arc::new(config), Some(ingest), data_dir, None, queue)
+        .map_err(|err| anyhow!("{err}"))?;
+    Ok(service)
+}
+
+async fn crawl_add(config_path: Option<&Path>, args: CrawlAddArgs) -> Result<()> {
+    let service = open_crawl_service(config_path, false).await?;
+    let kind: SeedKind = args
+        .kind
+        .parse()
+        .map_err(|err: localwayback_crawl::CrawlError| anyhow!("{err}"))?;
+    let mut entry = SeedEntry::default();
+    match kind {
+        SeedKind::Url => entry.urls = vec![args.seed.clone()],
+        SeedKind::Sitemap => entry.sitemap = Some(args.seed.clone()),
+        SeedKind::Feed => entry.feed = Some(args.seed.clone()),
+        SeedKind::IaCdx => entry.query = Some(args.seed.clone()),
+        SeedKind::Warc => entry.warc_item_id = Some(args.seed.clone()),
+        SeedKind::Manifest | SeedKind::LocalList => entry.file = Some(args.seed.clone()),
+    }
+    let host = host_from_input(&args.seed);
+    let match_kind = match args.match_kind.as_str() {
+        "host" => MatchKind::Host,
+        "domain" => MatchKind::Domain,
+        "regex" => MatchKind::Regex,
+        _ => MatchKind::Prefix,
+    };
+    let mut scope = Scope {
+        match_kind,
+        value: match match_kind {
+            MatchKind::Prefix => args.seed.clone(),
+            _ => host.clone(),
+        },
+        same_host: args.same_host,
+        include: args.include,
+        exclude: args.exclude,
+        ..Scope::default()
+    };
+    if let Some(max_pages) = args.max_pages {
+        scope.max_pages = max_pages;
+    }
+    if let Some(max_depth) = args.max_depth {
+        scope.max_depth = max_depth;
+    }
+    if let Some(max_bytes) = args.max_bytes {
+        scope.max_bytes = max_bytes;
+    }
+    if let Some(max_duration) = args.max_duration {
+        scope.max_duration_s = max_duration;
+    }
+    let name = args.name.unwrap_or_else(|| host.clone());
+    let id = service
+        .add_seed(NewSeed {
+            name,
+            kind,
+            entry,
+            scope,
+            schedule_cron: args.schedule,
+            enabled: true,
+        })
+        .await
+        .map_err(|err| anyhow!("{err}"))?;
+    println!("seed created: {id}");
+    Ok(())
+}
+
+async fn crawl_run(
+    config_path: Option<&Path>,
+    seed_id: &str,
+    foreground: bool,
+    dry_run: bool,
+) -> Result<()> {
+    let service = open_crawl_service(config_path, !foreground).await?;
+    if dry_run {
+        let report = service
+            .dry_run(seed_id)
+            .await
+            .map_err(|err| anyhow!("{err}"))?;
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        return Ok(());
+    }
+    let run_id = service
+        .start_run(seed_id)
+        .await
+        .map_err(|err| anyhow!("{err}"))?;
+    println!("run queued: {run_id}");
+    if !foreground {
+        println!("the job worker (serve) will expand the seed and fetch the first batch");
+        return Ok(());
+    }
+    let report = service
+        .expand_seed(seed_id, &run_id)
+        .await
+        .map_err(|err| anyhow!("{err}"))?;
+    println!(
+        "expanded: {} discoverable, {} in scope, {} enqueued",
+        report.discoverable, report.within_scope, report.enqueued
+    );
+    loop {
+        let batch = service
+            .process_batch(&run_id, None)
+            .await
+            .map_err(|err| anyhow!("{err}"))?;
+        println!(
+            "batch: fetched {} · frontier {} · stopped {:?}",
+            batch.fetched, batch.frontier_remaining, batch.stopped
+        );
+        if !batch.needs_more {
+            println!(
+                "run finished: done={} stopped={:?}",
+                batch.done, batch.stopped
+            );
+            break;
+        }
+        if batch.retry_after_s > 0 {
+            tokio::time::sleep(Duration::from_secs(batch.retry_after_s.min(300))).await;
+        }
+    }
+    Ok(())
+}
+
+async fn crawl_status(config_path: Option<&Path>, seed: Option<String>) -> Result<()> {
+    let service = open_crawl_service(config_path, false).await?;
+    let status = service.status().await.map_err(|err| anyhow!("{err}"))?;
+    println!("crawler enabled: {}", status.enabled);
+    for seed in status
+        .seeds
+        .iter()
+        .filter(|item| seed.as_deref().is_none_or(|want| item.id.as_str() == want))
+    {
+        let run = status
+            .runs
+            .iter()
+            .find(|run| run.seed_id.as_deref() == Some(seed.id.as_str()));
+        println!(
+            "seed {} · {} · {}{}",
+            seed.id,
+            seed.name,
+            seed.kind.as_str(),
+            if seed.paused { " · paused" } else { "" }
+        );
+        if let Some(run) = run {
+            println!(
+                "  run {}: {} · {} pages · {} bytes · stopped {:?}",
+                run.id, run.status, run.pages, run.bytes, run.stopped_reason
+            );
+        }
+    }
+    for host in &status.hosts {
+        println!(
+            "host {} · robots {} · delay {}ms · failures {} · bytes today {}",
+            host.host,
+            host.robots_status.as_deref().unwrap_or("unknown"),
+            host.crawl_delay_ms.unwrap_or(0),
+            host.consecutive_failures,
+            host.bytes_today
+        );
+    }
+    Ok(())
+}
+
+async fn crawl_set_paused(config_path: Option<&Path>, seed_id: &str, paused: bool) -> Result<()> {
+    let service = open_crawl_service(config_path, false).await?;
+    service
+        .set_seed_paused(seed_id, paused)
+        .await
+        .map_err(|err| anyhow!("{err}"))?;
+    println!(
+        "seed {seed_id}: {}",
+        if paused { "paused" } else { "resumed" }
+    );
+    Ok(())
+}
+
+async fn crawl_export(config_path: Option<&Path>, run_id: &str, out: &Path) -> Result<()> {
+    let service = open_crawl_service(config_path, false).await?;
+    let bytes = service
+        .export_warc(run_id, out)
+        .await
+        .map_err(|err| anyhow!("{err}"))?;
+    println!("wrote {bytes} bytes to {}", out.display());
+    Ok(())
+}
+
+async fn crawl_list_urls(
+    config_path: Option<&Path>,
+    run_id: &str,
+    state: Option<String>,
+) -> Result<()> {
+    let service = open_crawl_service(config_path, false).await?;
+    let state = match state.as_deref() {
+        Some(value) => Some(
+            value
+                .parse::<FrontierState>()
+                .map_err(|err| anyhow!("{err}"))?,
+        ),
+        None => None,
+    };
+    let rows = service
+        .list_urls(run_id, state, 10_000)
+        .await
+        .map_err(|err| anyhow!("{err}"))?;
+    for row in rows {
+        println!(
+            "{}\t{}\t{}\t{}",
+            row.state.as_str(),
+            row.depth,
+            row.url_key,
+            row.url
+        );
+    }
+    Ok(())
 }
 
 async fn import_dir_cmd(

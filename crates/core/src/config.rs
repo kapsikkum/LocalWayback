@@ -93,6 +93,8 @@ pub struct Config {
     pub torrents: TorrentsConfig,
     #[serde(default)]
     pub wayback: WaybackConfig,
+    #[serde(default)]
+    pub crawl: CrawlConfig,
 }
 
 impl Config {
@@ -171,6 +173,7 @@ impl Config {
         self.git.validate()?;
         self.torrents.validate()?;
         self.wayback.validate()?;
+        self.crawl.validate()?;
         if !self.auth.enabled && !self.bind_addr()?.ip().is_loopback() {
             return Err(CoreError::Config(format!(
                 "auth.enabled = false is only allowed on a loopback bind; \
@@ -1213,6 +1216,215 @@ impl WaybackConfig {
         }
         Ok(())
     }
+}
+
+/// Politeness, scope and storage limits for the live crawler (§8.5).
+///
+/// The crawler is **off by default**. With `enabled = false` the job handlers
+/// refuse to run and the admin page says so; nothing else in the system depends
+/// on it, so a default install never makes an outbound crawl request.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct CrawlConfig {
+    pub enabled: bool,
+    /// `None` builds `LocalWayback/<version> (+<operator_contact>)`.
+    pub user_agent: Option<String>,
+    /// Contact address placed in the User-Agent and the optional `From:` header.
+    pub operator_contact: String,
+    /// Send an RFC 7231 `From:` header as well as the User-Agent.
+    pub from_header: Option<String>,
+    /// Maximum in-flight fetches across all hosts.
+    pub global_concurrency: usize,
+    /// Fetches a single `crawl_run` batch may run at once.
+    pub fetch_concurrency: usize,
+    /// Concurrent fetches per host (PLAN §8.5.3 caps this at 2).
+    pub per_host_concurrency: usize,
+    /// Minimum gap between requests to one host, before `Crawl-delay`.
+    pub default_delay_ms: u64,
+    /// URLs claimed per `crawl_run` job batch.
+    pub batch_urls: usize,
+    /// Wall-clock ceiling for one batch before it requeues itself.
+    pub batch_seconds: u64,
+    pub connect_timeout_secs: u64,
+    pub request_timeout_secs: u64,
+    pub body_idle_timeout_secs: u64,
+    pub max_redirects: usize,
+    /// Largest individual response body kept.
+    pub max_object_bytes: u64,
+    /// Rotate a WARC segment once it would exceed this size.
+    pub warc_max_bytes: u64,
+    pub robots_ttl_hours: u64,
+    /// How long a host is deferred after a robots.txt 5xx or timeout.
+    pub robots_defer_minutes: u64,
+    pub circuit_failures: u32,
+    pub circuit_429s: u32,
+    pub circuit_cooldown_minutes: u64,
+    /// Per-host byte budget for one UTC day.
+    pub max_host_bytes_per_day: u64,
+    /// Pages fetched from one host in a single run before it is deferred.
+    pub max_pages_per_host: u64,
+    /// Optional local-time window, e.g. `"02:00-06:00"`.
+    pub crawl_window: Option<String>,
+    /// Private/loopback targets are only reachable when this is true **and**
+    /// the host appears in `private_allowlist`.
+    pub allow_private_targets: bool,
+    pub private_allowlist: Vec<String>,
+    /// Extra query parameters stripped at canonicalisation time.
+    pub tracking_params: Vec<String>,
+    /// Store each response payload as its own blob (opt-in, PLAN §8.5.5).
+    pub store_payload_blobs: bool,
+}
+
+impl Default for CrawlConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            user_agent: None,
+            operator_contact: String::new(),
+            from_header: None,
+            global_concurrency: 8,
+            fetch_concurrency: 8,
+            per_host_concurrency: 2,
+            default_delay_ms: 1_000,
+            batch_urls: 50,
+            batch_seconds: 60,
+            connect_timeout_secs: 10,
+            request_timeout_secs: 60,
+            body_idle_timeout_secs: 30,
+            max_redirects: 5,
+            max_object_bytes: 256 * 1024 * 1024,
+            warc_max_bytes: 1024 * 1024 * 1024,
+            robots_ttl_hours: 24,
+            robots_defer_minutes: 30,
+            circuit_failures: 5,
+            circuit_429s: 3,
+            circuit_cooldown_minutes: 30,
+            max_host_bytes_per_day: 1024 * 1024 * 1024,
+            max_pages_per_host: 500,
+            crawl_window: None,
+            allow_private_targets: false,
+            private_allowlist: Vec::new(),
+            tracking_params: Vec::new(),
+            store_payload_blobs: false,
+        }
+    }
+}
+
+impl CrawlConfig {
+    fn validate(&self) -> Result<()> {
+        if self.global_concurrency == 0 || self.global_concurrency > 64 {
+            return Err(CoreError::Config(
+                "crawl.global_concurrency must be between 1 and 64".to_string(),
+            ));
+        }
+        if self.fetch_concurrency == 0 || self.fetch_concurrency > self.global_concurrency {
+            return Err(CoreError::Config(
+                "crawl.fetch_concurrency must be 1..=crawl.global_concurrency".to_string(),
+            ));
+        }
+        if !(1..=4).contains(&self.per_host_concurrency) {
+            return Err(CoreError::Config(
+                "crawl.per_host_concurrency must be between 1 and 4".to_string(),
+            ));
+        }
+        if self.default_delay_ms < 250 {
+            return Err(CoreError::Config(
+                "crawl.default_delay_ms must be at least 250".to_string(),
+            ));
+        }
+        if self.batch_urls == 0 || self.batch_urls > 1_000 {
+            return Err(CoreError::Config(
+                "crawl.batch_urls must be between 1 and 1000".to_string(),
+            ));
+        }
+        if self.batch_seconds == 0 || self.batch_seconds > 3_600 {
+            return Err(CoreError::Config(
+                "crawl.batch_seconds must be between 1 and 3600".to_string(),
+            ));
+        }
+        if self.request_timeout_secs == 0 || self.connect_timeout_secs == 0 {
+            return Err(CoreError::Config(
+                "crawl timeouts must be greater than zero".to_string(),
+            ));
+        }
+        if self.max_object_bytes == 0 {
+            return Err(CoreError::Config(
+                "crawl.max_object_bytes must be greater than zero".to_string(),
+            ));
+        }
+        if self.max_pages_per_host == 0 {
+            return Err(CoreError::Config(
+                "crawl.max_pages_per_host must be greater than zero".to_string(),
+            ));
+        }
+        if self.warc_max_bytes < 1024 * 1024 {
+            return Err(CoreError::Config(
+                "crawl.warc_max_bytes must be at least 1 MiB".to_string(),
+            ));
+        }
+        if !(1..=168).contains(&self.robots_ttl_hours) {
+            return Err(CoreError::Config(
+                "crawl.robots_ttl_hours must be between 1 and 168".to_string(),
+            ));
+        }
+        if let Some(window) = &self.crawl_window {
+            parse_crawl_window(window).ok_or_else(|| {
+                CoreError::Config(format!("crawl.crawl_window {window:?} must be HH:MM-HH:MM"))
+            })?;
+        }
+        if self.allow_private_targets && self.private_allowlist.is_empty() {
+            return Err(CoreError::Config(
+                "crawl.allow_private_targets requires an explicit crawl.private_allowlist"
+                    .to_string(),
+            ));
+        }
+        if let Some(from) = &self.from_header
+            && (from.contains('\r') || from.contains('\n'))
+        {
+            return Err(CoreError::Config(
+                "crawl.from_header must not contain newlines".to_string(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// The User-Agent sent to every host. Never a spoofed browser UA.
+    pub fn user_agent(&self) -> String {
+        if let Some(ua) = &self.user_agent
+            && !ua.trim().is_empty()
+        {
+            return ua.clone();
+        }
+        let contact = self.operator_contact.trim();
+        if contact.is_empty() {
+            concat!(
+                "LocalWayback/",
+                env!("CARGO_PKG_VERSION"),
+                " (+contact not configured)"
+            )
+            .to_string()
+        } else {
+            format!("LocalWayback/{} (+{contact})", env!("CARGO_PKG_VERSION"))
+        }
+    }
+
+    /// Parsed local-time crawl window as `(start_minutes, end_minutes)`.
+    pub fn window_minutes(&self) -> Option<(u16, u16)> {
+        self.crawl_window.as_deref().and_then(parse_crawl_window)
+    }
+}
+
+/// Parse `"HH:MM-HH:MM"` into minutes after midnight. A window that crosses
+/// midnight (e.g. `23:00-03:00`) is represented with `end < start`.
+pub fn parse_crawl_window(value: &str) -> Option<(u16, u16)> {
+    let (start, end) = value.trim().split_once('-')?;
+    let parse = |part: &str| -> Option<u16> {
+        let (hour, minute) = part.trim().split_once(':')?;
+        let hour: u16 = hour.parse().ok()?;
+        let minute: u16 = minute.parse().ok()?;
+        (hour < 24 && minute < 60).then_some(hour * 60 + minute)
+    };
+    Some((parse(start)?, parse(end)?))
 }
 
 /// Resumable upload limits.

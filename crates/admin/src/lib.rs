@@ -8,13 +8,13 @@ pub mod api;
 pub mod backups;
 pub mod commands;
 pub mod config;
+pub mod crawl;
 pub mod error;
 pub mod jobs;
 pub mod logs;
 pub mod queries;
 pub mod state;
 pub mod takedowns;
-
 pub use api::router;
 pub use error::{AdminError, Result};
 pub use jobs::register_admin_jobs;

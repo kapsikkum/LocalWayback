@@ -1726,6 +1726,7 @@ dependencies = [
  "hex",
  "http-body-util",
  "localwayback-core",
+ "localwayback-crawl",
  "localwayback-storage",
  "parking_lot",
  "serde",
@@ -1788,6 +1789,7 @@ dependencies = [
  "localwayback-app",
  "localwayback-auth",
  "localwayback-core",
+ "localwayback-crawl",
  "localwayback-export",
  "localwayback-git",
  "localwayback-ia",
@@ -1821,6 +1823,38 @@ dependencies = [
  "toml",
  "tracing",
  "ulid",
+]
+
+[[package]]
+name = "localwayback-crawl"
+version = "0.4.0"
+dependencies = [
+ "async-trait",
+ "blake3",
+ "bytes",
+ "flate2",
+ "futures",
+ "hex",
+ "libc",
+ "localwayback-core",
+ "localwayback-ia",
+ "localwayback-ingest",
+ "localwayback-storage",
+ "parking_lot",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "sqlx",
+ "tempfile",
+ "thiserror",
+ "time",
+ "tokio",
+ "tokio-stream",
+ "tokio-util",
+ "tracing",
+ "ulid",
+ "url",
 ]
 
 [[package]]
@@ -2084,6 +2118,7 @@ dependencies = [
  "localwayback-app",
  "localwayback-auth",
  "localwayback-core",
+ "localwayback-crawl",
  "localwayback-export",
  "localwayback-git",
  "localwayback-ia",

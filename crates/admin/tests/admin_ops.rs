@@ -8,10 +8,10 @@ use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode, header};
 use localwayback_admin::{Actor, AdminState, takedowns};
 use localwayback_core::Access;
-use localwayback_core::repos::audit;
 use localwayback_core::config::{Config, DatabaseConfig, SecretString};
 use localwayback_core::db;
 use localwayback_core::jobs::JobQueue;
+use localwayback_core::repos::audit;
 use localwayback_core::repos::blobs::{self, NewBlob};
 use localwayback_core::repos::items::{self, NewItem};
 use localwayback_core::repos::replicas;
@@ -452,7 +452,10 @@ async fn takedown_tombstones_every_item_sharing_the_blob_in_one_transaction() {
         .find(|row| row.action == "takedown.apply")
         .expect("apply audit row");
     let detail = apply.detail_json.clone().unwrap_or_default();
-    assert!(detail.contains(&first) && detail.contains(&second), "{detail}");
+    assert!(
+        detail.contains(&first) && detail.contains(&second),
+        "{detail}"
+    );
 }
 
 #[tokio::test]
@@ -473,7 +476,9 @@ async fn takedown_audit_rows_name_the_signed_in_actor() {
     )
     .await
     .expect("create");
-    takedowns::apply(&jane, &record.id, None).await.expect("apply");
+    takedowns::apply(&jane, &record.id, None)
+        .await
+        .expect("apply");
 
     let applied = takedowns::get(&env.pool, &record.id).await.expect("get");
     assert_eq!(applied.decided_by.as_deref(), Some("jane"));

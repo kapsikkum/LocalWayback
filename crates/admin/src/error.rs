@@ -36,6 +36,8 @@ pub enum AdminError {
     Storage(#[from] StorageError),
     #[error("core error: {0}")]
     Core(#[from] CoreError),
+    #[error("crawl error: {0}")]
+    Crawl(#[from] localwayback_crawl::CrawlError),
     #[error("serialisation error: {0}")]
     Json(#[from] serde_json::Error),
 }
@@ -48,6 +50,12 @@ impl AdminError {
             Self::Conflict(_) => StatusCode::CONFLICT,
             Self::Disabled => StatusCode::NOT_FOUND,
             Self::NoJobQueue | Self::NoStorage | Self::NoConfig => StatusCode::SERVICE_UNAVAILABLE,
+            Self::Crawl(err) => match err {
+                localwayback_crawl::CrawlError::Disabled => StatusCode::CONFLICT,
+                localwayback_crawl::CrawlError::SeedNotFound(_)
+                | localwayback_crawl::CrawlError::RunNotFound(_) => StatusCode::NOT_FOUND,
+                _ => StatusCode::UNPROCESSABLE_ENTITY,
+            },
             Self::Database(_) | Self::Storage(_) | Self::Core(_) | Self::Json(_) => {
                 StatusCode::INTERNAL_SERVER_ERROR
             }
@@ -60,6 +68,7 @@ impl AdminError {
             Self::Invalid(_) => "Invalid Input",
             Self::Conflict(_) => "Conflict",
             Self::NoJobQueue | Self::NoStorage | Self::NoConfig => "Unavailable",
+            Self::Crawl(_) => "Crawl Error",
             Self::Database(_) | Self::Storage(_) | Self::Core(_) | Self::Json(_) => "Internal",
         }
     }

@@ -38,10 +38,7 @@ pub struct CollectionSummary {
 }
 
 /// Collections with live membership counts, ordered by name.
-pub async fn list_with_counts(
-    pool: &SqlitePool,
-    access: Access,
-) -> Result<Vec<CollectionSummary>> {
+pub async fn list_with_counts(pool: &SqlitePool, access: Access) -> Result<Vec<CollectionSummary>> {
     let sql = format!(
         "SELECT c.id, c.parent_id, c.slug, c.name, c.description, c.default_tier,
                 c.visibility, c.created_at, c.updated_at,
@@ -54,8 +51,8 @@ pub async fn list_with_counts(
         access.item_clause("i", true)
     );
     let rows = sqlx::query_as::<_, CollectionSummary>(&sql)
-    .fetch_all(pool)
-    .await?;
+        .fetch_all(pool)
+        .await?;
     Ok(rows)
 }
 
