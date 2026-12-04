@@ -4,6 +4,19 @@ Short, honest operational notes for a single-operator LocalWayback instance.
 Commands assume the binary is on `PATH` and `$LW_CONFIG` (or
 `/etc/localwayback/config.toml`) points at the running configuration.
 
+## Release gate
+
+Run the same checks locally and in CI:
+
+```sh
+nix develop -c ./scripts/check.sh
+```
+
+It runs `cargo fmt --check`, `clippy -D warnings`, the full test suite,
+`cargo deny check` and, when an instance is reachable at `$BASE`, the fixture
+data audit. The GitHub workflow in `.github/workflows/ci.yml` invokes the same
+script on a clean machine.
+
 ## Backups
 
 The admin screen `Admin → Backups` has one real action: **Backup now**. It runs

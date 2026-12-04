@@ -1,21 +1,17 @@
 #!/usr/bin/env bash
 # Release gate: formatting, lints, tests, dependency policy and a live
-# fixture-data audit. Run from the repository root.
+# fixture-data audit. Run through the pinned toolchain:
 #
-#   ./scripts/check.sh
+#   nix develop -c ./scripts/check.sh
 #
-# Everything runs inside `nix develop` so the pinned toolchain is used.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
-nix develop -c bash -c '
-set -euo pipefail
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo deny check
-'
 
 # The live audit needs a running instance. Skip it when BASE is not reachable
 # rather than failing in a checkout with no demo server.
