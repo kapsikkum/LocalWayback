@@ -46,9 +46,11 @@ pub async fn list_with_counts(pool: &SqlitePool, access: Access) -> Result<Vec<C
          FROM collections c
          LEFT JOIN item_collections ic ON ic.collection_id = c.id
          LEFT JOIN items i ON i.id = ic.item_id AND {}
+         WHERE {}
          GROUP BY c.id
          ORDER BY c.name ASC, c.id ASC",
-        access.item_clause("i", true)
+        access.item_clause("i", true),
+        access.collection_clause("c")
     );
     let rows = sqlx::query_as::<_, CollectionSummary>(&sql)
         .fetch_all(pool)
@@ -108,6 +110,42 @@ pub async fn create(
         )),
         Err(err) => Err(CoreError::Database(err)),
     }
+}
+
+pub async fn get_visible(
+    pool: &SqlitePool,
+    id: &str,
+    access: Access,
+) -> Result<Option<CollectionRecord>> {
+    let sql = format!(
+        "SELECT id, parent_id, slug, name, description, default_tier, rules_json,
+                visibility, created_at, updated_at
+         FROM collections WHERE id = ? AND {}",
+        access.collection_clause("")
+    );
+    let row = sqlx::query_as::<_, CollectionRecord>(&sql)
+        .bind(id)
+        .fetch_optional(pool)
+        .await?;
+    Ok(row)
+}
+
+pub async fn get_visible_by_slug(
+    pool: &SqlitePool,
+    slug: &str,
+    access: Access,
+) -> Result<Option<CollectionRecord>> {
+    let sql = format!(
+        "SELECT id, parent_id, slug, name, description, default_tier, rules_json,
+                visibility, created_at, updated_at
+         FROM collections WHERE slug = ? AND {}",
+        access.collection_clause("")
+    );
+    let row = sqlx::query_as::<_, CollectionRecord>(&sql)
+        .bind(slug)
+        .fetch_optional(pool)
+        .await?;
+    Ok(row)
 }
 
 pub async fn get(pool: &SqlitePool, id: &str) -> Result<Option<CollectionRecord>> {
@@ -275,6 +313,37 @@ pub async fn would_cycle(pool: &SqlitePool, id: &str, parent_id: &str) -> Result
         .flatten();
     }
     Ok(false)
+}
+
+pub async fn list_visible(pool: &SqlitePool, access: Access) -> Result<Vec<CollectionRecord>> {
+    let sql = format!(
+        "SELECT id, parent_id, slug, name, description, default_tier, rules_json,
+                visibility, created_at, updated_at
+         FROM collections WHERE {} ORDER BY name ASC, id ASC",
+        access.collection_clause("")
+    );
+    let rows = sqlx::query_as::<_, CollectionRecord>(&sql)
+        .fetch_all(pool)
+        .await?;
+    Ok(rows)
+}
+
+pub async fn children_with_visibility(
+    pool: &SqlitePool,
+    parent_id: Option<&str>,
+    access: Access,
+) -> Result<Vec<CollectionRecord>> {
+    let clause = access.collection_clause("");
+    let sql = format!(
+        "SELECT id, parent_id, slug, name, description, default_tier, rules_json,
+                visibility, created_at, updated_at
+         FROM collections WHERE parent_id IS ? AND {clause} ORDER BY name"
+    );
+    let rows = sqlx::query_as::<_, CollectionRecord>(&sql)
+        .bind(parent_id)
+        .fetch_all(pool)
+        .await?;
+    Ok(rows)
 }
 
 pub async fn children(pool: &SqlitePool, parent_id: Option<&str>) -> Result<Vec<CollectionRecord>> {

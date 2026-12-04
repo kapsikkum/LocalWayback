@@ -353,3 +353,38 @@ async fn sql_clause_and_row_predicate_agree() {
         }
     }
 }
+
+#[tokio::test]
+async fn private_collection_is_hidden_from_public_lists() {
+    let (_dir, pool) = pool().await;
+    let id = collections::create(&pool, "secret", "Secret", None, None)
+        .await
+        .expect("collection");
+    sqlx::query("UPDATE collections SET visibility = 'private' WHERE id = ?")
+        .bind(&id)
+        .execute(&pool)
+        .await
+        .expect("visibility");
+
+    let public = collections::list_with_counts(&pool, localwayback_core::Access::PUBLIC)
+        .await
+        .expect("public list");
+    assert!(public.iter().all(|row| row.id != id));
+    assert!(
+        collections::get_visible_by_slug(&pool, "secret", localwayback_core::Access::PUBLIC)
+            .await
+            .expect("slug")
+            .is_none()
+    );
+
+    let privileged = collections::list_with_counts(&pool, localwayback_core::Access::PRIVILEGED)
+        .await
+        .expect("privileged list");
+    assert!(privileged.iter().any(|row| row.id == id));
+    assert!(
+        collections::get_visible_by_slug(&pool, "secret", localwayback_core::Access::PRIVILEGED)
+            .await
+            .expect("slug")
+            .is_some()
+    );
+}

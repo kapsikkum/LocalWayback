@@ -1014,10 +1014,10 @@ async fn collection_page(
     Query(query): Query<ThemeQuery>,
 ) -> Response {
     let result: Result<_, localwayback_core::CoreError> = async {
-        let found = collections::get_by_slug(&state.pool, &slug).await?;
+        let found = collections::get_visible_by_slug(&state.pool, &slug, access).await?;
         let found = match found {
             Some(found) => found,
-            None => match collections::get(&state.pool, &slug).await? {
+            None => match collections::get_visible(&state.pool, &slug, access).await? {
                 Some(found) => found,
                 None => return Ok(None),
             },

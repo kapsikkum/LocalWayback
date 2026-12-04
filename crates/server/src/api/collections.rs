@@ -26,14 +26,15 @@ pub struct CollectionList {
 
 pub async fn list(
     State(state): State<Arc<AppState>>,
+    Viewer(access): Viewer,
     Query(query): Query<ListQuery>,
 ) -> ApiResult<Json<CollectionList>> {
     let collections = match query.parent.as_deref() {
         Some(value) if !value.is_empty() => {
             let parent = resolve_collection(&state.pool, value).await?;
-            collections::children(&state.pool, Some(&parent)).await?
+            collections::children_with_visibility(&state.pool, Some(&parent), access).await?
         }
-        _ => collections::list(&state.pool).await?,
+        _ => collections::list_visible(&state.pool, access).await?,
     };
     Ok(Json(CollectionList { collections }))
 }
@@ -91,10 +92,10 @@ pub async fn detail(
     Viewer(access): Viewer,
     Path(id): Path<String>,
 ) -> ApiResult<Json<CollectionDetail>> {
-    let collection = collections::get(&state.pool, &id)
+    let collection = collections::get_visible(&state.pool, &id, access)
         .await?
         .ok_or_else(|| ApiError::not_found(format!("collection {id}")))?;
-    let children = collections::children(&state.pool, Some(&id)).await?;
+    let children = collections::children_with_visibility(&state.pool, Some(&id), access).await?;
     let item_count = collections::item_count(&state.pool, &id, access).await?;
     Ok(Json(CollectionDetail {
         collection,

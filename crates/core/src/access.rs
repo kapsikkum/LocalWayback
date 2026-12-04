@@ -71,6 +71,21 @@ impl Access {
         )
     }
 
+    /// SQL boolean expression over a `collections` table (or alias). A
+    /// public caller never sees a collection marked `private`; privileged
+    /// callers see every collection.
+    pub fn collection_clause(self, alias: &str) -> String {
+        if self.privileged {
+            return "1 = 1".to_string();
+        }
+        let p = if alias.is_empty() {
+            String::new()
+        } else {
+            format!("{alias}.")
+        };
+        format!("{p}visibility <> 'private'")
+    }
+
     /// True when the live row is readable by ID. Ignores `deleted_at` so the
     /// takedown tombstone page can apply the same visibility rules.
     pub fn can_read_state(self, item: &ItemRecord) -> bool {

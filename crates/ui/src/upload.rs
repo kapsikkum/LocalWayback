@@ -105,6 +105,7 @@ fn render(
 
 async fn fallback_upload(
     State(state): State<Arc<AppState>>,
+    Viewer(access): Viewer,
     headers: HeaderMap,
     mut multipart: Multipart,
 ) -> Response {
@@ -229,7 +230,8 @@ async fn fallback_upload(
             "collection" => {
                 let value = field.text().await.unwrap_or_default();
                 if !value.trim().is_empty() {
-                    match collections::get_by_slug(&state.pool, value.trim()).await {
+                    match collections::get_visible_by_slug(&state.pool, value.trim(), access).await
+                    {
                         Ok(Some(found)) => collection_id = Some(found.id),
                         Ok(None) => {
                             if let Some(path) = &temp_path {
