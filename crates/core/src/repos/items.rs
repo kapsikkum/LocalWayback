@@ -252,6 +252,24 @@ pub async fn update(
     get(pool, id).await
 }
 
+/// Item counts and bytes by origin inside one collection.
+pub async fn count_by_origin_in_collection(
+    pool: &SqlitePool,
+    collection_id: &str,
+) -> Result<Vec<OriginStat>> {
+    let rows = sqlx::query_as::<_, OriginStat>(
+        "SELECT i.origin, COUNT(*) AS count, COALESCE(SUM(i.size_bytes), 0) AS bytes
+         FROM items i
+         JOIN item_collections ic ON ic.item_id = i.id
+         WHERE ic.collection_id = ? AND i.deleted_at IS NULL
+         GROUP BY i.origin ORDER BY count DESC, i.origin ASC",
+    )
+    .bind(collection_id)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows)
+}
+
 /// Cursor-paginated item listing with Phase 2 filters.
 pub async fn list(
     pool: &SqlitePool,
@@ -347,6 +365,25 @@ pub async fn list_by_collection(
         .bind(offset)
         .fetch_all(pool)
         .await?;
+    Ok(rows)
+}
+
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct OriginStat {
+    pub origin: String,
+    pub count: i64,
+    pub bytes: i64,
+}
+
+/// Item counts and stored bytes grouped by origin.
+pub async fn count_by_origin(pool: &SqlitePool) -> Result<Vec<OriginStat>> {
+    let rows = sqlx::query_as::<_, OriginStat>(
+        "SELECT origin, COUNT(*) AS count, COALESCE(SUM(size_bytes), 0) AS bytes
+         FROM items WHERE deleted_at IS NULL
+         GROUP BY origin ORDER BY count DESC, origin ASC",
+    )
+    .fetch_all(pool)
+    .await?;
     Ok(rows)
 }
 

@@ -1,0 +1,101 @@
+{% extends "base.html" %}
+{% block title %}Archive · LocalWayback{% endblock %}
+{% import "partials/ui.html" as ui %}
+{% block content %}
+
+<div class="page-head">
+  <div>
+    <h1 class="t-title">Archive</h1>
+    <p class="lede">{{ stats.items }} items, {{ stats.bytes }} stored, {{ stats.captures }} web captures and {{ stats.repos }} mirrored repositories, held on {{ stats.tiers }} storage tiers.</p>
+  </div>
+  <div class="row">
+    <a class="btn" href="/ingest"><svg class="i"><use href="#i-download"/></svg>Ingest from Internet Archive</a>
+    <a class="btn btn-primary" href="/upload"><svg class="i"><use href="#i-upload"/></svg>Upload</a>
+  </div>
+</div>
+
+<section class="panel" aria-label="Search">
+  <div class="panel-b stack">
+    <form class="row-3" action="/search" role="search">
+      <div class="input-wrap lg grow"><svg class="i"><use href="#i-search"/></svg><input class="input input-lg" type="search" name="q" placeholder="Search titles, descriptions, tags and collections" aria-label="Search the archive"></div>
+      <button class="btn btn-primary btn-lg" type="submit">Search</button>
+    </form>
+    <div class="row-wrap t-sm t-2">
+      <span>Browse by origin</span>
+      {% for origin in origins %}<a class="chip" href="/search?origin={{ origin.key }}"><span class="ns">origin:</span>{{ origin.label }} <span class="mono dim">{{ origin.count_label }}</span></a>{% endfor %}
+    </div>
+  </div>
+</section>
+
+<div class="cols-aside mt-6">
+<div class="stack-lg">
+
+<section aria-labelledby="h-coll">
+  <h2 class="section-title" id="h-coll">Collections <span class="t-xs">{% if collections.len() > 0 %}showing {{ collections.len() }}{% else %}none yet{% endif %} · <a href="/collections">All collections</a></span></h2>
+  {% if collections.len() == 0 %}
+  <div class="panel"><div class="panel-b t-sm t-2">No collections yet. Create one through the API or attach an item to an existing collection.</div></div>
+  {% else %}
+  <div class="grid-3">
+    {% for collection in collections %}
+    <a class="collection-card" href="/collections/{{ collection.slug }}">
+      <div class="spread"><h3>{{ collection.name }}</h3><svg class="i"><use href="#i-folder"/></svg></div>
+      <p>{% if collection.description != "" %}{{ collection.description }}{% else %}No description yet.{% endif %}</p>
+      <div class="counts"><span>{{ collection.count_label }} items</span><span>{{ collection.bytes_label }}</span></div>
+    </a>
+    {% endfor %}
+  </div>
+  {% endif %}
+</section>
+
+<section aria-labelledby="h-recent">
+  <h2 class="section-title" id="h-recent">Recently added <span class="t-xs"><a href="/search">Search all items</a></span></h2>
+  {% if recent.len() == 0 %}
+  <div class="panel"><div class="panel-b t-sm t-2">The archive is empty. Upload a file or run <span class="mono">localwayback import dir</span>.</div></div>
+  {% else %}
+  <div class="grid-cards">
+    {% for item in recent %}
+    <a class="card-item o-{{ item.origin }}" href="/items/{{ item.id }}">
+      <div class="thumb-box md"><svg class="thumb"><use href="#{{ item.media_icon }}"/></svg></div>
+      <div><h3>{{ item.title }}</h3><div class="meta">{{ item.media_label }} · {{ item.mime }} · {{ item.size }} · added {{ item.added }}</div></div>
+      <div class="foot"><span class="origin o-{{ item.origin }}">{{ item.origin_label }}</span><span class="status s-{{ item.verified_css }}">{{ item.verified_label }}</span></div>
+    </a>
+    {% endfor %}
+  </div>
+  {% endif %}
+</section>
+
+</div>
+
+<aside class="stack" aria-label="Side panels">
+
+  <section class="panel">
+    <div class="panel-h"><h2><svg class="i"><use href="#i-layers"/></svg>Browse by origin</h2><span class="t-xs t-3">items, bytes</span></div>
+    <div class="panel-b stack-sm">
+      <table class="tbl mt-3"><tbody>
+        {% for origin in origins %}
+        <tr><td class="pl-0"><a href="/search?origin={{ origin.key }}" class="origin o-{{ origin.css }} no-u">{{ origin.label }}</a></td><td class="num">{{ origin.count_label }}</td><td class="num">{{ origin.bytes_label }}</td></tr>
+        {% endfor %}
+      </tbody></table>
+    </div>
+  </section>
+
+  <section class="panel">
+    <div class="panel-h"><h2><svg class="i"><use href="#i-tag"/></svg>Tags</h2><a class="t-xs" href="/search">Search</a></div>
+    <div class="panel-b row-wrap">
+      {% for tag in tags %}<a class="chip" href="/tags/{{ tag.name }}{% if tag.namespace != "" %}{% endif %}">{{ tag.namespace }}{% if tag.namespace != "" %}:{% endif %}{{ tag.value }} <span class="mono dim">{{ tag.count_label }}</span></a>{% endfor %}
+      {% if tags.len() == 0 %}<span class="t-sm t-2">No tags yet.</span>{% endif %}
+    </div>
+  </section>
+
+  <section class="panel">
+    <div class="panel-h"><h2><svg class="i"><use href="#i-hard-drive"/></svg>Held on</h2><a class="t-xs" href="/admin">Storage</a></div>
+    <div class="panel-b stack-sm t-sm">
+      {% for tier in tiers %}
+      <div class="spread"><span class="tier">{{ tier.role }} · {{ tier.name }}</span><span class="t-2">{{ tier.count_label }} present</span></div>
+      {% endfor %}
+    </div>
+  </section>
+
+</aside>
+</div>
+{% endblock %}

@@ -20,6 +20,60 @@ pub struct CollectionRecord {
     pub updated_at: i64,
 }
 
+/// A collection plus its live item count and stored bytes.
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct CollectionSummary {
+    pub id: String,
+    pub parent_id: Option<String>,
+    pub slug: String,
+    pub name: String,
+    pub description: Option<String>,
+    pub default_tier: Option<String>,
+    pub visibility: String,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub count: i64,
+    pub bytes: i64,
+}
+
+/// Collections with live membership counts, ordered by name.
+pub async fn list_with_counts(pool: &SqlitePool) -> Result<Vec<CollectionSummary>> {
+    let rows = sqlx::query_as::<_, CollectionSummary>(
+        "SELECT c.id, c.parent_id, c.slug, c.name, c.description, c.default_tier,
+                c.visibility, c.created_at, c.updated_at,
+                COUNT(i.id) AS count, COALESCE(SUM(i.size_bytes), 0) AS bytes
+         FROM collections c
+         LEFT JOIN item_collections ic ON ic.collection_id = c.id
+         LEFT JOIN items i ON i.id = ic.item_id AND i.deleted_at IS NULL
+         GROUP BY c.id
+         ORDER BY c.name ASC, c.id ASC",
+    )
+    .fetch_all(pool)
+    .await?;
+    Ok(rows)
+}
+
+/// Ancestors from the root down to `id`, following `parent_id`.
+pub async fn ancestors(pool: &SqlitePool, id: &str) -> Result<Vec<CollectionRecord>> {
+    let mut chain = Vec::new();
+    let mut current = get(pool, id).await?;
+    let mut guard = 0;
+    while let Some(collection) = current {
+        let parent = collection.parent_id.clone();
+        chain.push(collection);
+        guard += 1;
+        if guard > 64 {
+            break;
+        }
+        current = match parent {
+            Some(parent) => get(pool, &parent).await?,
+            None => None,
+        };
+    }
+    chain.reverse();
+    Ok(chain)
+}
+
 pub async fn create(
     pool: &SqlitePool,
     slug: &str,

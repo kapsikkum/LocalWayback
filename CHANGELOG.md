@@ -3,6 +3,37 @@
 All notable changes to LocalWayback are recorded here. Phases follow `PLAN.md`
 §16; the tree stays buildable at every entry.
 
+## 0.3.0 — 2026-12-04 (Phase 3)
+
+### Added — UI on the real server
+- Moved `ui/` to `crates/ui` and added `localwayback-ui` to the workspace; the
+  preview binary and standalone workspace table are gone.
+- `localwayback-app` now owns the shared `AppState` (pool, storage router,
+  ingest service, config, job queue, metrics) used by both API and UI.
+- `/`, `/items/{id}`, `/collections`, `/collections/{slug}`, `/tags/{tag}` and
+  `/search` read the live repositories and FTS index. Unknown ids render the
+  shared 404 page with chrome.
+- Fixture-backed screens are isolated in `admin.rs`/`content.rs`
+  (`/admin*`, `/git*`, `/torrents*`, `/web*`, `/ingest`, `/export`).
+- `/upload` uses the chunked API through `/static/upload.js` (CSP-safe, external
+  script) with resume, real progress, duplicate reporting and a streaming
+  multipart fallback for small files.
+
+### Added — downloads
+- `GET|HEAD /api/v1/items/{id}/raw` and `/download` stream through
+  `StorageRouter::get` with single-range support (`206`, `Content-Range`,
+  `Content-Length`, `Accept-Ranges`), `ETag` from BLAKE3, `If-None-Match` 304,
+  `If-Range`, and a sanitised `Content-Disposition`.
+- Dangerous MIME types are forced to attachments; `X-Content-Type-Options:
+  nosniff` is always set. Mid-stream errors abort the body.
+
+### Added — tests
+- Full-app integration test on an ephemeral port: upload via API, item HTML,
+  FTS search with `<mark>`, full/ranged download, conditional request, HEAD,
+  upload page and 404 chrome.
+- Server-side multipart fallback test.
+- Unit coverage for range maths, ETag negotiation and filename header injection.
+
 ## 0.2.0 — 2026-12-04 (Phase 2)
 
 ### Added — ingest and uploads

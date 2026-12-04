@@ -1,0 +1,16 @@
+[package]
+name = "localwayback-app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish = false
+description = "Shared application state for the LocalWayback server and UI"
+
+[dependencies]
+localwayback-core = { path = "../core" }
+localwayback-ingest = { path = "../ingest" }
+localwayback-storage = { path = "../storage" }
+sqlx.workspace = true
+tokio.workspace = true

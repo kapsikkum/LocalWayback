@@ -5,9 +5,7 @@
 //! connection draining.
 
 use std::net::SocketAddr;
-use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use axum::extract::{DefaultBodyLimit, State};
@@ -16,65 +14,17 @@ use axum::middleware;
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
+use localwayback_app::AppState;
 use localwayback_core::config::ServerConfig;
 use localwayback_core::db;
 use localwayback_core::ids::now_ms;
-use localwayback_ingest::IngestService;
-use localwayback_storage::StorageRouter;
 use serde_json::json;
-use sqlx::SqlitePool;
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 use tower_http::limit::RequestBodyLimitLayer;
 use tower_http::timeout::TimeoutLayer;
 use tower_http::trace::TraceLayer;
 use tracing::{debug, info, warn};
-
-/// Shared server state.
-pub struct AppState {
-    pub pool: SqlitePool,
-    pub router: Arc<StorageRouter>,
-    pub ingest: Arc<IngestService>,
-    pub data_dir: PathBuf,
-    pub auth_enabled: bool,
-    pub started_at_ms: i64,
-    pub metrics: Metrics,
-}
-
-impl AppState {
-    pub fn new(
-        pool: SqlitePool,
-        router: Arc<StorageRouter>,
-        ingest: Arc<IngestService>,
-        data_dir: PathBuf,
-        auth_enabled: bool,
-    ) -> Arc<Self> {
-        Arc::new(Self {
-            pool,
-            router,
-            ingest,
-            data_dir,
-            auth_enabled,
-            started_at_ms: now_ms(),
-            metrics: Metrics::default(),
-        })
-    }
-}
-
-#[derive(Default)]
-pub struct Metrics {
-    healthz_requests: AtomicU64,
-    readyz_requests: AtomicU64,
-    metrics_requests: AtomicU64,
-}
-
-impl Metrics {
-    fn total(&self) -> u64 {
-        self.healthz_requests.load(Ordering::Relaxed)
-            + self.readyz_requests.load(Ordering::Relaxed)
-            + self.metrics_requests.load(Ordering::Relaxed)
-    }
-}
 
 /// Runtime limits for the HTTP server.
 #[derive(Debug, Clone)]
@@ -99,12 +49,14 @@ impl ServeSettings {
 
 /// Build the axum application.
 pub fn build_app(state: Arc<AppState>, settings: &ServeSettings) -> Router {
-    Router::new()
+    let api = Router::new()
         .route("/healthz", get(healthz))
         .route("/readyz", get(readyz))
         .route("/metrics", get(metrics))
         .merge(crate::api::router())
-        .with_state(state)
+        .with_state(state.clone());
+    let html = localwayback_ui::router(state);
+    api.merge(html)
         .layer(middleware::from_fn(crate::auth::placeholder))
         .layer(DefaultBodyLimit::max(settings.body_limit_bytes))
         .layer(RequestBodyLimitLayer::new(settings.body_limit_bytes))
@@ -116,10 +68,7 @@ pub fn build_app(state: Arc<AppState>, settings: &ServeSettings) -> Router {
 }
 
 async fn healthz(State(state): State<Arc<AppState>>) -> Response {
-    state
-        .metrics
-        .healthz_requests
-        .fetch_add(1, Ordering::Relaxed);
+    state.metrics.healthz();
     (
         StatusCode::OK,
         [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
@@ -129,10 +78,7 @@ async fn healthz(State(state): State<Arc<AppState>>) -> Response {
 }
 
 async fn readyz(State(state): State<Arc<AppState>>) -> Response {
-    state
-        .metrics
-        .readyz_requests
-        .fetch_add(1, Ordering::Relaxed);
+    state.metrics.readyz();
     let report = state.router.readiness().await;
 
     let tiers: Vec<_> = report
@@ -164,10 +110,7 @@ async fn readyz(State(state): State<Arc<AppState>>) -> Response {
 }
 
 async fn metrics(State(state): State<Arc<AppState>>) -> Response {
-    state
-        .metrics
-        .metrics_requests
-        .fetch_add(1, Ordering::Relaxed);
+    state.metrics.metrics_request();
 
     let db_up = db::health(&state.pool).await.is_ok();
     let uptime = now_ms().saturating_sub(state.started_at_ms) as f64 / 1000.0;
@@ -196,9 +139,9 @@ async fn metrics(State(state): State<Arc<AppState>>) -> Response {
          # HELP localwayback_requests_total Total requests observed (all routes above).\n\
          # TYPE localwayback_requests_total counter\n\
          localwayback_requests_total {total}\n",
-        state.metrics.healthz_requests.load(Ordering::Relaxed),
-        state.metrics.readyz_requests.load(Ordering::Relaxed),
-        state.metrics.metrics_requests.load(Ordering::Relaxed),
+        state.metrics.healthz_total(),
+        state.metrics.readyz_total(),
+        state.metrics.metrics_total(),
         u8::from(db_up),
     );
 
@@ -231,7 +174,7 @@ pub async fn serve(
     if !state.auth_enabled {
         warn!(
             "auth.enabled = false: mutating /api/v1 routes are unauthenticated \
-             (Phase 2 only; middleware slot is ready)"
+             (middleware slot is ready)"
         );
     }
     info!(%addr, "HTTP server listening");
@@ -294,6 +237,7 @@ mod tests {
     use axum::body::Body;
     use axum::http::Request;
     use localwayback_core::config::{Config, DatabaseConfig};
+    use localwayback_storage::StorageRouter;
     use tower::ServiceExt;
 
     async fn state() -> (tempfile::TempDir, Arc<AppState>) {
@@ -322,7 +266,11 @@ mod tests {
             config.uploads.clone(),
         )
         .expect("ingest");
-        (dir, AppState::new(pool, router, ingest, data_dir, false))
+        let config = Arc::new(config);
+        (
+            dir,
+            AppState::new(pool, router, ingest, config, data_dir, false, None),
+        )
     }
 
     #[tokio::test]

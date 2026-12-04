@@ -1,0 +1,34 @@
+[package]
+name = "localwayback-ui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish = false
+description = "LocalWayback server-rendered archive UI"
+
+[dependencies]
+askama.workspace = true
+axum.workspace = true
+bytes.workspace = true
+localwayback-app = { path = "../app" }
+localwayback-core = { path = "../core" }
+localwayback-ingest = { path = "../ingest" }
+localwayback-storage = { path = "../storage" }
+mime_guess.workspace = true
+rust-embed.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+time.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tower.workspace = true
+tower-http.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[dev-dependencies]
+http-body-util = "0.1"
+tempfile.workspace = true
+tower = { workspace = true, features = ["util"] }

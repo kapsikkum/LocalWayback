@@ -22,7 +22,7 @@ use tower_http::set_header::SetResponseHeaderLayer;
 
 use fixture_data::{
     ContentState as Fixtures, GitRepo, Ingest, Issue, Pull, Releases, TorrentDetail, TorrentIndex,
-    Upload, Wiki,
+    Wiki,
 };
 
 /// Static assets owned by this shard. The integrator serves these from the
@@ -103,8 +103,10 @@ pub fn router() -> Router {
         .route("/torrents", get(torrents))
         .route("/torrents/{infohash}", get(torrent))
         .route("/export", get(export))
+        .route("/web", get(web))
+        .route("/web/{timestamp}/{url}", get(web_replay))
+        .route("/web/timemap/{url}", get(timemap))
         .route("/ingest", get(ingest))
-        .route("/upload", get(upload))
         .layer(middleware::from_fn(with_theme))
         .layer(SetResponseHeaderLayer::overriding(
             header::CONTENT_SECURITY_POLICY,
@@ -399,21 +401,64 @@ async fn ingest(
 }
 
 #[derive(Template)]
-#[template(path = "content/upload.html")]
-struct UploadTmpl<'a> {
+#[template(path = "reader/wayback.html")]
+struct WaybackTmpl {
     theme: &'static str,
     nav: &'static str,
-    upload: &'a Upload,
+    capture: WaybackCapture,
 }
 
-async fn upload(
-    State(state): State<Arc<ContentState>>,
-    Extension(Theme(theme)): Extension<Theme>,
-) -> Response {
-    render(UploadTmpl {
+struct WaybackCapture {
+    url: String,
+    title: &'static str,
+    timestamp: String,
+    captured_by: &'static str,
+}
+
+async fn web(Extension(Theme(theme)): Extension<Theme>) -> Response {
+    let capture = crate::fixtures::core::capture();
+    render(WaybackTmpl {
         theme,
-        nav: "ingest",
-        upload: &state.data.upload,
+        nav: "web",
+        capture: WaybackCapture {
+            url: capture.url.to_string(),
+            title: capture.title,
+            timestamp: capture.timestamp.to_string(),
+            captured_by: capture.captured_by,
+        },
+    })
+}
+
+async fn web_replay(
+    Extension(Theme(theme)): Extension<Theme>,
+    Path((timestamp, url)): Path<(String, String)>,
+) -> Response {
+    let capture = crate::fixtures::core::capture();
+    render(WaybackTmpl {
+        theme,
+        nav: "web",
+        capture: WaybackCapture {
+            url,
+            title: capture.title,
+            timestamp,
+            captured_by: capture.captured_by,
+        },
+    })
+}
+
+#[derive(Template)]
+#[template(path = "reader/timemap.html")]
+struct TimemapTmpl {
+    theme: &'static str,
+    nav: &'static str,
+    target: String,
+}
+
+async fn timemap(Extension(Theme(theme)): Extension<Theme>, Path(url): Path<String>) -> Response {
+    render(TimemapTmpl {
+        theme,
+        nav: "web",
+        target: url,
     })
 }
 

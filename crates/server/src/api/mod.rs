@@ -2,6 +2,7 @@
 
 pub mod collections;
 pub mod items;
+pub mod raw;
 pub mod search;
 pub mod tags;
 pub mod uploads;
@@ -137,6 +138,11 @@ pub fn router() -> Router<Arc<AppState>> {
     Router::new()
         .route("/api/v1/items", get(items::list).post(items::create))
         .route("/api/v1/items/{id}", get(items::detail))
+        .route("/api/v1/items/{id}/raw", get(raw::raw).head(raw::raw_head))
+        .route(
+            "/api/v1/items/{id}/download",
+            get(raw::download).head(raw::download_head),
+        )
         .route("/api/v1/items/{id}", patch(items::update))
         .route("/api/v1/items/{id}", delete(items::delete))
         .route("/api/v1/items/{id}/pin", post(items::pin))

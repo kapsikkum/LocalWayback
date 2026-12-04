@@ -134,6 +134,22 @@ pub async fn for_item(pool: &SqlitePool, item_id: &str) -> Result<Vec<TagRecord>
     Ok(rows)
 }
 
+/// Look up one tag by its `namespace:value` form.
+pub async fn get_by_name(
+    pool: &SqlitePool,
+    namespace: &str,
+    value: &str,
+) -> Result<Option<TagRecord>> {
+    let row = sqlx::query_as::<_, TagRecord>(
+        "SELECT id, namespace, value FROM tags WHERE namespace = ? AND value = ?",
+    )
+    .bind(namespace)
+    .bind(value)
+    .fetch_optional(pool)
+    .await?;
+    Ok(row)
+}
+
 pub async fn count(pool: &SqlitePool) -> Result<i64> {
     let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM tags")
         .fetch_one(pool)
@@ -165,6 +181,47 @@ pub async fn list_with_counts(
     .bind(namespace)
     .bind(namespace)
     .bind(limit.clamp(1, 1000))
+    .fetch_all(pool)
+    .await?;
+    Ok(rows)
+}
+
+/// Number of live items carrying a tag.
+pub async fn item_count(pool: &SqlitePool, namespace: &str, value: &str) -> Result<i64> {
+    let count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM item_tags it
+         JOIN tags t ON t.id = it.tag_id
+         JOIN items i ON i.id = it.item_id AND i.deleted_at IS NULL
+         WHERE t.namespace = ? AND t.value = ?",
+    )
+    .bind(namespace)
+    .bind(value)
+    .fetch_one(pool)
+    .await?;
+    Ok(count)
+}
+
+/// Tags that appear on items also carrying `namespace:value`.
+pub async fn co_occurring(
+    pool: &SqlitePool,
+    namespace: &str,
+    value: &str,
+    limit: i64,
+) -> Result<Vec<TagCount>> {
+    let rows = sqlx::query_as::<_, TagCount>(
+        "SELECT t2.namespace, t2.value, COUNT(*) AS count
+         FROM item_tags it1
+         JOIN tags t1 ON t1.id = it1.tag_id
+         JOIN item_tags it2 ON it2.item_id = it1.item_id
+         JOIN tags t2 ON t2.id = it2.tag_id
+         WHERE t1.namespace = ? AND t1.value = ? AND t2.id <> t1.id
+         GROUP BY t2.id, t2.namespace, t2.value
+         ORDER BY count DESC, t2.namespace ASC, t2.value ASC
+         LIMIT ?",
+    )
+    .bind(namespace)
+    .bind(value)
+    .bind(limit.clamp(1, 100))
     .fetch_all(pool)
     .await?;
     Ok(rows)

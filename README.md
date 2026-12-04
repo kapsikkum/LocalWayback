@@ -1,10 +1,11 @@
 # LocalWayback
 
 Self-hosted archive and Wayback Machine in Rust. This tree implements **Phase 0
-through Phase 2** of [`PLAN.md`](PLAN.md): workspace, schema, storage engine,
+through Phase 3** of [`PLAN.md`](PLAN.md): workspace, schema, storage engine,
 job queue, health server, resumable ingest/uploads, item/collection/tag APIs,
-SQLite FTS5 search, tier lifecycle and integrity tooling. Replay, previews and
-the server-rendered UI are later phases (`ui/` is a separate preview crate).
+SQLite FTS5 search, tier lifecycle and integrity tooling, plus the real
+server-rendered reader UI and streamed Range downloads. Replay and previews are
+later phases.
 
 ## Toolchain
 
@@ -91,6 +92,17 @@ as `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY`.
 - **Lifecycle/integrity (Phase 2)**: trash-backed watermark eviction and purge,
   age-based tier migration, scrub sampling with heal, `doctor --fix`
   reconciliation/adoption/quarantine.
+- **Reader UI (Phase 3)**: Askama screens served from `crates/ui` on the same
+  router as the API: archive home, item detail, collections, tags and FTS search
+  all read the live repositories. Fixture-only screens remain isolated in
+  `admin.rs`/`content.rs` for `/admin*`, `/git*`, `/torrents*`, `/web*`, `/ingest`
+  and `/export`.
+- **Range downloads (Phase 3)**: `GET|HEAD /api/v1/items/{id}/raw` and
+  `/download` stream through the storage router with `Range`, `ETag`,
+  `If-None-Match`, `Accept-Ranges`, `Content-Range` and a sanitised
+  `Content-Disposition`. A mid-stream failure aborts the connection.
+- **Upload page (Phase 3)**: `/upload` uses `/static/upload.js` for resumable
+  chunked progress and a streaming multipart fallback for small files.
 
 ### Storage layout
 
@@ -133,7 +145,9 @@ nix develop -c cargo test -p localwayback-testing s3_conformance_when_configured
 ```
 crates/core       errors, config, domain, DB, repositories, jobs, policy
 crates/storage    StorageBackend, LocalFs, S3, factory, router, integrity, jobs
-crates/server     axum health/readiness/metrics, graceful serving
+crates/app        shared AppState: pool, storage router, ingest, config, jobs
+crates/server     axum JSON API, health/readiness/metrics, graceful serving
+crates/ui         Askama reader/admin/content templates and handlers
 crates/ingest     detection, uploads, folder import, ingest transactions
 crates/cli        localwayback binary
 crates/testing    conformance suite, in-memory fake, fault injection, harness
@@ -141,10 +155,11 @@ migrations/       sqlx migrations
 docs/             DECISIONS.md (ADR-lite choices and stubs)
 ```
 
-Dependency direction: `cli → server → storage → core`; `testing → storage →
-core`. Nothing depends on `server`.
+Dependency direction: `cli → server → ui → app → ingest → storage → core`;
+`testing → server → ...`. UI handlers and API handlers share `localwayback-app`'s
+`AppState`.
 
-## HTTP API (Phase 2)
+## HTTP API (Phase 3)
 
 All JSON responses use `/api/v1`. Errors are `application/problem+json`.
 
@@ -157,6 +172,8 @@ All JSON responses use `/api/v1`. Errors are `application/problem+json`.
 | `GET /api/v1/uploads/{id}` | session state (never exposes temp path) |
 | `GET/POST /api/v1/items` | cursor list with filters / small multipart upload |
 | `GET/PATCH/DELETE /api/v1/items/{id}` | detail / metadata patch / soft delete |
+| `GET|HEAD /api/v1/items/{id}/raw` | stream payload inline (safe MIME) with `Range` |
+| `GET|HEAD /api/v1/items/{id}/download` | stream payload as an attachment with `Range` |
 | `POST /api/v1/items/{id}/pin`, `/unpin` | eviction protection |
 | `GET/POST/DELETE /api/v1/items/{id}/tags...` | namespaced tags |
 | `GET/POST/DELETE /api/v1/items/{id}/collections...` | collection membership |
@@ -173,9 +190,9 @@ curl -s -X POST localhost:8420/api/v1/uploads -H 'content-type: application/json
 # then POST /api/v1/uploads/<id>/complete
 ```
 
-`auth.enabled` must stay `false` in Phase 2; `true` fails startup validation.
-With `false`, the server logs a warning and the API is unauthenticated (the
-middleware slot is in place for Phase 3).
+`auth.enabled` must stay `false` until the auth system lands; `true` fails
+startup validation. With `false`, the server logs a warning and mutating routes
+are unauthenticated (the middleware slot is in place).
 
 ## Security notes
 
@@ -190,4 +207,4 @@ middleware slot is in place for Phase 3).
   shutdown draining are enabled in `serve`.
 
 See [`docs/DECISIONS.md`](docs/DECISIONS.md) for the choices made where the plan
-allowed more than one option, and for the deliberate Phase 2 stubs.
+allowed more than one option, and for the deliberate Phase 3 stubs.

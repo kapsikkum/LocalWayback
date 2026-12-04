@@ -73,8 +73,10 @@ async fn harness_with(
         env.pool.clone(),
         env.router.clone(),
         ingest.clone(),
+        Arc::new(env.config.clone()),
         env.config.storage.data_dir.clone(),
         false,
+        None,
     );
     let app = build_app(state, &ServeSettings::from_config(&env.config.server));
     Harness { env, ingest, app }

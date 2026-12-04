@@ -73,7 +73,7 @@ Each area exposes one router constructor:
 pub fn router() -> axum::Router
 ```
 
-- `src/routes.rs` — core/reader router + the app assembly (`app()` merges all routers).
+- `src/routes.rs` — reader router. `src/lib.rs` exposes `router(state)` and merges admin, content and upload.
 - `src/admin.rs` — admin worker.
 - `src/content.rs` — content worker.
 

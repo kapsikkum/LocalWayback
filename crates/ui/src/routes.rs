@@ -1,0 +1,627 @@
+//! Reader routes backed by the real repositories.
+
+use std::sync::Arc;
+use std::time::Instant;
+
+use askama::Template;
+use axum::Router;
+use axum::extract::{Path, Query, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{Html, IntoResponse, Response};
+use axum::routing::get;
+use localwayback_app::AppState;
+use localwayback_core::repos::{blobs, collections, items, replicas, tags};
+use localwayback_core::search::{self, SearchFilter};
+use serde::Deserialize;
+
+use crate::view::{self, ItemView};
+use crate::web::theme;
+
+#[derive(Deserialize)]
+pub struct ThemeQuery {
+    theme: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct SearchQuery {
+    q: Option<String>,
+    offset: Option<i64>,
+    limit: Option<i64>,
+    origin: Option<String>,
+    media_kind: Option<String>,
+    theme: Option<String>,
+}
+
+#[derive(Template)]
+#[template(path = "reader/index.html")]
+struct IndexPage {
+    theme: &'static str,
+    nav: &'static str,
+    stats: view::Stats,
+    recent: Vec<ItemView>,
+    collections: Vec<view::CollectionView>,
+    origins: Vec<view::OriginView>,
+    tiers: Vec<view::TierView>,
+    tags: Vec<view::TagView>,
+}
+
+#[derive(Template)]
+#[template(path = "reader/search.html")]
+struct SearchPage {
+    theme: &'static str,
+    nav: &'static str,
+    search: view::SearchView,
+}
+
+#[derive(Template)]
+#[template(path = "reader/item.html")]
+struct ItemPage {
+    theme: &'static str,
+    nav: &'static str,
+    detail: view::ItemDetail,
+}
+
+#[derive(Template)]
+#[template(path = "reader/collections.html")]
+struct CollectionsPage {
+    theme: &'static str,
+    nav: &'static str,
+    tree: Vec<view::CollectionView>,
+    collections: Vec<view::CollectionView>,
+    recent: Vec<ItemView>,
+    total: String,
+}
+
+#[derive(Template)]
+#[template(path = "reader/collection.html")]
+struct CollectionPage {
+    theme: &'static str,
+    nav: &'static str,
+    detail: view::CollectionDetail,
+}
+
+#[derive(Template)]
+#[template(path = "reader/tag.html")]
+struct TagPage {
+    theme: &'static str,
+    nav: &'static str,
+    tag: view::TagView,
+    items: Vec<ItemView>,
+    related: Vec<view::TagView>,
+}
+
+#[derive(Template)]
+#[template(path = "reader/not_found.html")]
+struct NotFoundPage {
+    theme: &'static str,
+    nav: &'static str,
+    path: String,
+}
+
+pub fn router() -> Router<Arc<AppState>> {
+    Router::new()
+        .route("/", get(index))
+        .route("/search", get(search))
+        .route("/items/{id}", get(item))
+        .route("/collections", get(collections_page))
+        .route("/collections/{slug}", get(collection_page))
+        .route("/tags/{tag}", get(tag_page))
+}
+
+pub fn render<T: Template>(template: T) -> Response {
+    match template.render() {
+        Ok(body) => Html(body).into_response(),
+        Err(err) => {
+            tracing::error!(error = %err, "template rendering failed");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "template rendering failed\n",
+            )
+                .into_response()
+        }
+    }
+}
+
+pub fn not_found(headers: &HeaderMap, requested: Option<&str>, path: String) -> Response {
+    let page = NotFoundPage {
+        theme: theme::resolve(headers, requested),
+        nav: "",
+        path,
+    };
+    let mut response = render(page);
+    *response.status_mut() = StatusCode::NOT_FOUND;
+    response
+}
+
+fn internal(err: impl std::fmt::Display) -> Response {
+    tracing::error!(error = %err, "reader query failed");
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "the archive could not answer this request\n",
+    )
+        .into_response()
+}
+
+async fn index(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Query(query): Query<ThemeQuery>,
+) -> Response {
+    let result: Result<_, localwayback_core::CoreError> = async {
+        let item_count = items::count(&state.pool).await?;
+        let recent = items::list(&state.pool, &Default::default(), None, 8).await?;
+        let all_collections = collections::list_with_counts(&state.pool).await?;
+        let origins = items::count_by_origin(&state.pool).await?;
+        let mut tag_counts = tags::list_with_counts(&state.pool, None, 12).await?;
+        tag_counts.retain(|tag| tag.count > 0);
+        let mut tiers = Vec::new();
+        for tier in &state.config.storage.tiers {
+            let count = replicas::tier_present_count(&state.pool, &tier.name).await?;
+            tiers.push(view::TierView {
+                name: tier.name.clone(),
+                role: tier.role.clone(),
+                count,
+                count_label: view::format_count(count),
+                writable: tier.writable,
+            });
+        }
+        let bytes = blobs::total_bytes(&state.pool).await?;
+        Ok((
+            item_count,
+            recent,
+            all_collections,
+            origins,
+            tag_counts,
+            tiers,
+            bytes,
+        ))
+    }
+    .await;
+
+    let (item_count, recent, all_collections, origins, tag_counts, tiers, bytes) = match result {
+        Ok(values) => values,
+        Err(err) => return internal(err),
+    };
+
+    let mut collections: Vec<view::CollectionView> = all_collections
+        .iter()
+        .map(view::CollectionView::from_summary)
+        .collect();
+    for (collection, summary) in collections.iter_mut().zip(all_collections.iter()) {
+        collection.depth = view::collection_depth(summary, &all_collections);
+    }
+    collections.sort_by(|left, right| {
+        right
+            .count
+            .cmp(&left.count)
+            .then_with(|| left.name.cmp(&right.name))
+    });
+    collections.truncate(6);
+
+    render(IndexPage {
+        theme: theme::resolve(&headers, query.theme.as_deref()),
+        nav: "browse",
+        stats: view::Stats {
+            items: view::format_count(item_count),
+            captures: "0".to_string(),
+            repos: "0".to_string(),
+            tiers: state.tier_count().to_string(),
+            bytes: view::format_bytes(bytes),
+        },
+        recent: recent.items.iter().map(ItemView::from_record).collect(),
+        collections,
+        origins: origins
+            .iter()
+            .map(|stat| view::OriginView::from_stat(stat, item_count))
+            .collect(),
+        tiers,
+        tags: tag_counts.iter().map(view::TagView::from_count).collect(),
+    })
+}
+
+fn highlight_terms(query: &str) -> Vec<String> {
+    query
+        .split_whitespace()
+        .take(16)
+        .map(|term| {
+            term.trim_matches(|c: char| !c.is_alphanumeric())
+                .to_string()
+        })
+        .filter(|term| !term.is_empty())
+        .collect()
+}
+
+async fn search(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Query(query): Query<SearchQuery>,
+) -> Response {
+    let raw_query = query.q.unwrap_or_default();
+    let trimmed = raw_query.trim();
+    let limit = query.limit.unwrap_or(20).clamp(1, 100);
+    let offset = query.offset.unwrap_or(0).max(0);
+
+    let mut search_view = view::SearchView {
+        query: trimmed.to_string(),
+        limit,
+        offset,
+        page: offset / limit + 1,
+        ..Default::default()
+    };
+
+    if !trimmed.is_empty() {
+        let started = Instant::now();
+        let filter = SearchFilter {
+            origin: query.origin.clone().filter(|value| !value.is_empty()),
+            media_kind: query.media_kind.clone().filter(|value| !value.is_empty()),
+            ..Default::default()
+        };
+        let page = match search::search(&state.pool, trimmed, &filter, limit, offset).await {
+            Ok(page) => page,
+            Err(localwayback_core::CoreError::InvalidInput(_)) => search::SearchPage {
+                items: Vec::new(),
+                total: 0,
+            },
+            Err(err) => return internal(err),
+        };
+        let facets = match search::facets(&state.pool, trimmed).await {
+            Ok(facets) => facets,
+            Err(localwayback_core::CoreError::InvalidInput(_)) => Default::default(),
+            Err(err) => return internal(err),
+        };
+        let elapsed = started.elapsed().as_secs_f64();
+        let terms = highlight_terms(trimmed);
+
+        search_view.total = page.total;
+        search_view.total_label = view::format_count(page.total);
+        search_view.elapsed = format!("{elapsed:.3}");
+        search_view.pages = if page.total > 0 {
+            (page.total + limit - 1) / limit
+        } else {
+            0
+        };
+        search_view.previous_offset = (offset - limit).max(0);
+        search_view.next_offset = offset + limit;
+        search_view.active_origin = filter.origin.clone();
+        search_view.active_kind = filter.media_kind.clone();
+        search_view.hits = page
+            .items
+            .iter()
+            .map(|item| {
+                let title = view::highlight(&item.title, &terms);
+                let snippet = view::highlight(
+                    item.description
+                        .as_deref()
+                        .or(item.original_filename.as_deref())
+                        .unwrap_or(""),
+                    &terms,
+                );
+                view::SearchHit {
+                    item: ItemView::from_record(item),
+                    title,
+                    snippet,
+                }
+            })
+            .collect();
+        search_view.origins = facets
+            .origins
+            .iter()
+            .map(|facet| view::FacetView {
+                key: facet.key.clone(),
+                label: view::origin_label(&facet.key),
+                count: facet.count,
+                count_label: view::format_count(facet.count),
+                css: view::origin_css(&facet.key),
+                active: filter.origin.as_deref() == Some(facet.key.as_str()),
+            })
+            .collect();
+        search_view.media_kinds = facets
+            .media_kinds
+            .iter()
+            .map(|facet| view::FacetView {
+                key: facet.key.clone(),
+                label: view::media_label(&facet.key),
+                count: facet.count,
+                count_label: view::format_count(facet.count),
+                css: String::new(),
+                active: filter.media_kind.as_deref() == Some(facet.key.as_str()),
+            })
+            .collect();
+        search_view.tags = facets
+            .tags
+            .iter()
+            .map(|facet| view::FacetView {
+                key: facet
+                    .label
+                    .clone()
+                    .map(|value| view::tag_name(&facet.key, &value))
+                    .unwrap_or_else(|| facet.key.clone()),
+                label: facet.label.clone().unwrap_or_else(|| facet.key.clone()),
+                count: facet.count,
+                count_label: view::format_count(facet.count),
+                css: String::new(),
+                active: false,
+            })
+            .collect();
+        search_view.collections = facets
+            .collections
+            .iter()
+            .map(|facet| view::FacetView {
+                key: facet.key.clone(),
+                label: facet.label.clone().unwrap_or_else(|| facet.key.clone()),
+                count: facet.count,
+                count_label: view::format_count(facet.count),
+                css: String::new(),
+                active: false,
+            })
+            .collect();
+    }
+
+    render(SearchPage {
+        theme: theme::resolve(&headers, query.theme.as_deref()),
+        nav: "browse",
+        search: search_view,
+    })
+}
+
+async fn item(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Query(query): Query<ThemeQuery>,
+) -> Response {
+    let result: Result<_, localwayback_core::CoreError> = async {
+        let Some(record) = items::get_visible(&state.pool, &id).await? else {
+            return Ok(None);
+        };
+        let item_tags = tags::for_item(&state.pool, &id).await?;
+        let item_collections = collections::for_item(&state.pool, &id).await?;
+        let checks = items::origin_checks(&state.pool, &id).await?;
+        let blob_hash = record.primary_blob_hash.clone();
+        let mut related = Vec::new();
+        let mut replica_rows = Vec::new();
+        let mut sha256 = None;
+        if let Some(hash) = &blob_hash {
+            if let Some(blob) = blobs::get(&state.pool, hash).await? {
+                sha256 = Some(blob.sha256_hex);
+            }
+            related = items::find_by_blob(&state.pool, hash).await?;
+            replica_rows = replicas::list_for_blob(&state.pool, hash).await?;
+        }
+        related.retain(|candidate| candidate.id != id);
+        Ok(Some((
+            record,
+            item_tags,
+            item_collections,
+            checks,
+            related,
+            replica_rows,
+            sha256,
+        )))
+    }
+    .await;
+
+    let (record, item_tags, item_collections, checks, related, replica_rows, sha256) = match result
+    {
+        Ok(Some(values)) => values,
+        Ok(None) => return not_found(&headers, query.theme.as_deref(), format!("/items/{id}")),
+        Err(err) => return internal(err),
+    };
+
+    let detail = view::ItemDetail {
+        item: ItemView::from_record(&record),
+        provenance_json: record.provenance_json.clone(),
+        visibility: record.visibility.clone(),
+        tags: item_tags.iter().map(view::TagView::from_record).collect(),
+        collections: item_collections.iter().map(view::collection_link).collect(),
+        replicas: replica_rows.iter().map(view::replica_view).collect(),
+        related: related.iter().map(ItemView::from_record).collect(),
+        origin_checks: checks
+            .iter()
+            .map(|check| view::OriginCheckView {
+                algorithm: check.algorithm.clone(),
+                expected: check.expected.clone().unwrap_or_else(|| "none".to_string()),
+                actual: check.actual.clone().unwrap_or_else(|| "none".to_string()),
+                verdict: check.verdict.clone(),
+                verdict_css: if check.verdict == "verified" {
+                    "ok".to_string()
+                } else if check.verdict == "mismatch" {
+                    "bad".to_string()
+                } else {
+                    "none s-dash".to_string()
+                },
+            })
+            .collect(),
+        blake3: record.primary_blob_hash.clone(),
+        sha256,
+    };
+
+    render(ItemPage {
+        theme: theme::resolve(&headers, query.theme.as_deref()),
+        nav: "browse",
+        detail,
+    })
+}
+
+async fn collections_page(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Query(query): Query<ThemeQuery>,
+) -> Response {
+    let result: Result<_, localwayback_core::CoreError> = async {
+        let all = collections::list_with_counts(&state.pool).await?;
+        let recent = items::list(&state.pool, &Default::default(), None, 8).await?;
+        let total: i64 = all.iter().map(|collection| collection.count).sum();
+        Ok((all, recent, total))
+    }
+    .await;
+
+    let (all, recent, total) = match result {
+        Ok(values) => values,
+        Err(err) => return internal(err),
+    };
+    let mut tree: Vec<view::CollectionView> =
+        all.iter().map(view::CollectionView::from_summary).collect();
+    for (collection, summary) in tree.iter_mut().zip(all.iter()) {
+        collection.depth = view::collection_depth(summary, &all);
+    }
+    let mut collections = tree.clone();
+    collections.sort_by(|left, right| {
+        right
+            .count
+            .cmp(&left.count)
+            .then_with(|| left.name.cmp(&right.name))
+    });
+
+    render(CollectionsPage {
+        theme: theme::resolve(&headers, query.theme.as_deref()),
+        nav: "browse",
+        tree,
+        collections,
+        recent: recent.items.iter().map(ItemView::from_record).collect(),
+        total: view::format_count(total),
+    })
+}
+
+async fn collection_page(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(slug): Path<String>,
+    Query(query): Query<ThemeQuery>,
+) -> Response {
+    let result: Result<_, localwayback_core::CoreError> = async {
+        let found = collections::get_by_slug(&state.pool, &slug).await?;
+        let found = match found {
+            Some(found) => found,
+            None => match collections::get(&state.pool, &slug).await? {
+                Some(found) => found,
+                None => return Ok(None),
+            },
+        };
+        let ancestors = collections::ancestors(&state.pool, &found.id).await?;
+        let all = collections::list_with_counts(&state.pool).await?;
+        let children = all
+            .iter()
+            .filter(|candidate| candidate.parent_id.as_deref() == Some(found.id.as_str()))
+            .map(view::CollectionView::from_summary)
+            .collect::<Vec<_>>();
+        let items = items::list_by_collection(&state.pool, &found.id, 50, 0).await?;
+        let origins = items::count_by_origin_in_collection(&state.pool, &found.id).await?;
+        let count = all
+            .iter()
+            .find(|candidate| candidate.id == found.id)
+            .map(|candidate| candidate.count)
+            .unwrap_or(items.len() as i64);
+        let bytes = all
+            .iter()
+            .find(|candidate| candidate.id == found.id)
+            .map(|candidate| candidate.bytes)
+            .unwrap_or(0);
+        Ok(Some((
+            found, ancestors, children, items, origins, count, bytes,
+        )))
+    }
+    .await;
+
+    let (found, ancestors, children, items, origins, count, bytes) = match result {
+        Ok(Some(values)) => values,
+        Ok(None) => {
+            return not_found(
+                &headers,
+                query.theme.as_deref(),
+                format!("/collections/{slug}"),
+            );
+        }
+        Err(err) => return internal(err),
+    };
+
+    let detail = view::CollectionDetail {
+        collection: view::CollectionView {
+            slug: found.slug.clone(),
+            name: found.name.clone(),
+            description: found.description.clone().unwrap_or_default(),
+            count,
+            count_label: view::format_count(count),
+            bytes,
+            bytes_label: view::format_bytes(bytes),
+            parent_id: found.parent_id.clone(),
+            default_tier: found.default_tier.clone(),
+            depth: ancestors.len().saturating_sub(1),
+        },
+        parents: ancestors
+            .iter()
+            .filter(|parent| parent.id != found.id)
+            .map(view::collection_link)
+            .collect(),
+        children,
+        items: items.iter().map(ItemView::from_record).collect(),
+        origins: origins
+            .iter()
+            .map(|stat| view::OriginView::from_stat(stat, count))
+            .collect(),
+        item_count: count,
+        item_count_label: view::format_count(count),
+        total_bytes: view::format_bytes(bytes),
+        visibility: found.visibility.clone(),
+    };
+
+    render(CollectionPage {
+        theme: theme::resolve(&headers, query.theme.as_deref()),
+        nav: "browse",
+        detail,
+    })
+}
+
+async fn tag_page(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(tag): Path<String>,
+    Query(query): Query<ThemeQuery>,
+) -> Response {
+    let (namespace, value) = tags::split_tag(&tag);
+    let result: Result<_, localwayback_core::CoreError> = async {
+        let Some(_found) = tags::get_by_name(&state.pool, namespace, value).await? else {
+            return Ok(None);
+        };
+        let related = tags::co_occurring(&state.pool, namespace, value, 24).await?;
+        let filter = items::ItemFilter {
+            tag: Some((namespace.to_string(), value.to_string())),
+            ..Default::default()
+        };
+        let page = items::list(&state.pool, &filter, None, 50).await?;
+        let count = tags::item_count(&state.pool, namespace, value).await?;
+        let tag_view = view::TagView {
+            name: view::tag_name(namespace, value),
+            namespace: namespace.to_string(),
+            value: value.to_string(),
+            count,
+            count_label: view::format_count(count),
+        };
+        Ok(Some((tag_view, page.items, related)))
+    }
+    .await;
+
+    let (tag_view, items, related) = match result {
+        Ok(Some(values)) => values,
+        Ok(None) => return not_found(&headers, query.theme.as_deref(), format!("/tags/{tag}")),
+        Err(err) => return internal(err),
+    };
+
+    render(TagPage {
+        theme: theme::resolve(&headers, query.theme.as_deref()),
+        nav: "browse",
+        tag: tag_view,
+        items: items.iter().map(ItemView::from_record).collect(),
+        related: related.iter().map(view::TagView::from_count).collect(),
+    })
+}
+
+/// HTML fallback for unmatched routes.
+pub async fn fallback(headers: HeaderMap, uri: axum::http::Uri) -> Response {
+    let requested = uri.query().and_then(|query| {
+        query
+            .split('&')
+            .find_map(|pair| pair.strip_prefix("theme="))
+    });
+    not_found(&headers, requested, uri.path().to_string())
+}

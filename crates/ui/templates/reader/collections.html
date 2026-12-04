@@ -1,0 +1,71 @@
+{% extends "base.html" %}
+{% block title %}Collections · LocalWayback{% endblock %}
+{% import "partials/ui.html" as ui %}
+{% block content %}
+
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/">Browse</a><span class="sep-dot"></span><span>Collections</span></nav>
+<div class="page-head">
+  <div>
+    <h1 class="t-title">Collections</h1>
+    <p class="lede">Hierarchical finding aids. An item can sit in several collections; counts are live items, not files.</p>
+  </div>
+  <div class="row"><a class="btn btn-primary" href="/upload"><svg class="i"><use href="#i-upload"/></svg>Add material</a></div>
+</div>
+
+<div class="cols-side">
+<aside class="stack">
+  <section class="panel">
+    <div class="panel-h"><h2><svg class="i"><use href="#i-folder"/></svg>Tree</h2></div>
+    <div class="panel-b facets">
+      <a class="check is-on" href="/collections"><span class="name">All collections</span><span class="count">{{ total }}</span></a>
+      {% for collection in tree %}
+      <a class="check{% if collection.depth > 0 %} sub{% endif %}" href="/collections/{{ collection.slug }}"><span class="name">{{ collection.name }}</span><span class="count">{{ collection.count_label }}</span></a>
+      {% endfor %}
+    </div>
+    <div class="panel-f">Counts are items, not files. Nested collections inherit visibility unless overridden.</div>
+  </section>
+</aside>
+
+<div class="stack-lg">
+  <section>
+    <h2 class="section-title">Collections <span class="t-xs">{{ collections.len() }} total</span></h2>
+    {% if collections.len() == 0 %}
+    <div class="panel"><div class="panel-b t-sm t-2">No collections yet.</div></div>
+    {% else %}
+    <div class="grid-3">
+      {% for collection in collections %}
+      <a class="collection-card" href="/collections/{{ collection.slug }}">
+        <div class="spread"><h3>{{ collection.name }}</h3><svg class="i"><use href="#i-folder"/></svg></div>
+        <p>{% if collection.description != "" %}{{ collection.description }}{% else %}No description yet.{% endif %}</p>
+        <div class="counts"><span>{{ collection.count_label }} items</span><span>{{ collection.bytes_label }}</span></div>
+      </a>
+      {% endfor %}
+    </div>
+    {% endif %}
+  </section>
+
+  <section class="panel">
+    <div class="panel-h"><h2><svg class="i"><use href="#i-clock"/></svg>Recently added</h2></div>
+    <div class="panel-b stack">
+      {% if recent.len() == 0 %}
+      <p class="t-sm t-2">Nothing has been ingested yet.</p>
+      {% else %}
+      <div class="tbl-wrap"><table class="tbl">
+        <thead><tr><th>Item</th><th>Origin</th><th>Kind</th><th>Added</th></tr></thead>
+        <tbody>
+          {% for item in recent %}
+          <tr>
+            <td><a href="/items/{{ item.id }}">{{ item.title }}</a><span class="sub">{{ item.mime }} · {{ item.size }}</span></td>
+            <td><span class="origin o-{{ item.origin }}">{{ item.origin_label }}</span></td>
+            <td>{{ item.media_label }}</td>
+            <td>{{ item.added }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table></div>
+      {% endif %}
+    </div>
+  </section>
+</div>
+</div>
+{% endblock %}

@@ -204,6 +204,33 @@ pub async fn read_candidates(pool: &SqlitePool, blob_hash: &str) -> Result<Vec<R
     Ok(rows)
 }
 
+/// Every replica row for a blob, ordered by tier priority.
+pub async fn list_for_blob(pool: &SqlitePool, blob_hash: &str) -> Result<Vec<ReplicaRecord>> {
+    let rows = sqlx::query_as::<_, ReplicaRecord>(
+        "SELECT r.blob_hash, r.tier, r.backend_key, r.state, r.verified_at, r.checksum_ok,
+                r.error_count, r.last_error, r.bytes_on_disk, r.created_at, r.updated_at
+         FROM blob_replicas r
+         JOIN storage_tiers t ON t.name = r.tier
+         WHERE r.blob_hash = ?
+         ORDER BY t.priority ASC, r.tier ASC",
+    )
+    .bind(blob_hash)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows)
+}
+
+/// Present replica count on one tier.
+pub async fn tier_present_count(pool: &SqlitePool, tier: &str) -> Result<i64> {
+    let count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM blob_replicas WHERE tier = ? AND state = 'present'",
+    )
+    .bind(tier)
+    .fetch_one(pool)
+    .await?;
+    Ok(count)
+}
+
 pub async fn present_count(pool: &SqlitePool, blob_hash: &str) -> Result<i64> {
     let count: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM blob_replicas WHERE blob_hash = ? AND state = 'present'",

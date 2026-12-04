@@ -1,0 +1,97 @@
+{% extends "base.html" %}
+{% import "partials/ui.html" as ui %}
+{% block title %}Upload · LocalWayback{% endblock %}
+{% block head %}<script src="/static/upload.js" defer></script>{% endblock %}
+{% block content %}
+
+<div class="page-head">
+  <div>
+    <h1 class="t-title">Upload</h1>
+    <p class="lede">Files are hashed while they arrive. Identical content is stored once, whoever uploads it.</p>
+  </div>
+</div>
+
+{% match error %}
+{% when Some with (message) %}
+<section class="panel" aria-label="Upload error">
+  <div class="panel-b">
+    <div class="alert s-bad-box"><svg class="i"><use href="#i-alert"/></svg> <b class="fw-5">Upload failed.</b> {{ message }}</div>
+  </div>
+</section>
+{% when None %}
+{% endmatch %}
+
+<div class="cols-aside">
+<div class="stack-lg">
+
+  <form id="upload-form" action="/upload" method="post" enctype="multipart/form-data" class="stack-lg" data-max-bytes="{{ max_bytes }}" data-chunk-size="{{ chunk_size }}">
+    <div class="dropzone">
+      <svg class="i i-lg"><use href="#i-upload"/></svg>
+      <div class="t-h">Choose a file</div>
+      <div class="t-sm t-2">Resumable, {{ chunk_size }} byte chunks. A dropped connection continues where it stopped.</div>
+      <div class="field mt-2">
+        <label class="sr-only" for="file">File</label>
+        <input class="input" id="file" name="file" type="file" required>
+      </div>
+      <p class="t-xs t-3 mt-1">Without JavaScript the form accepts files up to {{ max_bytes_label }}. Larger files need the resumable uploader.</p>
+    </div>
+
+    <section class="panel" aria-labelledby="h-describe">
+      <div class="panel-h"><h2 id="h-describe"><svg class="i"><use href="#i-edit"/></svg>Describe</h2></div>
+      <div class="panel-b stack">
+        <div class="field"><label for="title">Title</label><input class="input" id="title" name="title" placeholder="Defaults to the filename"></div>
+        <div class="field">
+          <label for="collection">Collection</label>
+          <select class="select" id="collection" name="collection">
+            <option value="">No collection</option>
+            {% for c in collections %}<option value="{{ c.slug }}">{{ c.name }} ({{ c.count_label }})</option>{% endfor %}
+          </select>
+        </div>
+        <div class="field">
+          <label for="tags">Tags</label>
+          <input class="input" id="tags" name="tags" placeholder="year:1998, medium:zine">
+          <span class="hint">Comma separated. Namespaced tags use <span class="mono">namespace:value</span>.</span>
+        </div>
+        <dl class="kv">
+          <dt>Origin</dt><dd><span class="origin o-upload">upload</span> <span class="t-xs t-3">set at ingest, immutable</span></dd>
+        </dl>
+      </div>
+    </section>
+
+    <div class="row row-end">
+      <a class="btn" href="/">Back</a>
+      <button class="btn btn-primary" type="submit" id="upload-submit">Upload</button>
+    </div>
+  </form>
+
+  <section class="panel" id="upload-status" aria-live="polite" hidden>
+    <div class="panel-h"><h2><svg class="i"><use href="#i-upload"/></svg>Progress</h2><span class="t-xs t-3" id="upload-percent">0%</span></div>
+    <div class="panel-b stack">
+      <progress class="progress-ctl" id="upload-progress" value="0" max="100" aria-label="Upload progress">0%</progress>
+      <div class="t-xs t-2 mono" id="upload-detail">Starting…</div>
+      <div id="upload-result" class="stack" hidden></div>
+    </div>
+  </section>
+
+</div>
+
+<aside class="stack" aria-label="Upload help">
+  <section class="panel">
+    <div class="panel-h"><h2><svg class="i"><use href="#i-info"/></svg>How it works</h2></div>
+    <div class="panel-b stack t-sm">
+      <p>The browser asks the API for an upload session, then sends {{ chunk_size }} byte chunks. The server hashes the bytes in one pass and stores identical content once.</p>
+      <p>If a connection drops, reload and choose the same file; the uploader resumes from the last acknowledged offset.</p>
+      <p>Duplicates create a new item that shares the existing stored copy, so no extra bytes are written.</p>
+    </div>
+  </section>
+  <section class="panel">
+    <div class="panel-h"><h2><svg class="i"><use href="#i-shield"/></svg>Limits</h2></div>
+    <div class="panel-b stack-sm t-sm">
+      <div class="spread"><span>Resumable chunk</span><span class="mono">{{ chunk_size }} B</span></div>
+      <div class="spread"><span>Fallback form</span><span class="mono">{{ max_bytes_label }}</span></div>
+    </div>
+  </section>
+</aside>
+</div>
+
+{% endblock %}

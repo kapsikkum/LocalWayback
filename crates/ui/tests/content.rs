@@ -106,6 +106,7 @@ fn is_other_shard(path: &str) -> bool {
         || path.starts_with("/collections")
         || path.starts_with("/admin/")
         || path == "/jobs"
+        || path == "/upload"
         || path.starts_with("/static/")
 }
 
@@ -133,7 +134,6 @@ const ROUTES: &[&str] = &[
     "/torrents/e7712a0c3b4d5e6f7a8b9c0d1e2f3a4b5c6d41fe",
     "/export",
     "/ingest",
-    "/upload",
 ];
 
 #[tokio::test]
@@ -158,7 +158,6 @@ async fn fixture_markup_is_escaped() {
     for path in [
         "/git/github/mrk-dev/zinepress",
         "/git/github/mrk-dev/zinepress/issues/42",
-        "/upload",
     ] {
         let (_, html, _) = get(path).await;
         assert!(

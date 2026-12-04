@@ -1,0 +1,116 @@
+{% extends "base.html" %}
+{% block title %}Search · LocalWayback{% endblock %}
+{% import "partials/ui.html" as ui %}
+{% block content %}
+
+<div class="crumbs"><a href="/">Archive</a><svg class="i"><use href="#i-chev-r"/></svg><span>Search</span></div>
+
+<div class="cols-side-wide">
+
+<aside aria-label="Filters" class="panel">
+  <div class="panel-h"><h2><svg class="i"><use href="#i-filter"/></svg>Filters</h2><a class="t-xs" href="/search?q={{ search.query }}">Clear</a></div>
+  <div class="panel-b stack">
+    <fieldset>
+      <legend class="t-h pb-2">Origin</legend>
+      {% for facet in search.origins %}
+      <a class="check{% if facet.active %} is-on{% endif %}" href="/search?q={{ search.query }}&amp;origin={{ facet.key }}"><span class="name"><span class="origin o-{{ facet.css }}">{{ facet.label }}</span></span><span class="count">{{ facet.count_label }}</span></a>
+      {% endfor %}
+      {% if search.origins.len() == 0 %}<span class="t-sm t-2">No origins matched.</span>{% endif %}
+    </fieldset>
+
+    <hr class="hr">
+
+    <fieldset>
+      <legend class="t-h pb-2">Kind</legend>
+      {% for facet in search.media_kinds %}
+      <a class="check{% if facet.active %} is-on{% endif %}" href="/search?q={{ search.query }}&amp;media_kind={{ facet.key }}"><span class="name">{{ facet.label }}</span><span class="count">{{ facet.count_label }}</span></a>
+      {% endfor %}
+      {% if search.media_kinds.len() == 0 %}<span class="t-sm t-2">No kinds matched.</span>{% endif %}
+    </fieldset>
+
+    <hr class="hr">
+
+    <fieldset>
+      <legend class="t-h pb-2">Tag</legend>
+      {% for facet in search.tags %}
+      <a class="check" href="/tags/{{ facet.key }}"><span class="name">{{ facet.label }}</span><span class="count">{{ facet.count_label }}</span></a>
+      {% endfor %}
+      {% if search.tags.len() == 0 %}<span class="t-sm t-2">No tags matched.</span>{% endif %}
+    </fieldset>
+
+    <hr class="hr">
+
+    <fieldset>
+      <legend class="t-h pb-2">Collection</legend>
+      {% for facet in search.collections %}
+      <a class="check" href="/collections/{{ facet.key }}"><span class="name">{{ facet.label }}</span><span class="count">{{ facet.count_label }}</span></a>
+      {% endfor %}
+      {% if search.collections.len() == 0 %}<span class="t-sm t-2">No collections matched.</span>{% endif %}
+    </fieldset>
+  </div>
+</aside>
+
+<div>
+  <form class="row-3 mb-3" role="search" action="/search">
+    <div class="input-wrap grow"><svg class="i"><use href="#i-search"/></svg><input class="input" type="search" name="q" value="{{ search.query }}" aria-label="Search query"></div>
+    <button class="btn btn-primary" type="submit">Search</button>
+  </form>
+
+  <div class="spread mb-3">
+    <div>
+      {% if search.query == "" %}
+      <span class="t-h">Search the archive</span> <span class="t-sm t-2">titles, descriptions, filenames, tags and collection names</span>
+      {% else %}
+      <span class="t-h">{{ search.total_label }} results</span> <span class="t-sm t-2">for “{{ search.query }}” in {{ search.elapsed }} s</span>
+      {% endif %}
+    </div>
+    <span class="t-xs t-3">Sorted by relevance</span>
+  </div>
+
+  {% if search.query != "" %}
+  <div class="row-wrap mb-4">
+    {% match search.active_origin %}{% when Some with (origin) %}<a class="chip is-on" href="/search?q={{ search.query }}">{{ origin }} <span class="mono">×</span></a>{% when None %}{% endmatch %}
+    {% match search.active_kind %}{% when Some with (kind) %}<a class="chip is-on" href="/search?q={{ search.query }}">{{ kind }} <span class="mono">×</span></a>{% when None %}{% endmatch %}
+    <span class="t-xs t-3">Filters narrow the FTS query; clear one to widen it.</span>
+  </div>
+  {% endif %}
+
+  {% if search.hits.len() == 0 %}
+  <div class="panel">
+    <div class="panel-b stack">
+      {% if search.query == "" %}
+      <p class="t-sm t-2">Type a query above to search the archive.</p>
+      {% else %}
+      <p class="t-sm t-2">No items matched. Try fewer terms or clear a filter.</p>
+      {% endif %}
+    </div>
+  </div>
+  {% else %}
+  {% for hit in search.hits %}
+  <article class="result o-{{ hit.item.origin }}">
+    <div class="thumb-box sm"><svg class="thumb"><use href="#{{ hit.item.media_icon }}"/></svg></div>
+    <div>
+      <h3><a href="/items/{{ hit.item.id }}">{% for segment in hit.title.segments %}{% if segment.mark %}<mark>{{ segment.text }}</mark>{% else %}{{ segment.text }}{% endif %}{% endfor %}</a></h3>
+      {% match hit.item.source_ref %}{% when Some with (source) %}<div class="where">{{ source }}</div>{% when None %}{% endmatch %}
+      <p class="snip">{% for segment in hit.snippet.segments %}{% if segment.mark %}<mark>{{ segment.text }}</mark>{% else %}{{ segment.text }}{% endif %}{% endfor %}</p>
+      <div class="meta"><span>{{ hit.item.media_label }}</span><span>{{ hit.item.mime }}</span><span>{{ hit.item.size }}</span><span>added {{ hit.item.added }}</span></div>
+    </div>
+    <div class="side">
+      <span class="origin o-{{ hit.item.origin }}">{{ hit.item.origin_label }}</span>
+      <span class="status s-{{ hit.item.verified_css }}">{{ hit.item.verified_label }}</span>
+    </div>
+  </article>
+  {% endfor %}
+
+  <nav class="pager" aria-label="Pagination">
+    <span>Page {{ search.page }}{% if search.pages > 0 %} of {{ search.pages }}{% endif %}</span>
+    <div class="row">
+      {% if search.offset > 0 %}<a class="btn btn-sm" href="/search?q={{ search.query }}&amp;offset={{ search.previous_offset }}&amp;limit={{ search.limit }}"><svg class="i"><use href="#i-chev-l"/></svg>Previous</a>{% else %}<span class="btn btn-sm" aria-disabled="true"><svg class="i"><use href="#i-chev-l"/></svg>Previous</span>{% endif %}
+      {% if search.offset + search.limit < search.total %}<a class="btn btn-sm" href="/search?q={{ search.query }}&amp;offset={{ search.next_offset }}&amp;limit={{ search.limit }}">Next<svg class="i"><use href="#i-chev-r"/></svg></a>{% else %}<span class="btn btn-sm" aria-disabled="true">Next<svg class="i"><use href="#i-chev-r"/></svg></span>{% endif %}
+    </div>
+  </nav>
+  {% endif %}
+</div>
+
+</div>
+{% endblock %}

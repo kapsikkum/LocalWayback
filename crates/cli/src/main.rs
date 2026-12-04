@@ -325,6 +325,7 @@ async fn serve(config_path: Option<&Path>, bind_override: Option<String>) -> Res
     per_kind.insert("blob_gc".to_string(), 1usize);
     per_kind.insert("upload_sweep".to_string(), 1usize);
     per_kind.insert("tier_migrate".to_string(), 1usize);
+    let jobs = queue.clone();
     let runner = Arc::new(JobRunner::new(
         queue,
         registry,
@@ -345,9 +346,17 @@ async fn serve(config_path: Option<&Path>, bind_override: Option<String>) -> Res
 
     let signal_task = spawn_signal_handler(shutdown.clone());
     let data_dir = config.storage.data_dir.clone();
-    let state =
-        localwayback_server::AppState::new(pool, router, ingest, data_dir, config.auth.enabled);
     let settings = localwayback_server::ServeSettings::from_config(&config.server);
+    let auth_enabled = config.auth.enabled;
+    let state = localwayback_server::AppState::new(
+        pool,
+        router,
+        ingest,
+        Arc::new(config),
+        data_dir,
+        auth_enabled,
+        Some(jobs),
+    );
 
     let result = localwayback_server::serve(state, addr, settings, shutdown.clone()).await;
 

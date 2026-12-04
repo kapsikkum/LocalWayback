@@ -1,0 +1,161 @@
+{% extends "base.html" %}
+{% block title %}{{ detail.item.title }} · LocalWayback{% endblock %}
+{% import "partials/ui.html" as ui %}
+{% block content %}
+
+<div class="crumbs"><a href="/">Archive</a><svg class="i"><use href="#i-chev-r"/></svg><a href="/search">Search</a><svg class="i"><use href="#i-chev-r"/></svg><span class="mono">{{ detail.item.id }}</span></div>
+
+<div class="page-head">
+  <div class="grow">
+    <h1 class="t-title rw-max34">{{ detail.item.title }}</h1>
+    <div class="row-wrap mt-3">
+      <span class="origin lg o-{{ detail.item.origin }}">{{ detail.item.origin_label }}</span>
+      <span class="status lg s-{{ detail.item.verified_css }}">{{ detail.item.verified_label }}</span>
+      {% match detail.item.source_ref %}
+      {% when Some with (source) %}
+      <span class="t-sm t-2">Source: <span class="mono">{{ source }}</span></span>
+      {% when None %}
+      {% endmatch %}
+      {% if detail.item.pinned %}<span class="status s-ok">pinned</span>{% endif %}
+    </div>
+  </div>
+  <div class="row">
+    <a class="btn" href="/api/v1/items/{{ detail.item.id }}/raw"><svg class="i"><use href="#i-file"/></svg>Raw</a>
+    <a class="btn btn-primary" href="/api/v1/items/{{ detail.item.id }}/download"><svg class="i"><use href="#i-download"/></svg>Download</a>
+  </div>
+</div>
+
+<div class="cols-aside">
+<div class="stack-lg">
+
+  <section class="panel" aria-label="Description">
+    <div class="panel-h"><h2><svg class="i"><use href="#i-info"/></svg>Description</h2><span class="t-xs t-3">{{ detail.item.media_label }} · {{ detail.item.mime }}</span></div>
+    <div class="panel-b stack">
+      {% match detail.item.description %}
+      {% when Some with (description) %}<p class="rw-max76">{{ description }}</p>
+      {% when None %}<p class="t-sm t-2">No description recorded.</p>
+      {% endmatch %}
+      <div class="row-wrap">
+        {% for tag in detail.tags %}<a class="chip" href="/tags/{{ tag.name }}">{% if tag.namespace != "" %}<span class="ns">{{ tag.namespace }}:</span>{% endif %}{{ tag.value }}</a>{% endfor %}
+      </div>
+    </div>
+  </section>
+
+  <section class="panel" aria-label="Metadata">
+    <div class="panel-h"><h2><svg class="i"><use href="#i-list"/></svg>Metadata</h2></div>
+    <div class="panel-b">
+      <div class="grid-2 rw-gap32">
+        <dl class="kv">
+          <dt>Item id</dt><dd class="mono">{{ detail.item.id }}</dd>
+          <dt>Origin</dt><dd><span class="origin o-{{ detail.item.origin }}">{{ detail.item.origin_label }}</span></dd>
+          <dt>Verification</dt><dd><span class="status s-{{ detail.item.verified_css }}">{{ detail.item.verified_label }}</span></dd>
+          <dt>Visibility</dt><dd>{{ detail.visibility }}</dd>
+          <dt>Pinned</dt><dd>{% if detail.item.pinned %}yes{% else %}no{% endif %}</dd>
+        </dl>
+        <dl class="kv">
+          <dt>Detected MIME</dt><dd class="mono">{{ detail.item.mime }}</dd>
+          <dt>Size</dt><dd>{{ detail.item.size }} ({{ detail.item.size_bytes }} bytes)</dd>
+          <dt>Kind</dt><dd>{{ detail.item.media_label }}</dd>
+          <dt>Added</dt><dd>{{ detail.item.added }}</dd>
+          {% match detail.item.original_filename %}{% when Some with (name) %}<dt>Original filename</dt><dd class="mono">{{ name }}</dd>{% when None %}{% endmatch %}
+        </dl>
+      </div>
+    </div>
+  </section>
+
+  <section class="panel" aria-label="Collections">
+    <div class="panel-h"><h2><svg class="i"><use href="#i-folder"/></svg>Collections</h2></div>
+    <div class="panel-b row-wrap">
+      {% for collection in detail.collections %}<a class="chip" href="/collections/{{ collection.slug }}"><span class="ns">collection:</span>{{ collection.name }}</a>{% endfor %}
+      {% if detail.collections.len() == 0 %}<span class="t-sm t-2">Not in any collection.</span>{% endif %}
+    </div>
+  </section>
+
+  <section class="panel" aria-label="Digests">
+    <div class="panel-h"><h2><svg class="i"><use href="#i-shield"/></svg>Digests and origin checks</h2></div>
+    <div class="panel-b stack">
+      <dl class="kv rw-kv-wide">
+        <dt class="mono">blake3</dt><dd class="mono">{% match detail.blake3 %}{% when Some with (hash) %}{{ hash }}{% when None %}none{% endmatch %}</dd>
+        <dt class="mono">sha256</dt><dd class="mono">{% match detail.sha256 %}{% when Some with (hash) %}{{ hash }}{% when None %}none{% endmatch %}</dd>
+      </dl>
+      {% if detail.origin_checks.len() > 0 %}
+      <div class="tbl-wrap"><table class="tbl">
+        <thead><tr><th>Algorithm</th><th>Expected</th><th>Actual</th><th>Verdict</th></tr></thead>
+        <tbody>
+          {% for check in detail.origin_checks %}
+          <tr><td class="mono">{{ check.algorithm }}</td><td class="mono">{{ check.expected }}</td><td class="mono">{{ check.actual }}</td><td><span class="status s-{{ check.verdict_css }}">{{ check.verdict }}</span></td></tr>
+          {% endfor %}
+        </tbody>
+      </table></div>
+      {% else %}
+      <p class="t-sm t-2">No upstream fixity claims recorded for this item.</p>
+      {% endif %}
+    </div>
+  </section>
+
+  <section class="panel" aria-label="Provenance">
+    <div class="panel-h"><h2><svg class="i"><use href="#i-history"/></svg>Provenance</h2></div>
+    <div class="panel-b">
+      {% match detail.provenance_json %}
+      {% when Some with (provenance) %}<pre class="mono t-xs rw-pre">{{ provenance }}</pre>
+      {% when None %}<p class="t-sm t-2">No provenance document was stored at ingest.</p>
+      {% endmatch %}
+    </div>
+  </section>
+
+  <section class="panel" aria-label="Preview placeholder">
+    <div class="panel-h"><h2><svg class="i"><use href="#i-play"/></svg>Preview</h2><span class="t-xs t-3">preview: hook point</span></div>
+    <div class="panel-b t-sm t-2">Previews are produced by a separate worker (<span class="mono">crates/preview</span>) and are not wired in this phase. The item page will read <span class="mono">item_derivatives</span> when they exist.</div>
+  </section>
+
+</div>
+
+<aside class="stack" aria-label="Provenance and storage">
+
+  <section class="panel" id="prov" aria-labelledby="h-prov">
+    <div class="panel-h"><h2 id="h-prov"><svg class="i"><use href="#i-shield"/></svg>Provenance</h2><span class="status s-{{ detail.item.verified_css }}">{{ detail.item.verified_label }}</span></div>
+    <div class="panel-b">
+      <dl class="kv">
+        <dt>Origin</dt><dd><span class="origin o-{{ detail.item.origin }}">{{ detail.item.origin_label }}</span> <span class="t-xs t-3">set at ingest, immutable</span></dd>
+        {% match detail.item.source_ref %}{% when Some with (source) %}<dt>Source</dt><dd class="mono">{{ source }}</dd>{% when None %}{% endmatch %}
+        <dt>Added</dt><dd>{{ detail.item.added }}</dd>
+        <dt>Verdict</dt><dd>{{ detail.item.verified_label }}</dd>
+      </dl>
+    </div>
+  </section>
+
+  <section class="panel" aria-labelledby="h-rep">
+    <div class="panel-h"><h2 id="h-rep"><svg class="i"><use href="#i-hard-drive"/></svg>Replicas</h2></div>
+    <div class="panel-b stack">
+      {% if detail.replicas.len() == 0 %}
+      <p class="t-sm t-2">No stored replicas. This item has no payload, or all replicas are missing.</p>
+      {% else %}
+      {% for replica in detail.replicas %}
+      <div>
+        <div class="spread"><span class="tier">{{ replica.tier }}</span><span class="status s-{{ replica.state_css }}">{{ replica.state_label }}</span></div>
+        <div class="t-xs t-3 mt-1">{{ replica.bytes }}{% if replica.verified != "" %} · verified {{ replica.verified }}{% endif %}</div>
+      </div>
+      {% endfor %}
+      {% endif %}
+    </div>
+  </section>
+
+  <section class="panel" aria-labelledby="h-rel">
+    <div class="panel-h"><h2 id="h-rel"><svg class="i"><use href="#i-layers"/></svg>Same bytes</h2></div>
+    <div class="panel-b stack">
+      {% if detail.related.len() == 0 %}
+      <p class="t-sm t-2">No other item shares this blob.</p>
+      {% else %}
+      {% for related in detail.related %}
+      <div class="tabbed o-{{ related.origin }} note-tab">
+        <a href="/items/{{ related.id }}">{{ related.title }}</a>
+        <div class="row mt-1"><span class="origin o-{{ related.origin }}">{{ related.origin_label }}</span><span class="t-xs t-3">{{ related.added }}</span></div>
+      </div>
+      {% endfor %}
+      {% endif %}
+    </div>
+  </section>
+
+</aside>
+</div>
+{% endblock %}

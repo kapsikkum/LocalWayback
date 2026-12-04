@@ -228,23 +228,53 @@ one `tier_replicate` job per blob with `delete_source`. The actual copy keeps th
 Phase 1 guarantee: copy → verify → commit → delete source. This keeps the
 migration job short and crash-safe.
 
-## Phase 3 wiring needs from `ui/`
+## D029 — Shared `AppState` lives in `localwayback-app`
 
-- `ui/src/routes.rs` has reader screens (`/`, `/search`, `/items/{id}`,
-  `/collections`, `/collections/{slug}`, `/tags/{tag}`, `/web*`) with fixture
-  structs. Replace fixtures one-for-one with `repos::items`,
-  `repos::collections`, `repos::tags`, `search::search`/`facets`, and
-  `repos::items::ItemRecord`/`ItemDetail`.
-- Upload UI (`/upload`, content worker) should call `POST /api/v1/uploads`,
-  `PATCH` with `Content-Range`, then `POST .../complete`; expose progress from
-  `received_bytes` and the returned `chunk_size`.
-- Item cards/pages need `origin`, `origin_verified`, `source_ref`,
-  `provenance_json`, `mime` (sniffed) plus `mime_claimed`, tags, collections.
-  These fields are present in Phase 2 API responses.
-- Admin integrity/jobs screens can call `POST /api/v1/uploads/{id}` progress
-  and the CLI-equivalent job kinds (`scrub_blobs`, `blob_gc`, `tier_migrate`,
-  `upload_sweep`) once job-control endpoints land in Phase 4.
-- `/search` should render `facets` from `GET /api/v1/search` rather than the
-  fixture counts; keep the same template field names.
-- Raw download route is still Phase 3 work: `GET /api/v1/items/{id}/raw` with
-  `Range` is the missing link between item pages and `StorageRouter::get`.
+The server mounts the UI router, so the UI cannot depend on the server for state
+without a cycle. `localwayback-app` owns `AppState` (pool, storage router,
+ingest service, validated config, optional job queue, metrics and start time);
+`server` and `ui` both depend on it and the CLI/tests construct it directly.
+
+## D030 — Reader screens render owned view models
+
+Templates receive `view::*` structs, never raw rows or fixture types. Formatting
+(bytes, counts, dates), origin CSS/labels, verification classes and search
+highlighting happen in `crates/ui/src/view.rs`. Askama auto-escaping stays on:
+highlighted text is a list of `{text, mark}` segments, not prebuilt HTML, so no
+database value ever reaches a `|safe` filter.
+
+## D031 — Fixtures stay isolated until their backends exist
+
+Only `/admin*`, `/git*`, `/torrents*`, `/web*`, `/ingest` and `/export` still use
+`fixtures/`. They are mounted from `admin.rs`/`content.rs` and never share a
+template with a live reader page, so mock rows cannot leak into real results.
+
+## D032 — Raw downloads are single-range and fail closed
+
+`/api/v1/items/{id}/raw` and `/download` accept one `bytes=` range; multi-range
+requests return 416 instead of being silently combined. `ETag` is the quoted
+BLAKE3 digest and drives `If-None-Match`/`If-Range`. The body is a
+`ReaderStream` over `StorageRouter::get`; a storage error ends the body with an
+error so hyper aborts the connection. `raw` is inline only for non-dangerous
+MIME; HTML/SVG/JS are forced to `attachment`, and every response sets
+`nosniff`. Filenames are reduced to ASCII and percent-encoded for RFC 5987, so
+header injection is impossible.
+
+## D033 — Upload page: JS primary, multipart fallback secondary
+
+`/upload` posts chunks from `/static/upload.js` (external, CSP-safe, no inline
+handlers) and resumes from `sessionStorage` after a reload. With JavaScript
+disabled the same form posts multipart to `/upload`, which streams the file field
+to a temp file under `<data>/tmp/fallback` and calls the normal ingest pipeline.
+The fallback is capped by `uploads.max_direct_bytes`; larger files must use the
+resumable API.
+
+## Phase 4 needs
+
+- Job-control HTTP endpoints for `scrub_blobs`, `blob_gc`, `tier_migrate` and
+  `upload_sweep`; the handlers and `AppState.jobs` already exist.
+- Replace `/admin*` fixtures with `audit`, `jobs`, replica and trash queries.
+- Replace `/git*` and `/torrents*` fixtures when the git/torrent mirrors land.
+- `/web*` replay and the `timemap` view need the capture tables from Phase 5.
+- Previews: `crates/preview` writes `item_derivatives`; the item template has a
+  documented `preview:` hook and does not assume any preview exists.

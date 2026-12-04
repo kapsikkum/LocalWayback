@@ -1,0 +1,54 @@
+{% extends "base.html" %}
+{% block title %}{{ tag.name }} · LocalWayback{% endblock %}
+{% import "partials/ui.html" as ui %}
+{% block content %}
+
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/">Browse</a><span class="sep-dot"></span><a href="/search">Tags</a><span class="sep-dot"></span><span class="mono">{{ tag.name }}</span></nav>
+<div class="page-head">
+  <div>
+    <h1 class="t-title">Tag · <span class="mono">{{ tag.name }}</span></h1>
+    <p class="lede">{% if tag.namespace != "" %}Namespaced tag from <span class="mono">{{ tag.namespace }}</span>.{% else %}Plain tag.{% endif %} {{ tag.count_label }} live items carry it.</p>
+  </div>
+  <div class="row"><a class="btn" href="/search?q={{ tag.value }}"><svg class="i"><use href="#i-search"/></svg>Search</a></div>
+</div>
+
+<div class="cols-side">
+<aside class="stack">
+  <section class="panel">
+    <div class="panel-h"><h2><svg class="i"><use href="#i-filter"/></svg>Co-occurring tags</h2></div>
+    <div class="panel-b stack">
+      {% for related in related %}
+      <a class="check" href="/tags/{{ related.name }}"><span class="name">{% if related.namespace != "" %}<span class="ns">{{ related.namespace }}:</span>{% endif %}{{ related.value }}</span><span class="count">{{ related.count_label }}</span></a>
+      {% endfor %}
+      {% if related.len() == 0 %}<span class="t-sm t-2">No other tags co-occur.</span>{% endif %}
+    </div>
+    <div class="panel-f">Facet counts respect the current archive, not the whole corpus.</div>
+  </section>
+</aside>
+
+<div class="stack-lg">
+  <section class="panel">
+    <div class="panel-h"><h2><svg class="i"><use href="#i-tag"/></svg>{{ tag.count_label }} items tagged {{ tag.name }}</h2></div>
+    <div class="panel-b stack">
+      {% if items.len() == 0 %}
+      <p class="t-sm t-2">No live items carry this tag.</p>
+      {% else %}
+      {% for item in items %}
+      <article class="result o-{{ item.origin }} tabbed">
+        <span class="thumb-box sm"><svg class="thumb" aria-hidden="true"><use href="#{{ item.media_icon }}"/></svg></span>
+        <div>
+          <h3><a href="/items/{{ item.id }}">{{ item.title }}</a></h3>
+          {% match item.source_ref %}{% when Some with (source) %}<div class="where">{{ source }}</div>{% when None %}{% endmatch %}
+          {% match item.description %}{% when Some with (description) %}<div class="snip">{{ description }}</div>{% when None %}{% endmatch %}
+          <div class="meta"><span>{{ item.media_label }}</span><span>{{ item.mime }}</span><span>{{ item.size }}</span><span>{{ item.added }}</span></div>
+        </div>
+        <div class="side"><span class="origin o-{{ item.origin }}">{{ item.origin_label }}</span><span class="status s-{{ item.verified_css }}">{{ item.verified_label }}</span></div>
+      </article>
+      {% endfor %}
+      {% endif %}
+    </div>
+    <div class="panel-f">Showing {{ items.len() }} of {{ tag.count_label }}.</div>
+  </section>
+</div>
+</div>
+{% endblock %}

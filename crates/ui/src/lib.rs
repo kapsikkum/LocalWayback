@@ -1,0 +1,33 @@
+//! LocalWayback server-rendered archive UI.
+//!
+//! Reader screens are driven by the real repositories through the shared
+//! `AppState`. Admin and content screens still render fixture data and are
+//! isolated in `admin.rs` / `content.rs` until their backends land.
+
+pub mod admin;
+pub mod content;
+pub mod fixtures;
+pub mod routes;
+pub mod upload;
+pub mod view;
+pub mod web;
+
+use std::sync::Arc;
+
+use axum::Router;
+use axum::routing::get;
+use localwayback_app::AppState;
+
+pub use routes::fallback;
+
+/// Build the HTML router. Callers mount this beside the JSON API.
+pub fn router(state: Arc<AppState>) -> Router {
+    routes::router()
+        .with_state(state.clone())
+        .merge(admin::router())
+        .merge(content::router())
+        .merge(upload::router().with_state(state.clone()))
+        .route("/static/{*path}", get(web::assets::serve))
+        .fallback(fallback)
+        .layer(axum::middleware::from_fn(web::security_headers))
+}

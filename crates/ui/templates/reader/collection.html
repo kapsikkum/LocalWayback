@@ -1,0 +1,84 @@
+{% extends "base.html" %}
+{% block title %}{{ detail.collection.name }} · LocalWayback{% endblock %}
+{% import "partials/ui.html" as ui %}
+{% block content %}
+
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/">Browse</a><span class="sep-dot"></span><a href="/collections">Collections</a>{% for parent in detail.parents %}<span class="sep-dot"></span><a href="/collections/{{ parent.slug }}">{{ parent.name }}</a>{% endfor %}<span class="sep-dot"></span><span>{{ detail.collection.name }}</span></nav>
+
+<div class="page-head">
+  <div>
+    <h1 class="t-title">{{ detail.collection.name }}</h1>
+    <p class="lede">{% if detail.collection.description != "" %}{{ detail.collection.description }}{% else %}No description yet.{% endif %}</p>
+  </div>
+  <div class="row"><a class="btn" href="/upload">Add material</a><a class="btn btn-primary" href="/search">Search this archive</a></div>
+</div>
+
+<div class="cols-side">
+<aside class="stack">
+  <section class="panel">
+    <div class="panel-h"><h2><svg class="i"><use href="#i-folder"/></svg>Position in the tree</h2></div>
+    <div class="panel-b facets">
+      <a class="check" href="/collections"><span class="name">Collections</span></a>
+      {% for parent in detail.parents %}<a class="check" href="/collections/{{ parent.slug }}"><span class="name">{{ parent.name }}</span></a>{% endfor %}
+      <a class="check is-on" href="/collections/{{ detail.collection.slug }}"><span class="name">{{ detail.collection.name }}</span><span class="count">{{ detail.item_count_label }}</span></a>
+      {% for child in detail.children %}<a class="check sub" href="/collections/{{ child.slug }}"><span class="name">{{ child.name }}</span><span class="count">{{ child.count_label }}</span></a>{% endfor %}
+    </div>
+    <div class="panel-f">Child collections inherit visibility unless overridden.</div>
+  </section>
+
+  <section class="panel">
+    <div class="panel-h"><h2><svg class="i"><use href="#i-info"/></svg>About</h2></div>
+    <div class="panel-b">
+      <dl class="kv">
+        <dt>slug</dt><dd><span class="mono">{{ detail.collection.slug }}</span></dd>
+        <dt>visibility</dt><dd><span class="status s-ok">{{ detail.visibility }}</span></dd>
+        <dt>default tier</dt><dd>{% match detail.collection.default_tier %}{% when Some with (tier) %}<span class="tier">{{ tier }}</span>{% when None %}—{% endmatch %}</dd>
+        <dt>items</dt><dd>{{ detail.item_count_label }}</dd>
+        <dt>bytes</dt><dd>{{ detail.total_bytes }}</dd>
+      </dl>
+    </div>
+  </section>
+</aside>
+
+<div class="stack-lg">
+  <section class="panel">
+    <div class="panel-h"><h2><svg class="i"><use href="#i-layers"/></svg>Origin mix</h2><span class="t-xs t-3">{{ detail.item_count_label }} items · {{ detail.total_bytes }}</span></div>
+    <div class="panel-b stack">
+      {% if detail.origins.len() == 0 %}
+      <p class="t-sm t-2">Nothing in this collection yet.</p>
+      {% else %}
+      <div class="legend">
+        {% for origin in detail.origins %}
+        <span><span class="sw o-{{ origin.css }}"></span>{{ origin.label }} {{ origin.count_label }} · <progress class="meter-ctl" value="{{ origin.pct }}" max="100">{{ origin.pct }}%</progress></span>
+        {% endfor %}
+      </div>
+      {% endif %}
+    </div>
+    <div class="panel-f">Origin is set at ingest and never rewritten. The mix counts items, not files.</div>
+  </section>
+
+  <section class="panel">
+    <div class="panel-h"><h2><svg class="i"><use href="#i-list"/></svg>Items</h2><span class="t-xs t-3">newest first, up to 50</span></div>
+    <div class="panel-b stack">
+      {% if detail.items.len() == 0 %}
+      <p class="t-sm t-2">No items in this collection.</p>
+      {% else %}
+      {% for item in detail.items %}
+      <article class="result o-{{ item.origin }} tabbed">
+        <span class="thumb-box sm"><svg class="thumb" aria-hidden="true"><use href="#{{ item.media_icon }}"/></svg></span>
+        <div>
+          <h3><a href="/items/{{ item.id }}">{{ item.title }}</a></h3>
+          {% match item.source_ref %}{% when Some with (source) %}<div class="where">{{ source }}</div>{% when None %}{% endmatch %}
+          {% match item.description %}{% when Some with (description) %}<div class="snip">{{ description }}</div>{% when None %}{% endmatch %}
+          <div class="meta"><span>{{ item.media_label }}</span><span>{{ item.mime }}</span><span>{{ item.size }}</span><span>{{ item.added }}</span></div>
+        </div>
+        <div class="side"><span class="origin o-{{ item.origin }}">{{ item.origin_label }}</span><span class="status s-{{ item.verified_css }}">{{ item.verified_label }}</span></div>
+      </article>
+      {% endfor %}
+      {% endif %}
+    </div>
+    <div class="panel-f">Showing {{ detail.items.len() }} of {{ detail.item_count_label }}.</div>
+  </section>
+</div>
+</div>
+{% endblock %}
