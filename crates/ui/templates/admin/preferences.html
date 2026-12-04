@@ -33,7 +33,7 @@
 <section class="panel">
 <div class="panel-h"><h2><svg class="i"><use href="#i-folder"/></svg>Other preferences</h2></div>
 <div class="panel-b stack">
-<p class="t-2">Density, default collection, results per page, saved searches and account settings are not implemented yet (Phase 5). Nothing is stored for them.</p>
+<p class="t-2">Saved searches are created and managed on the <a href="/search">search page</a>. Density, default collection and results-per-page preferences are not implemented; nothing is stored for them.</p>
 </div>
 </section>
 </div>
@@ -41,13 +41,13 @@
 <section class="panel">
 <div class="panel-h"><h2><svg class="i"><use href="#i-user"/></svg>Account</h2></div>
 <div class="panel-b stack">
-<p class="t-2">Accounts are managed with <span class="mono">localwayback user add</span>; the header shows who is signed in. Admin actions are audited under the actor <span class="mono">admin</span>, not under the individual account.</p>
+<p class="t-2">Accounts are managed with <span class="mono">localwayback user add</span> or <a href="/admin/users">Admin → Users</a>; the header shows who is signed in. Admin actions are audited under the signed-in account when authentication is enabled, and under <span class="mono">admin</span> in single-operator mode.</p>
 </div>
 </section>
 <section class="panel">
 <div class="panel-h"><h2><svg class="i"><use href="#i-lock"/></svg>API tokens</h2></div>
 <div class="panel-b stack">
-<p class="t-2">Tokens are created with <span class="mono">localwayback token create</span> and shown once. Listing and revoking them here is not implemented yet.</p>
+<p class="t-2">API tokens are created, listed and revoked on <a href="/admin/users">Admin → Users</a>. The raw token is shown only once. The CLI equivalent is <span class="mono">localwayback token create</span>.</p>
 </div>
 </section>
 </aside>
