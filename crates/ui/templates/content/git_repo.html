@@ -2,7 +2,7 @@
 {% import "partials/ui.html" as ui %}
 {% block title %}{{ repo.owner }}/{{ repo.repo }} at {{ repo.snapshot_date }} · LocalWayback{% endblock %}
 {% block content %}
-<div class="crumbs"><a href="/">Archive</a><svg class="i"><use href="#i-chev-r"/></svg><a href="/git/github/mrk-dev/zinepress">Git</a><svg class="i"><use href="#i-chev-r"/></svg><span class="mono">{{ repo.source }} / {{ repo.owner }} / {{ repo.repo }}</span></div>
+<div class="crumbs"><a href="/">Archive</a><svg class="i"><use href="#i-chev-r"/></svg><a href="/git/{{ repo.source }}/{{ repo.owner }}/{{ repo.repo }}">Git</a><svg class="i"><use href="#i-chev-r"/></svg><span class="mono">{{ repo.source }} / {{ repo.owner }} / {{ repo.repo }}</span></div>
 
 <div class="page-head">
   <div class="grow">
@@ -60,12 +60,11 @@
   </section>
 
   <section class="panel">
-    <div class="panel-h"><h2><svg class="i"><use href="#i-file-text"/></svg>README.md</h2><span class="t-xs t-3">rendered at capture</span></div>
+    <div class="panel-h"><h2><svg class="i"><use href="#i-file-text"/></svg>README</h2><span class="t-xs t-3">read from the snapshot</span></div>
     <div class="panel-b readme-body">
       <h2 class="t-title-sm mb-2">{{ repo.repo }}</h2>
-      <p>Impose a PDF into printable signatures for folding and stapling. Give it a PDF in reading order and it writes a second PDF with the pages arranged so that a stack of folded sheets reads correctly.</p>
       <pre class="code">{{ repo.readme_code }}</pre>
-      <p>{{ repo.readme_note }} See <a href="/git/{{ repo.source }}/{{ repo.owner }}/{{ repo.repo }}/issues/42">#{{ repo.readme_issue }}</a> for why that matters.</p>
+      <p class="t-xs t-3">The README is shown as raw Markdown from the archived commit; rendered HTML is stored separately when available.</p>
     </div>
   </section>
 

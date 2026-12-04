@@ -14,6 +14,8 @@ use localwayback_core::db;
 use localwayback_core::jobs::{JobQueue, JobRegistry, JobRunner, RunnerConfig};
 use localwayback_core::repos::{collections, replicas, tiers, users};
 use localwayback_core::search;
+use localwayback_git::jobs::{GIT_REPO_SYNC, GIT_THREAD_SYNC, register_git_jobs};
+use localwayback_git::{GitService, GitSettings, store as git_store};
 use localwayback_ingest::jobs::register_ingest_jobs;
 use localwayback_ingest::{ImportOptions, IngestService, import_dir};
 use localwayback_storage::StorageRouter;
@@ -89,6 +91,10 @@ enum Command {
     Token {
         #[command(subcommand)]
         command: TokenCommand,
+    /// Mirror repositories and archive their issues and pull requests.
+    Git {
+        #[command(subcommand)]
+        command: GitCommand,
     },
 }
 
@@ -124,6 +130,20 @@ enum TokenCommand {
         #[arg(long)]
         expires_days: Option<u64>,
     },
+}
+
+#[derive(Debug, Subcommand)]
+enum GitCommand {
+    /// Register a repository URL and run its first mirror sync.
+    Add {
+        url: String,
+        #[arg(long, default_value = "default")]
+        source: String,
+    },
+    /// Sync one repository by id, owner/name, or URL.
+    Sync { repo: String },
+    /// List mirrored repositories.
+    List,
 }
 
 #[derive(Debug, Subcommand)]
@@ -276,6 +296,11 @@ async fn run() -> Result<()> {
                 expires_days,
             } => token_create(cli.config.as_deref(), &user, &name, &scopes, expires_days).await,
         },
+        Command::Git { command } => match command {
+            GitCommand::Add { url, source } => git_add(cli.config.as_deref(), &url, &source).await,
+            GitCommand::Sync { repo } => git_sync(cli.config.as_deref(), &repo).await,
+            GitCommand::List => git_list(cli.config.as_deref()).await,
+        },
     }
 }
 
@@ -389,6 +414,13 @@ async fn serve(config_path: Option<&Path>, bind_override: Option<String>) -> Res
     register_storage_jobs(&mut registry, router.clone());
     register_admin_jobs(&mut registry, router.clone());
     register_ingest_jobs(&mut registry, ingest.clone());
+    let git = Arc::new(GitService::new(
+        pool.clone(),
+        router.clone(),
+        config.storage.data_dir.clone(),
+        GitSettings::from_config(&config),
+    ));
+    register_git_jobs(&mut registry, git);
     if let Some(previews) = &previews {
         registry.insert(BlobGcHandler::with_purger(
             router.clone(),
@@ -411,6 +443,8 @@ async fn serve(config_path: Option<&Path>, bind_override: Option<String>) -> Res
     per_kind.insert("upload_sweep".to_string(), 1usize);
     per_kind.insert("preview_render".to_string(), 1usize);
     per_kind.insert("tier_migrate".to_string(), 1usize);
+    per_kind.insert(GIT_REPO_SYNC.to_string(), 1usize);
+    per_kind.insert(GIT_THREAD_SYNC.to_string(), 1usize);
     let jobs = queue.clone();
     let runner = Arc::new(JobRunner::new(
         queue,
@@ -691,6 +725,118 @@ async fn tier_probe(config_path: Option<&Path>, tier: Option<String>) -> Result<
     }
     if failures > 0 {
         bail!("{failures} tier probe(s) failed");
+    }
+    Ok(())
+}
+
+async fn open_git(config: &Config, pool: &sqlx::SqlitePool) -> Result<Arc<GitService>> {
+    let router = build_router(config, pool, None).await?;
+    Ok(Arc::new(GitService::new(
+        pool.clone(),
+        router,
+        config.storage.data_dir.clone(),
+        GitSettings::from_config(config),
+    )))
+}
+
+async fn git_add(config_path: Option<&Path>, url: &str, source: &str) -> Result<()> {
+    let config = load_config(config_path)?;
+    prepare_dirs(&config)?;
+    let pool = open_pool(&config).await?;
+    let service = open_git(&config, &pool).await?;
+    let (repo_id, created) = service
+        .add_repository(url, source)
+        .await
+        .map_err(|err| anyhow!("{err}"))?;
+    println!(
+        "{} {repo_id} ({url}) under source {source:?}",
+        if created {
+            "registered"
+        } else {
+            "already registered"
+        }
+    );
+    let outcome = service
+        .sync_repo(&repo_id)
+        .await
+        .map_err(|err| anyhow!("{err}"))?;
+    println!(
+        "mirror {} head={} changed={} bytes={}",
+        if outcome.changed {
+            "snapshot"
+        } else {
+            "unchanged"
+        },
+        outcome.head_sha,
+        outcome.changed,
+        outcome.size_bytes
+    );
+    if let Err(err) = service.sync_threads(&repo_id, None).await {
+        eprintln!("issues/PRs: {err}");
+    }
+    Ok(())
+}
+
+async fn git_sync(config_path: Option<&Path>, reference: &str) -> Result<()> {
+    let config = load_config(config_path)?;
+    prepare_dirs(&config)?;
+    let pool = open_pool(&config).await?;
+    let service = open_git(&config, &pool).await?;
+    let repos = git_store::list_repos(&pool)
+        .await
+        .map_err(|err| anyhow!("{err}"))?;
+    let found = repos
+        .iter()
+        .find(|repo| {
+            repo.id == reference
+                || format!("{}/{}", repo.owner, repo.name) == reference
+                || repo.upstream_url.trim_end_matches(".git") == reference
+        })
+        .ok_or_else(|| anyhow!("no mirrored repository matches {reference:?}"))?;
+    let outcome = service
+        .sync_repo(&found.id)
+        .await
+        .map_err(|err| anyhow!("{err}"))?;
+    println!(
+        "{} head={} changed={} bytes={}",
+        found.name, outcome.head_sha, outcome.changed, outcome.size_bytes
+    );
+    match service.sync_threads(&found.id, None).await {
+        Ok(threads) => println!(
+            "issues/PRs fetched={} updated={} vanished={} attachments={}+{} skipped",
+            threads.fetched,
+            threads.updated,
+            threads.vanished,
+            threads.attachments_archived,
+            threads.attachments_skipped
+        ),
+        Err(err) => eprintln!("issues/PRs: {err}"),
+    }
+    Ok(())
+}
+
+async fn git_list(config_path: Option<&Path>) -> Result<()> {
+    let config = load_config(config_path)?;
+    let pool = open_pool(&config).await?;
+    let repos = git_store::list_repos(&pool)
+        .await
+        .map_err(|err| anyhow!("{err}"))?;
+    if repos.is_empty() {
+        println!("no mirrored repositories");
+        return Ok(());
+    }
+    for repo in repos {
+        println!(
+            "{}\t{}/{}\t{}\t{}\t{}",
+            repo.id,
+            repo.owner,
+            repo.name,
+            repo.last_commit_sha.as_deref().unwrap_or("-"),
+            repo.last_fetch_at
+                .map(|stamp| stamp.to_string())
+                .unwrap_or_else(|| "-".into()),
+            repo.source_name
+        );
     }
     Ok(())
 }

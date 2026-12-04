@@ -126,3 +126,12 @@ video_poster_secs = 120
 pdf_secs = 30
 queue_secs = 60
 kill_grace_secs = 2
+
+[git]
+# Invoked with argv arrays only, never through a shell. Use an absolute path in
+# a service environment with a minimal PATH.
+binary = "/run/current-system/sw/bin/git"
+# GitHub.com or a GitHub Enterprise REST root.
+github_api_base = "https://api.github.com"
+# Attachments above this size are recorded with a skip reason, not downloaded.
+max_attachment_bytes = 20_971_520

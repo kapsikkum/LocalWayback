@@ -27,7 +27,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .with_state(state.clone())
         .merge(auth::router().with_state(state.clone()))
         .merge(admin::router(state.clone()))
-        .merge(content::router())
+        .merge(content::router_with_state(state.clone()))
         .merge(upload::router().with_state(state.clone()))
         .route("/static/{*path}", get(web::assets::serve))
         .fallback(fallback)

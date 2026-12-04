@@ -1779,6 +1779,7 @@ dependencies = [
  "localwayback-app",
  "localwayback-auth",
  "localwayback-core",
+ "localwayback-git",
  "localwayback-ingest",
  "localwayback-server",
  "localwayback-storage",
@@ -1806,6 +1807,30 @@ dependencies = [
  "tokio",
  "tokio-util",
  "toml",
+ "tracing",
+ "ulid",
+]
+
+[[package]]
+name = "localwayback-git"
+version = "0.4.0"
+dependencies = [
+ "async-trait",
+ "axum",
+ "bytes",
+ "localwayback-core",
+ "localwayback-storage",
+ "parking_lot",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "tempfile",
+ "thiserror",
+ "time",
+ "tokio",
+ "tokio-util",
+ "tower",
  "tracing",
  "ulid",
 ]
@@ -1875,6 +1900,7 @@ dependencies = [
  "localwayback-app",
  "localwayback-auth",
  "localwayback-core",
+ "localwayback-git",
  "localwayback-ingest",
  "localwayback-preview",
  "localwayback-storage",
@@ -1967,6 +1993,7 @@ dependencies = [
  "localwayback-app",
  "localwayback-auth",
  "localwayback-core",
+ "localwayback-git",
  "localwayback-ingest",
  "localwayback-preview",
  "localwayback-storage",
@@ -2768,6 +2795,8 @@ dependencies = [
  "rustls",
  "rustls-pki-types",
  "rustls-platform-verifier",
+ "serde",
+ "serde_json",
  "sync_wrapper",
  "tokio",
  "tokio-rustls",

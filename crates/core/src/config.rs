@@ -84,6 +84,8 @@ pub struct Config {
     pub preview: PreviewSettings,
     #[serde(default)]
     pub admin: AdminConfig,
+    #[serde(default)]
+    pub git: GitConfig,
 }
 
 impl Config {
@@ -159,6 +161,7 @@ impl Config {
         self.auth.validate()?;
         self.uploads.validate()?;
         self.preview.validate()?;
+        self.git.validate()?;
         if !self.auth.enabled && !self.bind_addr()?.ip().is_loopback() {
             return Err(CoreError::Config(format!(
                 "auth.enabled = false is only allowed on a loopback bind; \
@@ -911,6 +914,51 @@ pub struct AdminConfig {
 impl Default for AdminConfig {
     fn default() -> Self {
         Self { enabled: true }
+    }
+}
+
+/// Git mirroring and issue/PR archival.
+///
+/// `binary` is invoked with argv arrays only. An absolute path is recommended
+/// so a service started with a minimal `PATH` still finds the right git.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct GitConfig {
+    pub binary: PathBuf,
+    /// GitHub-compatible REST root (GitHub.com or a GHES installation).
+    pub github_api_base: String,
+    /// Attachments larger than this are recorded and skipped, not downloaded.
+    pub max_attachment_bytes: u64,
+}
+
+impl Default for GitConfig {
+    fn default() -> Self {
+        Self {
+            binary: PathBuf::from("git"),
+            github_api_base: "https://api.github.com".to_string(),
+            max_attachment_bytes: 20 * 1024 * 1024,
+        }
+    }
+}
+
+impl GitConfig {
+    fn validate(&self) -> Result<()> {
+        if self.binary.as_os_str().is_empty() {
+            return Err(CoreError::Config(
+                "git.binary must name the git executable".to_string(),
+            ));
+        }
+        if self.github_api_base.trim().is_empty() {
+            return Err(CoreError::Config(
+                "git.github_api_base must not be empty".to_string(),
+            ));
+        }
+        if self.max_attachment_bytes == 0 {
+            return Err(CoreError::Config(
+                "git.max_attachment_bytes must be greater than zero".to_string(),
+            ));
+        }
+        Ok(())
     }
 }
 

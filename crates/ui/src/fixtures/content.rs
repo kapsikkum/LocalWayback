@@ -124,6 +124,7 @@ pub struct IssueEvent {
 
 #[derive(Serialize)]
 pub struct Issue {
+    pub source: &'static str,
     pub owner: &'static str,
     pub repo: &'static str,
     pub number: u32,
@@ -190,6 +191,7 @@ pub struct PullRef {
 
 #[derive(Serialize)]
 pub struct Pull {
+    pub source: &'static str,
     pub owner: &'static str,
     pub repo: &'static str,
     pub number: u32,
@@ -789,6 +791,7 @@ fn git_repo() -> GitRepo {
 
 fn git_issue() -> Issue {
     Issue {
+        source: "github",
         owner: "mrk-dev",
         repo: "zinepress",
         number: 42,
@@ -993,6 +996,7 @@ fn git_issue() -> Issue {
 
 fn pull_request() -> Pull {
     Pull {
+        source: "github",
         owner: "mrk-dev",
         repo: "zinepress",
         number: 77,

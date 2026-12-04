@@ -2,13 +2,13 @@
 {% import "partials/ui.html" as ui %}
 {% block title %}PR #{{ pull.number }} · {{ pull.repo }} · LocalWayback{% endblock %}
 {% block content %}
-<nav class="crumbs" aria-label="Breadcrumb"><a href="/git/github/{{ pull.owner }}/{{ pull.repo }}">{{ pull.owner }}/{{ pull.repo }}</a><span class="sep-dot"></span><span>Pull requests</span></nav>
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/git/{{ pull.source }}/{{ pull.owner }}/{{ pull.repo }}">{{ pull.owner }}/{{ pull.repo }}</a><span class="sep-dot"></span><span>Pull requests</span></nav>
 <div class="page-head">
 <div>
 <h1 class="t-title">{{ pull.title }} {% call ui::status(pull.state_kind, pull.state_label) %}</h1>
 <p class="lede"><span class="mono">{{ pull.owner }}/{{ pull.repo }}</span> · #{{ pull.number }} opened by <b>{{ pull.author }}</b> on {{ pull.opened }} · merged {{ pull.merged }} into <span class="mono">{{ pull.branch }}</span> · snapshot {{ pull.snapshot_date }}</p>
 </div>
-<div class="row"><a class="btn" href="/git/github/{{ pull.owner }}/{{ pull.repo }}"><svg class="i"><use href="#i-git-branch"/></svg>Repository at snapshot</a><a class="btn" href="#"><svg class="i"><use href="#i-external"/></svg>Original on GitHub</a></div>
+<div class="row"><a class="btn" href="/git/{{ pull.source }}/{{ pull.owner }}/{{ pull.repo }}"><svg class="i"><use href="#i-git-branch"/></svg>Repository at snapshot</a><a class="btn" href="#"><svg class="i"><use href="#i-external"/></svg>Original on GitHub</a></div>
 </div>
 <div class="cols-aside">
 <div class="stack">
@@ -118,7 +118,7 @@
 <div class="panel-b stack">
 <dl class="kv">
 <dt>repository</dt>
-<dd><a href="/git/github/{{ pull.owner }}/{{ pull.repo }}">{{ pull.owner }}/{{ pull.repo }}</a></dd>
+<dd><a href="/git/{{ pull.source }}/{{ pull.owner }}/{{ pull.repo }}">{{ pull.owner }}/{{ pull.repo }}</a></dd>
 <dt>base</dt>
 <dd><span class="mono">{{ pull.branch }} @ {{ pull.base_sha }}</span></dd>
 <dt>head</dt>

@@ -17,6 +17,7 @@ localwayback-app = { path = "../app" }
 localwayback-auth = { path = "../auth" }
 localwayback-core = { path = "../core" }
 localwayback-admin = { path = "../admin" }
+localwayback-git = { path = "../git" }
 localwayback-ingest = { path = "../ingest" }
 localwayback-server = { path = "../server" }
 localwayback-storage = { path = "../storage" }

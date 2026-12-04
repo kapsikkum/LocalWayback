@@ -1,0 +1,486 @@
+//! End-to-end git archival tests. Network calls go to a local mock server;
+//! repository mirroring uses a fixture repository created with the git binary.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use axum::extract::State;
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use axum::routing::get;
+use axum::{Json, Router};
+use localwayback_core::config::{Config, TierConfig};
+use localwayback_core::db;
+use localwayback_git::{GitService, GitSettings, mirror::Mirror, store};
+use localwayback_storage::StorageRouter;
+use serde_json::{Value, json};
+use sqlx::SqlitePool;
+use tokio::io::AsyncReadExt;
+
+struct Env {
+    _dir: tempfile::TempDir,
+    pool: SqlitePool,
+    router: Arc<StorageRouter>,
+    service: GitService,
+    data_dir: PathBuf,
+}
+
+fn git_bin() -> PathBuf {
+    if let Ok(path) = std::env::var("GIT_BIN") {
+        return PathBuf::from(path);
+    }
+    let output = Command::new("which")
+        .arg("git")
+        .output()
+        .expect("which git");
+    PathBuf::from(String::from_utf8_lossy(&output.stdout).trim())
+}
+
+async fn env(api_base: Option<String>) -> Env {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut config = Config::default();
+    config.database.url = format!("sqlite://{}", dir.path().join("db.sqlite").display());
+    config.database.max_connections = 2;
+    config.storage.data_dir = dir.path().join("data");
+    config.storage.tiers = vec![TierConfig {
+        name: "hot".into(),
+        backend: "local".into(),
+        role: "hot".into(),
+        priority: 10,
+        root: Some(dir.path().join("hot")),
+        ..TierConfig::default()
+    }];
+    config.git.binary = git_bin();
+    config.git.max_attachment_bytes = 64;
+    if let Some(base) = api_base {
+        config.git.github_api_base = base;
+    }
+    std::fs::create_dir_all(&config.storage.data_dir).expect("data dir");
+    let pool = db::connect(&config.database).await.expect("db");
+    db::migrate(&pool).await.expect("migrate");
+    let router = Arc::new(
+        StorageRouter::new(&config.storage, pool.clone(), None)
+            .await
+            .expect("router"),
+    );
+    let service = GitService::new(
+        pool.clone(),
+        router.clone(),
+        config.storage.data_dir.clone(),
+        GitSettings::from_config(&config),
+    );
+    Env {
+        _dir: dir,
+        pool,
+        router,
+        service,
+        data_dir: config.storage.data_dir,
+    }
+}
+
+fn run(cwd: &Path, args: &[&str]) -> String {
+    let output = Command::new(git_bin())
+        .arg("-C")
+        .arg(cwd)
+        .args(args)
+        .output()
+        .expect("git");
+    assert!(
+        output.status.success(),
+        "git {:?}: {}",
+        args,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8_lossy(&output.stdout).trim().to_string()
+}
+
+fn fixture_repo() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().expect("repo");
+    let path = dir.path();
+    run(path, &["init", "--initial-branch=main"]);
+    run(path, &["config", "user.email", "archivist@example.invalid"]);
+    run(path, &["config", "user.name", "Archivist"]);
+    std::fs::write(path.join("README.md"), "# Fixture\n").unwrap();
+    run(path, &["add", "."]);
+    run(path, &["commit", "-m", "Initial commit"]);
+    std::fs::write(path.join("main.rs"), "fn main() {}\n").unwrap();
+    run(path, &["add", "."]);
+    run(path, &["commit", "-m", "Add main"]);
+    run(path, &["tag", "-a", "v1.0.0", "-m", "v1.0.0"]);
+    dir
+}
+
+async fn read_blob(router: &StorageRouter, hash: &str) -> Vec<u8> {
+    let mut reader = router.get(hash, None).await.expect("get blob");
+    let mut bytes = Vec::new();
+    reader.read_to_end(&mut bytes).await.expect("read blob");
+    bytes
+}
+
+#[tokio::test]
+async fn mirror_bundle_restores_identical_refs_and_second_sync_is_noop() {
+    let env = env(None).await;
+    let repo_dir = fixture_repo();
+    let (repo_id, created) = env
+        .service
+        .add_repository(repo_dir.path().to_str().unwrap(), "fixtures")
+        .await
+        .expect("add");
+    assert!(created);
+
+    let first = env.service.sync_repo(&repo_id).await.expect("first sync");
+    assert!(first.changed);
+    let bundle = first.bundle_blob_hash.expect("bundle blob");
+    let snapshots = store::snapshots(&env.pool, &repo_id).await.unwrap();
+    assert_eq!(snapshots.len(), 1);
+
+    let bare = env.data_dir.join("git").join(format!("{repo_id}.git"));
+    assert!(bare.join("HEAD").exists(), "bare mirror kept on disk");
+
+    let restore_dir = tempfile::tempdir().expect("restore");
+    let bundle_path = restore_dir.path().join("snapshot.bundle");
+    let bytes = read_blob(&env.router, &bundle).await;
+    std::fs::write(&bundle_path, bytes).unwrap();
+    let restored = restore_dir.path().join("restored");
+    run(
+        restore_dir.path(),
+        &[
+            "clone",
+            "--mirror",
+            bundle_path.to_str().unwrap(),
+            restored.to_str().unwrap(),
+        ],
+    );
+    let mirror = Mirror::new(git_bin());
+    let original_refs = mirror.all_revisions(&bare).await.expect("original refs");
+    let restored_refs = mirror
+        .all_revisions(&restored)
+        .await
+        .expect("restored refs");
+    assert_eq!(original_refs, restored_refs);
+
+    let second = env.service.sync_repo(&repo_id).await.expect("second sync");
+    assert!(!second.changed, "same head must not upload a new bundle");
+    assert_eq!(
+        store::snapshots(&env.pool, &repo_id).await.unwrap().len(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn force_push_creates_new_snapshot_and_keeps_old_history() {
+    let env = env(None).await;
+    let repo_dir = fixture_repo();
+    let (repo_id, _) = env
+        .service
+        .add_repository(repo_dir.path().to_str().unwrap(), "fixtures")
+        .await
+        .unwrap();
+    let first = env.service.sync_repo(&repo_id).await.unwrap();
+    assert!(first.changed);
+
+    std::fs::write(
+        repo_dir.path().join("main.rs"),
+        "fn main() { println!(\"rewritten\"); }\n",
+    )
+    .unwrap();
+    run(repo_dir.path(), &["add", "."]);
+    run(repo_dir.path(), &["commit", "--amend", "--no-edit"]);
+
+    let second = env.service.sync_repo(&repo_id).await.unwrap();
+    assert!(second.changed);
+    assert_ne!(first.head_sha, second.head_sha);
+    let snapshots = store::snapshots(&env.pool, &repo_id).await.unwrap();
+    assert_eq!(snapshots.len(), 2);
+    assert!(
+        snapshots
+            .iter()
+            .any(|snapshot| snapshot.head_sha == first.head_sha),
+        "old head retained"
+    );
+    let rewritten = snapshots
+        .iter()
+        .find(|snapshot| snapshot.head_sha == second.head_sha)
+        .unwrap()
+        .rewritten_history;
+    assert_eq!(rewritten, 1);
+    assert!(
+        snapshots
+            .iter()
+            .all(|snapshot| snapshot.bundle_blob_hash.is_some())
+    );
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    Issue,
+    Empty,
+    BigAttachment,
+}
+
+#[derive(Clone)]
+struct Mock {
+    phase: Arc<Mutex<Phase>>,
+    etag: bool,
+    base: String,
+}
+
+fn issue_payload(base: &str, with_attachment: bool) -> Value {
+    let body = if with_attachment {
+        format!("Screenshot: [file]({base}/user-attachments/assets/big)")
+    } else {
+        "First paragraph.\n\nSecond paragraph.".to_string()
+    };
+    json!({
+        "id": 1001,
+        "number": 1,
+        "title": "Imposition order is wrong",
+        "body": body,
+        "state": "open",
+        "user": { "login": "tomasz-r" },
+        "labels": [ { "name": "bug" }, { "name": "pdf" } ],
+        "milestone": { "title": "0.6" },
+        "created_at": "2026-10-01T10:00:00Z",
+        "updated_at": "2026-10-02T11:30:00Z",
+        "closed_at": null,
+        "comments": 2
+    })
+}
+
+async fn mock_issues(State(mock): State<Mock>, headers: HeaderMap) -> Response {
+    let phase = *mock.phase.lock().unwrap();
+    if mock.etag
+        && headers
+            .get(header::IF_NONE_MATCH)
+            .and_then(|value| value.to_str().ok())
+            == Some("\"v1\"")
+    {
+        return StatusCode::NOT_MODIFIED.into_response();
+    }
+    let body = match phase {
+        Phase::Issue => json!([issue_payload(&mock.base, false)]),
+        Phase::BigAttachment => json!([issue_payload(&mock.base, true)]),
+        Phase::Empty => json!([]),
+    };
+    let mut response = Json(body).into_response();
+    if mock.etag {
+        response
+            .headers_mut()
+            .insert(header::ETAG, "\"v1\"".parse().unwrap());
+    }
+    response
+}
+
+async fn mock_issue(
+    State(mock): State<Mock>,
+    axum::extract::Path(number): axum::extract::Path<i64>,
+) -> Response {
+    if *mock.phase.lock().unwrap() == Phase::Empty || number != 1 {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    Json(issue_payload(&mock.base, false)).into_response()
+}
+
+async fn mock_comments(State(mock): State<Mock>) -> Response {
+    if *mock.phase.lock().unwrap() == Phase::Empty {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    Json(json!([
+        {
+            "id": 21,
+            "user": { "login": "jlin" },
+            "body": "Confirmed on a 12 page zine.",
+            "created_at": "2026-10-02T09:00:00Z"
+        },
+        {
+            "id": 22,
+            "user": { "login": "mrk-dev" },
+            "body": "Fixed in #47.",
+            "created_at": "2026-10-02T11:30:00Z"
+        }
+    ]))
+    .into_response()
+}
+
+async fn mock_attachment() -> Response {
+    (StatusCode::OK, "x".repeat(128)).into_response()
+}
+
+async fn mock_server(phase: Phase, etag: bool) -> (String, Arc<Mutex<Phase>>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base = format!("http://{addr}");
+    let phase = Arc::new(Mutex::new(phase));
+    let mock = Mock {
+        phase: phase.clone(),
+        etag,
+        base: base.clone(),
+    };
+    let app = Router::new()
+        .route("/repos/acme/widgets/issues", get(mock_issues))
+        .route("/repos/acme/widgets/issues/{number}", get(mock_issue))
+        .route(
+            "/repos/acme/widgets/issues/{number}/comments",
+            get(mock_comments),
+        )
+        .route("/user-attachments/assets/big", get(mock_attachment))
+        .with_state(mock);
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    (base, phase)
+}
+
+#[tokio::test]
+async fn github_issue_and_comments_are_ordered_and_etag_prevents_duplicates() {
+    let (base, _phase) = mock_server(Phase::Issue, true).await;
+    let env = env(Some(base.clone())).await;
+    let (repo_id, _) = env
+        .service
+        .add_repository("https://github.com/acme/widgets", "gh")
+        .await
+        .unwrap();
+    let first = env
+        .service
+        .sync_threads(&repo_id, None)
+        .await
+        .expect("sync");
+    assert_eq!(first.fetched, 1);
+    assert!(!first.not_modified);
+
+    let thread = store::thread_by_number(&env.pool, &repo_id, "issue", 1)
+        .await
+        .unwrap()
+        .expect("thread");
+    assert_eq!(thread.title, "Imposition order is wrong");
+    assert_eq!(thread.author.as_deref(), Some("tomasz-r"));
+    assert_eq!(
+        serde_json::from_str::<Vec<String>>(&thread.labels_json).unwrap(),
+        vec!["bug", "pdf"]
+    );
+    assert_eq!(thread.milestone.as_deref(), Some("0.6"));
+    assert_eq!(
+        thread.created_at_upstream,
+        Some(1_790_848_800_000),
+        "2026-10-01T10:00:00Z"
+    );
+
+    let events = store::thread_events(&env.pool, &thread.id).await.unwrap();
+    let kinds: Vec<&str> = events.iter().map(|event| event.kind.as_str()).collect();
+    assert_eq!(kinds, vec!["body", "comment", "comment"]);
+    assert_eq!(events[0].ordinal, 0);
+    assert!(events[1].created_at_upstream < events[2].created_at_upstream);
+    assert_eq!(events[1].author.as_deref(), Some("jlin"));
+
+    let second = env
+        .service
+        .sync_threads(&repo_id, None)
+        .await
+        .expect("sync");
+    assert!(second.not_modified);
+    assert_eq!(
+        store::thread_events(&env.pool, &thread.id)
+            .await
+            .unwrap()
+            .len(),
+        3
+    );
+}
+
+#[tokio::test]
+async fn vanished_issue_is_kept_and_flagged() {
+    let (base, phase) = mock_server(Phase::Issue, false).await;
+    let env = env(Some(base)).await;
+    let (repo_id, _) = env
+        .service
+        .add_repository("https://github.com/acme/widgets", "gh")
+        .await
+        .unwrap();
+    env.service
+        .sync_threads(&repo_id, None)
+        .await
+        .expect("first");
+    let thread = store::thread_by_number(&env.pool, &repo_id, "issue", 1)
+        .await
+        .unwrap()
+        .expect("thread");
+
+    *phase.lock().unwrap() = Phase::Empty;
+    let second = env
+        .service
+        .sync_threads(&repo_id, None)
+        .await
+        .expect("second");
+    assert_eq!(second.vanished, 1);
+    let kept = store::thread_by_number(&env.pool, &repo_id, "issue", 1)
+        .await
+        .unwrap()
+        .expect("thread kept");
+    assert_eq!(kept.vanished_upstream, 1);
+    assert_eq!(kept.title, thread.title);
+    assert_eq!(
+        store::thread_events(&env.pool, &kept.id)
+            .await
+            .unwrap()
+            .len(),
+        3
+    );
+}
+
+#[tokio::test]
+async fn oversized_attachment_is_skipped_with_reason() {
+    let (base, _phase) = mock_server(Phase::BigAttachment, false).await;
+    let env = env(Some(base)).await;
+    let (repo_id, _) = env
+        .service
+        .add_repository("https://github.com/acme/widgets", "gh")
+        .await
+        .unwrap();
+    let outcome = env
+        .service
+        .sync_threads(&repo_id, None)
+        .await
+        .expect("sync");
+    assert_eq!(outcome.attachments_skipped, 1);
+    assert_eq!(outcome.attachments_archived, 0);
+    let thread = store::thread_by_number(&env.pool, &repo_id, "issue", 1)
+        .await
+        .unwrap()
+        .expect("thread");
+    let attachments = store::thread_attachments(&env.pool, &thread.id)
+        .await
+        .unwrap();
+    assert_eq!(attachments.len(), 1);
+    assert_eq!(attachments[0].status, "skipped");
+    assert!(
+        attachments[0]
+            .skip_reason
+            .as_deref()
+            .unwrap_or_default()
+            .contains("over"),
+        "{:?}",
+        attachments[0].skip_reason
+    );
+    assert!(attachments[0].blob_hash.is_none());
+}
+
+#[test]
+fn repo_url_parser_handles_https_ssh_and_paths() {
+    assert_eq!(
+        localwayback_git::parse_repo_url("https://github.com/acme/widgets.git"),
+        Some(("acme".into(), "widgets".into()))
+    );
+    assert_eq!(
+        localwayback_git::parse_repo_url("git@github.com:acme/widgets.git"),
+        Some(("acme".into(), "widgets".into()))
+    );
+    assert_eq!(
+        localwayback_git::parse_repo_url("/srv/git/acme/widgets"),
+        Some(("acme".into(), "widgets".into()))
+    );
+}
+
+#[allow(dead_code)]
+fn _unused(_: Duration) {}

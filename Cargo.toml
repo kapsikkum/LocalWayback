@@ -11,6 +11,7 @@ members = [
     "crates/ui",
     "crates/admin",
     "crates/testing",
+    "crates/git",
 ]
 resolver = "3"
 
@@ -40,6 +41,7 @@ libc = "0.2"
 mime_guess = "2"
 parking_lot = "0.12"
 rand = "0.9"
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls", "http2"] }
 rust-embed = { version = "8", features = ["debug-embed"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

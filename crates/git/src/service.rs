@@ -1,0 +1,815 @@
+//! Orchestration: mirror a repository, snapshot it, and archive its threads.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use localwayback_core::config::Config;
+use localwayback_core::ids::{new_id, now_ms};
+use localwayback_core::repos::audit;
+use localwayback_storage::StorageRouter;
+use localwayback_storage::router::BlobMeta;
+use sqlx::SqlitePool;
+use tracing::{info, warn};
+
+use crate::error::{GitError, Result};
+use crate::github::{
+    AttachmentFetch, GitHubClient, JsonResponse, is_github_upstream, parse_comment, parse_issue,
+};
+use crate::mirror::Mirror;
+use crate::model::{GitRepoRecord, GitSourceRecord, SnapshotOutcome, ThreadSyncOutcome};
+use crate::store;
+
+const PAGE_LIMIT: u32 = 20;
+
+#[derive(Debug, Clone)]
+pub struct GitSettings {
+    pub binary: PathBuf,
+    pub github_api_base: String,
+    pub token: Option<String>,
+    pub max_attachment_bytes: u64,
+}
+
+impl GitSettings {
+    pub fn from_config(config: &Config) -> Self {
+        Self {
+            binary: config.git.binary.clone(),
+            github_api_base: config.git.github_api_base.clone(),
+            token: std::env::var("GIT_TOKEN").ok(),
+            max_attachment_bytes: config.git.max_attachment_bytes,
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct GitService {
+    pool: SqlitePool,
+    router: Arc<StorageRouter>,
+    data_dir: PathBuf,
+    settings: GitSettings,
+    mirror: Mirror,
+}
+
+impl GitService {
+    pub fn new(
+        pool: SqlitePool,
+        router: Arc<StorageRouter>,
+        data_dir: impl Into<PathBuf>,
+        settings: GitSettings,
+    ) -> Self {
+        let mirror = Mirror::new(settings.binary.clone());
+        Self {
+            pool,
+            router,
+            data_dir: data_dir.into(),
+            settings,
+            mirror,
+        }
+    }
+
+    pub fn pool(&self) -> &SqlitePool {
+        &self.pool
+    }
+
+    pub fn data_dir(&self) -> &Path {
+        &self.data_dir
+    }
+
+    pub fn bare_path(&self, repo_id: &str) -> PathBuf {
+        self.data_dir.join("git").join(format!("{repo_id}.git"))
+    }
+
+    /// Register a repository URL under a named source (creating it if needed).
+    pub async fn add_repository(&self, url: &str, source_name: &str) -> Result<(String, bool)> {
+        let (owner, name) =
+            parse_repo_url(url).ok_or_else(|| GitError::InvalidReference(url.to_string()))?;
+        let source_id = store::create_source(&self.pool, source_name, Some(url)).await?;
+        let existing = store::repo_by_path(&self.pool, &source_id, &owner, &name).await?;
+        if let Some(existing) = existing {
+            return Ok((existing.id, false));
+        }
+        let repo_id = new_id();
+        let bare_key = format!("git/{repo_id}.git");
+        let repo_id =
+            store::create_repo(&self.pool, &source_id, &owner, &name, url, &bare_key).await?;
+        Ok((repo_id, true))
+    }
+
+    pub async fn source(&self, id: &str) -> Result<GitSourceRecord> {
+        store::get_source(&self.pool, id)
+            .await?
+            .ok_or_else(|| GitError::Provider(format!("git source {id} not found")))
+    }
+
+    pub async fn repo(&self, id: &str) -> Result<GitRepoRecord> {
+        store::get_repo(&self.pool, id)
+            .await?
+            .ok_or_else(|| GitError::Provider(format!("git repo {id} not found")))
+    }
+
+    // ------------------------------------------------------------ mirroring
+
+    /// Clone or update a bare mirror, then snapshot it as a bundle.
+    ///
+    /// A second sync at the same head touches `last_fetch_at` and uploads
+    /// nothing. A force-push creates a new snapshot and keeps the old one.
+    pub async fn sync_repo(&self, repo_id: &str) -> Result<SnapshotOutcome> {
+        let repo = self.repo(repo_id).await?;
+        let bare = self.bare_path(repo_id);
+        if let Err(err) = self.mirror.sync(&repo.upstream_url, &bare).await {
+            let message = err.to_string();
+            store::record_failure(&self.pool, repo_id, &message).await?;
+            return Err(err);
+        }
+
+        let head_sha = self.mirror.head(&bare).await?;
+        let refs = self.mirror.refs(&bare).await?;
+        let default_branch = refs.default_branch.clone();
+        let latest = store::latest_snapshot(&self.pool, repo_id).await?;
+
+        let Some(head_sha) = head_sha else {
+            store::update_repo_after_sync(&self.pool, repo_id, None, default_branch.as_deref())
+                .await?;
+            return Ok(SnapshotOutcome {
+                snapshot_id: None,
+                head_sha: String::new(),
+                changed: false,
+                bundle_blob_hash: None,
+                size_bytes: 0,
+                refs: refs.refs,
+            });
+        };
+
+        if latest
+            .as_ref()
+            .is_some_and(|snapshot| snapshot.head_sha == head_sha)
+        {
+            store::update_repo_after_sync(
+                &self.pool,
+                repo_id,
+                Some(&head_sha),
+                default_branch.as_deref(),
+            )
+            .await?;
+            info!(repo_id, head = %head_sha, "git mirror unchanged");
+            return Ok(SnapshotOutcome {
+                snapshot_id: latest.map(|snapshot| snapshot.id),
+                head_sha,
+                changed: false,
+                bundle_blob_hash: None,
+                size_bytes: 0,
+                refs: refs.refs,
+            });
+        }
+
+        let tmp_dir = self.data_dir.join("tmp");
+        tokio::fs::create_dir_all(&tmp_dir)
+            .await
+            .map_err(|err| GitError::io(&tmp_dir, err))?;
+        let bundle_path = tmp_dir.join(format!("git-{repo_id}-{}.bundle", new_id()));
+        self.mirror.bundle(&bare, &bundle_path).await?;
+        let stored = self.store_bundle(&bundle_path).await;
+        let _ = tokio::fs::remove_file(&bundle_path).await;
+        let stored = stored?;
+
+        let rewritten = match &latest {
+            Some(previous) if previous.head_sha != head_sha => !self
+                .mirror
+                .is_ancestor(&bare, &previous.head_sha, &head_sha)
+                .await
+                .unwrap_or(false),
+            _ => false,
+        };
+        if rewritten {
+            let detail = serde_json::json!({
+                "previous_head": latest.as_ref().map(|snapshot| &snapshot.head_sha),
+                "new_head": head_sha,
+            })
+            .to_string();
+            let _ = audit::append(
+                &self.pool,
+                "git_sync",
+                "git_history_rewritten",
+                Some("git_repo"),
+                Some(repo_id),
+                Some(&detail),
+                None,
+            )
+            .await;
+            warn!(
+                repo_id,
+                "git history was rewritten upstream; old snapshot retained"
+            );
+        }
+
+        let snapshot_id = store::insert_snapshot(
+            &self.pool,
+            repo_id,
+            &head_sha,
+            &refs.refs.to_string(),
+            Some(&stored.blob_hash),
+            i64::try_from(stored.size_bytes).unwrap_or(i64::MAX),
+            rewritten,
+        )
+        .await?;
+        store::update_repo_after_sync(
+            &self.pool,
+            repo_id,
+            Some(&head_sha),
+            default_branch.as_deref(),
+        )
+        .await?;
+
+        Ok(SnapshotOutcome {
+            snapshot_id: Some(snapshot_id),
+            head_sha,
+            changed: true,
+            bundle_blob_hash: Some(stored.blob_hash),
+            size_bytes: stored.size_bytes,
+            refs: refs.refs,
+        })
+    }
+
+    async fn store_bundle(
+        &self,
+        path: &Path,
+    ) -> Result<localwayback_storage::router::PlacementReceipt> {
+        let metadata = tokio::fs::metadata(path)
+            .await
+            .map_err(|err| GitError::io(path, err))?;
+        let file = tokio::fs::File::open(path)
+            .await
+            .map_err(|err| GitError::io(path, err))?;
+        let outcome = self
+            .router
+            .place(Box::pin(file), "large", Some(metadata.len()), None)
+            .await?;
+        let receipt = self
+            .router
+            .persist(
+                &outcome,
+                &BlobMeta {
+                    mime: Some("application/x-git-bundle".to_string()),
+                    media_kind: "archive".to_string(),
+                    format_id: Some("git-bundle".to_string()),
+                },
+            )
+            .await?;
+        Ok(receipt)
+    }
+
+    // --------------------------------------------------------------- threads
+
+    pub async fn sync_threads(
+        &self,
+        repo_id: &str,
+        cursor: Option<&str>,
+    ) -> Result<ThreadSyncOutcome> {
+        let repo = self.repo(repo_id).await?;
+        let source = self.source(&repo.source_id).await?;
+        if !is_github_upstream(&repo.upstream_url) {
+            return Err(GitError::Provider(format!(
+                "{} is not a GitHub repository; issue archival needs GitHub REST",
+                repo.upstream_url
+            )));
+        }
+        let token = self.token_for_source(&source).await?;
+        let client = GitHubClient::new(
+            &self.settings.github_api_base,
+            token,
+            self.settings.max_attachment_bytes,
+        );
+        let state = store::sync_state(&self.pool, repo_id, "issues").await?;
+        let resuming = cursor.is_some();
+        let mut page = cursor
+            .and_then(|value| value.strip_prefix("page:"))
+            .and_then(|value| value.parse::<u32>().ok())
+            .unwrap_or(1);
+        let since = state.last_synced_at.map(|stamp| stamp.saturating_sub(1000));
+        let mut outcome = ThreadSyncOutcome::default();
+        let mut seen_numbers = Vec::new();
+        let mut first_etag: Option<String> = None;
+        let mut last_rate = serde_json::Value::Null;
+        let mut next_cursor: Option<String> = None;
+
+        while page <= PAGE_LIMIT {
+            let etag = if page == 1 {
+                state.etag.as_deref()
+            } else {
+                None
+            };
+            let response = client
+                .issues(&repo.owner, &repo.name, etag, since, page)
+                .await?;
+            match response {
+                JsonResponse::NotModified => {
+                    outcome.not_modified = true;
+                    store::put_sync_state(
+                        &self.pool,
+                        repo_id,
+                        "issues",
+                        state.etag.as_deref(),
+                        Some(now_ms()),
+                        None,
+                        "not_modified",
+                        None,
+                        None,
+                    )
+                    .await?;
+                    return Ok(outcome);
+                }
+                JsonResponse::NotFound => {
+                    store::put_sync_state(
+                        &self.pool,
+                        repo_id,
+                        "issues",
+                        state.etag.as_deref(),
+                        None,
+                        None,
+                        "not_found",
+                        Some("repository returned 404"),
+                        None,
+                    )
+                    .await?;
+                    self.mark_repo_gone(repo_id).await?;
+                    return Ok(outcome);
+                }
+                JsonResponse::Ok {
+                    body,
+                    etag,
+                    next_page,
+                    rate,
+                } => {
+                    if page == 1 {
+                        first_etag = etag;
+                    }
+                    last_rate = rate.to_json();
+                    let items = body.as_array().cloned().unwrap_or_default();
+                    for item in &items {
+                        let Some(parsed) = parse_issue(item) else {
+                            continue;
+                        };
+                        seen_numbers.push(parsed.number);
+                        match self
+                            .archive_thread(&client, &repo, &parsed, &mut outcome)
+                            .await
+                        {
+                            Ok(()) => {}
+                            Err(err) => {
+                                warn!(
+                                    repo_id,
+                                    number = parsed.number,
+                                    error = %err,
+                                    "git thread sync failed for one item"
+                                );
+                            }
+                        }
+                    }
+                    outcome.fetched += items.len();
+                    match next_page {
+                        Some(next) => {
+                            next_cursor = Some(format!("page:{next}"));
+                            page = next;
+                        }
+                        None => {
+                            next_cursor = None;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
+        if !resuming {
+            outcome.vanished = self.verify_missing(&client, &repo, &seen_numbers).await?;
+        }
+        outcome.next_cursor = next_cursor.clone();
+
+        store::put_sync_state(
+            &self.pool,
+            repo_id,
+            "issues",
+            first_etag.as_deref().or(state.etag.as_deref()),
+            Some(now_ms()),
+            next_cursor.as_deref(),
+            "ok",
+            None,
+            Some(&last_rate.to_string()),
+        )
+        .await?;
+        Ok(outcome)
+    }
+
+    async fn archive_thread(
+        &self,
+        client: &GitHubClient,
+        repo: &GitRepoRecord,
+        parsed: &crate::model::ParsedThread,
+        outcome: &mut ThreadSyncOutcome,
+    ) -> Result<()> {
+        let snapshot_at = now_ms();
+        let (thread_id, _) = store::upsert_thread(
+            &self.pool,
+            &repo.id,
+            parsed,
+            parsed.body.as_deref(),
+            snapshot_at,
+        )
+        .await?;
+        if let Some(body) = parsed.body.as_deref() {
+            let (rewritten, archived, skipped) = self
+                .process_attachments(client, repo, &thread_id, None, body)
+                .await?;
+            outcome.attachments_archived += archived;
+            outcome.attachments_skipped += skipped;
+            if rewritten != body {
+                store::upsert_thread(&self.pool, &repo.id, parsed, Some(&rewritten), snapshot_at)
+                    .await?;
+            }
+            store::upsert_event(
+                &self.pool,
+                &thread_id,
+                "body",
+                "body",
+                parsed.author.as_deref(),
+                Some(&rewritten),
+                None,
+                parsed.created_at,
+                snapshot_at,
+                0,
+            )
+            .await?;
+        }
+
+        if parsed.kind == "pull_request" {
+            if let Ok(JsonResponse::Ok { body, .. }) =
+                client.pull(&repo.owner, &repo.name, parsed.number).await
+            {
+                let meta = serde_json::json!({
+                    "pull_request": body,
+                });
+                store::upsert_event(
+                    &self.pool,
+                    &thread_id,
+                    "pull_meta",
+                    "pull_meta",
+                    parsed.author.as_deref(),
+                    None,
+                    Some(&meta.to_string()),
+                    parsed.created_at,
+                    snapshot_at,
+                    1,
+                )
+                .await?;
+            }
+        }
+
+        if let JsonResponse::Ok { body, .. } = client
+            .issue_comments(&repo.owner, &repo.name, parsed.number)
+            .await?
+        {
+            let mut comments: Vec<_> = body
+                .as_array()
+                .map(|items| items.iter().filter_map(parse_comment).collect())
+                .unwrap_or_default();
+            comments.sort_by_key(|comment| (comment.created_at, comment.external_id.clone()));
+            for (index, comment) in comments.iter().enumerate() {
+                let (rewritten, archived, skipped) = self
+                    .process_attachments(
+                        client,
+                        repo,
+                        &thread_id,
+                        None,
+                        comment.body.as_deref().unwrap_or_default(),
+                    )
+                    .await?;
+                outcome.attachments_archived += archived;
+                outcome.attachments_skipped += skipped;
+                let event_id = store::upsert_event(
+                    &self.pool,
+                    &thread_id,
+                    "comment",
+                    &format!("comment:{}", comment.external_id),
+                    comment.author.as_deref(),
+                    Some(if rewritten.is_empty() {
+                        comment.body.as_deref().unwrap_or_default()
+                    } else {
+                        rewritten.as_str()
+                    }),
+                    None,
+                    comment.created_at,
+                    snapshot_at,
+                    i64::try_from(index).unwrap_or(0) + 2,
+                )
+                .await?;
+                if rewritten != comment.body.as_deref().unwrap_or_default() {
+                    // Re-bind newly archived attachments to their comment.
+                    let attachments = store::thread_attachments(&self.pool, &thread_id).await?;
+                    for attachment in attachments {
+                        if rewritten.contains(&attachment_id_path(&attachment.id))
+                            && attachment.event_id.is_none()
+                        {
+                            store::upsert_attachment(
+                                &self.pool,
+                                &thread_id,
+                                Some(&event_id),
+                                &attachment.filename,
+                                attachment.blob_hash.as_deref(),
+                                &attachment.original_url,
+                                attachment.size_bytes,
+                                &attachment.status,
+                                attachment.skip_reason.as_deref(),
+                            )
+                            .await?;
+                        }
+                    }
+                }
+            }
+        }
+
+        outcome.updated += 1;
+        Ok(())
+    }
+
+    async fn process_attachments(
+        &self,
+        client: &GitHubClient,
+        repo: &GitRepoRecord,
+        thread_id: &str,
+        event_id: Option<&str>,
+        body: &str,
+    ) -> Result<(String, usize, usize)> {
+        let mut rewritten = body.to_string();
+        let mut archived = 0;
+        let mut skipped = 0;
+        for url in attachment_urls(body) {
+            let result = client.attachment(&url).await;
+            let filename = attachment_filename(&url);
+            match result {
+                Ok(AttachmentFetch::Archived { bytes }) => {
+                    let outcome = self
+                        .router
+                        .place(
+                            Box::pin(std::io::Cursor::new(bytes.clone())),
+                            "large",
+                            Some(bytes.len() as u64),
+                            None,
+                        )
+                        .await?;
+                    self.router
+                        .persist(
+                            &outcome,
+                            &BlobMeta {
+                                mime: Some("application/octet-stream".to_string()),
+                                media_kind: "other".to_string(),
+                                format_id: None,
+                            },
+                        )
+                        .await?;
+                    let attachment_id = store::upsert_attachment(
+                        &self.pool,
+                        thread_id,
+                        event_id,
+                        &filename,
+                        Some(&outcome.blob_hash),
+                        &url,
+                        Some(i64::try_from(bytes.len()).unwrap_or(i64::MAX)),
+                        "archived",
+                        None,
+                    )
+                    .await?;
+                    rewritten = rewritten.replace(
+                        &url,
+                        &format!(
+                            "/git/{}/{}/{}/attachments/{}",
+                            repo.source_name, repo.owner, repo.name, attachment_id
+                        ),
+                    );
+                    archived += 1;
+                }
+                Ok(AttachmentFetch::TooLarge { size }) => {
+                    let reason = format!(
+                        "attachment is {size} bytes, over the {} byte cap",
+                        client.max_attachment_bytes()
+                    );
+                    store::upsert_attachment(
+                        &self.pool,
+                        thread_id,
+                        event_id,
+                        &filename,
+                        None,
+                        &url,
+                        Some(i64::try_from(size).unwrap_or(i64::MAX)),
+                        "skipped",
+                        Some(&reason),
+                    )
+                    .await?;
+                    skipped += 1;
+                }
+                Ok(AttachmentFetch::Skipped { reason }) => {
+                    store::upsert_attachment(
+                        &self.pool,
+                        thread_id,
+                        event_id,
+                        &filename,
+                        None,
+                        &url,
+                        None,
+                        "skipped",
+                        Some(&reason),
+                    )
+                    .await?;
+                    skipped += 1;
+                }
+                Err(err) => {
+                    store::upsert_attachment(
+                        &self.pool,
+                        thread_id,
+                        event_id,
+                        &filename,
+                        None,
+                        &url,
+                        None,
+                        "failed",
+                        Some(&err.to_string()),
+                    )
+                    .await?;
+                }
+            }
+        }
+        Ok((rewritten, archived, skipped))
+    }
+
+    async fn verify_missing(
+        &self,
+        client: &GitHubClient,
+        repo: &GitRepoRecord,
+        seen_numbers: &[i64],
+    ) -> Result<usize> {
+        let mut vanished = 0;
+        for kind in ["issue", "pull_request"] {
+            for thread in store::threads(&self.pool, &repo.id, kind).await? {
+                if seen_numbers.contains(&thread.number) {
+                    continue;
+                }
+                match client.issue(&repo.owner, &repo.name, thread.number).await {
+                    Ok(JsonResponse::NotFound) => {
+                        store::mark_vanished(&self.pool, &thread.id).await?;
+                        vanished += 1;
+                        let detail = serde_json::json!({
+                            "number": thread.number,
+                            "kind": kind,
+                        })
+                        .to_string();
+                        let _ = audit::append(
+                            &self.pool,
+                            "git_sync",
+                            "git_thread_vanished",
+                            Some("git_thread"),
+                            Some(&thread.id),
+                            Some(&detail),
+                            None,
+                        )
+                        .await;
+                    }
+                    Ok(JsonResponse::Ok { body, .. }) => {
+                        if let Some(parsed) = parse_issue(&body) {
+                            store::upsert_thread(
+                                &self.pool,
+                                &repo.id,
+                                &parsed,
+                                parsed.body.as_deref(),
+                                now_ms(),
+                            )
+                            .await?;
+                        }
+                    }
+                    Ok(JsonResponse::NotModified) => {}
+                    Err(err) => warn!(
+                        repo_id = %repo.id,
+                        number = thread.number,
+                        error = %err,
+                        "could not verify vanished git thread"
+                    ),
+                }
+            }
+        }
+        Ok(vanished)
+    }
+
+    async fn mark_repo_gone(&self, repo_id: &str) -> Result<()> {
+        sqlx::query("UPDATE git_repos SET deleted_upstream = 1, updated_at = ? WHERE id = ?")
+            .bind(now_ms())
+            .bind(repo_id)
+            .execute(&self.pool)
+            .await?;
+        let _ = audit::append(
+            &self.pool,
+            "git_sync",
+            "git_repo_deleted_upstream",
+            Some("git_repo"),
+            Some(repo_id),
+            None,
+            None,
+        )
+        .await;
+        Ok(())
+    }
+
+    async fn token_for_source(&self, source: &GitSourceRecord) -> Result<Option<String>> {
+        if let Some(token) = &self.settings.token
+            && !token.trim().is_empty()
+        {
+            return Ok(Some(token.clone()));
+        }
+        let Some(reference) = &source.token_secret_ref else {
+            return Ok(None);
+        };
+        let row: Option<(String, String)> =
+            sqlx::query_as("SELECT ciphertext, nonce FROM secrets WHERE name = ?")
+                .bind(reference)
+                .fetch_optional(&self.pool)
+                .await?;
+        match row {
+            Some((ciphertext, nonce)) if nonce == "plain" => Ok(Some(ciphertext)),
+            Some(_) => {
+                warn!(
+                    source = %source.name,
+                    "git token secret is encrypted; set GIT_TOKEN for now"
+                );
+                Ok(None)
+            }
+            None => Ok(None),
+        }
+    }
+}
+
+fn attachment_id_path(id: &str) -> String {
+    format!("/attachments/{id}")
+}
+
+fn attachment_urls(body: &str) -> Vec<String> {
+    let mut urls = Vec::new();
+    for (index, _) in body.char_indices() {
+        let tail = &body[index..];
+        if !(tail.starts_with("https://") || tail.starts_with("http://")) {
+            continue;
+        }
+        let end = tail
+            .find(|ch: char| {
+                ch.is_whitespace() || matches!(ch, ')' | ']' | '>' | '"' | '\'' | '<')
+            })
+            .unwrap_or(tail.len());
+        let url = &tail[..end];
+        if is_attachment_url(url) && !urls.iter().any(|existing| existing == url) {
+            urls.push(url.to_string());
+        }
+    }
+    urls
+}
+
+fn is_attachment_url(url: &str) -> bool {
+    let lower = url.to_ascii_lowercase();
+    lower.contains("githubusercontent.com/")
+        || lower.contains("user-attachments/assets/")
+        || lower.contains("user-attachments/files/")
+}
+
+fn attachment_filename(url: &str) -> String {
+    let path = url.split(['?', '#']).next().unwrap_or(url);
+    let candidate = path.rsplit('/').next().unwrap_or("attachment");
+    let cleaned: String = candidate
+        .chars()
+        .filter(|ch| !ch.is_control() && *ch != '/' && *ch != '\\')
+        .collect();
+    if cleaned.is_empty() {
+        "attachment".to_string()
+    } else {
+        cleaned
+    }
+}
+
+/// Parse `https://github.com/owner/repo(.git)`, `git@github.com:owner/repo.git`
+/// and plain filesystem paths ending in `owner/repo`.
+pub fn parse_repo_url(url: &str) -> Option<(String, String)> {
+    let trimmed = url.trim().trim_end_matches('/');
+    let path = if let Some(rest) = trimmed.split_once("://").map(|(_, rest)| rest) {
+        rest.split_once('/').map(|(_, path)| path)?
+    } else if let Some((_, path)) = trimmed.split_once(':')
+        && !trimmed.starts_with('/')
+        && !trimmed.starts_with('.')
+    {
+        path
+    } else {
+        trimmed
+    };
+    let mut segments: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
+    if segments.len() < 2 {
+        return None;
+    }
+    let name = segments.pop()?.trim_end_matches(".git");
+    let owner = segments.pop()?;
+    if owner.is_empty() || name.is_empty() {
+        return None;
+    }
+    Some((owner.to_string(), name.to_string()))
+}
