@@ -946,15 +946,22 @@ async fn export_page(
     Query(query): Query<ExportQuery>,
 ) -> Response {
     let service = export_service(&state);
-    let requested = query.scope.as_deref().and_then(ui_scope);
-    let Some(scope) = requested else {
-        return not_found(
-            &headers,
-            query.theme.as_deref(),
-            "/export?scope=unknown".to_string(),
-        );
+    // No ?scope= means "the whole archive"; an explicit but unknown scope is
+    // a 404 rather than a silent fallback.
+    let requested = match query.scope.as_deref() {
+        None => ExportScope::Archive,
+        Some(raw) => match ui_scope(raw) {
+            Some(scope) => scope,
+            None => {
+                return not_found(
+                    &headers,
+                    query.theme.as_deref(),
+                    "/export?scope=unknown".to_string(),
+                );
+            }
+        },
     };
-    let scope = match service.normalize_scope(&scope).await {
+    let scope = match service.normalize_scope(&requested).await {
         Ok(scope) => scope,
         Err(_) => {
             return not_found(
