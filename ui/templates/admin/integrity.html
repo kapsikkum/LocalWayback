@@ -1,0 +1,168 @@
+{% extends "base.html" %}
+{% import "partials/ui.html" as ui %}
+{% block title %}Integrity · LocalWayback{% endblock %}
+{% block content %}
+<div class="cols-side">
+{% include "admin/_subnav.html" %}
+<div class="stack-lg">
+<div class="page-head">
+<div>
+<h1 class="t-title">Integrity</h1>
+<p class="lede">Fixity failures, quarantine, orphans and the doctor report. Repairs always copy from a verified replica; nothing is repaired from a single unverified source.</p>
+</div>
+<div class="row"><a class="btn" href="#"><svg class="i"><use href="#i-shield"/></svg>Run scrub now</a><a class="btn" href="#"><svg class="i"><use href="#i-scan"/></svg>Doctor</a></div>
+</div>
+<div class="grid-4">
+<div class="stat">
+<div class="lbl">blobs verified 24h</div>
+<div class="fig t-fig">1,204</div>
+<div class="delta">2% sample</div>
+</div>
+<div class="stat">
+<div class="lbl">replica failures</div>
+<div class="fig t-fig">3</div>
+<div class="delta">healed 2 / 3</div>
+</div>
+<div class="stat">
+<div class="lbl">upstream mismatches</div>
+<div class="fig t-fig">1</div>
+<div class="delta">quarantined</div>
+</div>
+<div class="stat">
+<div class="lbl">orphan files</div>
+<div class="fig t-fig">18</div>
+<div class="delta">awaiting review</div>
+</div>
+</div>
+<section class="panel">
+<div class="panel-h">
+<h2><svg class="i"><use href="#i-alert"/></svg>Fixity failures</h2>
+</div>
+<div class="panel-b stack">
+<div class="tbl-wrap">
+<table class="tbl">
+<thead>
+<tr>
+<th>Blob / item</th>
+<th>Problem</th>
+<th>Replicas</th>
+<th>Action taken</th>
+<th></th>
+</tr>
+</thead>
+<tbody>
+{% for f in state.integrity_failures %}
+<tr>
+<td><a href="/admin/blobs/latest">{{ f.target }}</a><span class="sub">{{ f.sub }}</span></td>
+<td>{{ f.problem }}</td>
+<td>{{ f.replicas }}</td>
+<td>{{ f.action }}</td>
+<td><a class="btn btn-sm" href="#">Inspect</a></td>
+</tr>
+{% endfor %}
+</tbody>
+</table>
+</div>
+</div>
+<div class="panel-f">Upstream mismatches are never auto-repaired. A replica problem with two healthy copies is healed automatically.</div>
+</section>
+<div class="cols-aside">
+<div class="stack">
+<section class="panel">
+<div class="panel-h">
+<h2><svg class="i"><use href="#i-shield"/></svg>Quarantine</h2>
+</div>
+<div class="panel-b stack">
+{% for q in state.quarantine %}
+<div class="spread list-row">
+<div>
+<div class="mono t-sm">{{ q.hash }}</div>
+<div class="t-xs t-3">{{ q.reason }}</div>
+</div>
+<div class="row"><a class="btn btn-sm" href="#">{{ q.action }}</a>{% if loop.index == 1 %}<a class="btn btn-sm" href="#">Adopt local</a>{% endif %}</div>
+</div>
+{% endfor %}
+</div>
+<div class="panel-f">Quarantine is a holding area, never served. Each entry keeps its provenance so an operator can decide with evidence.</div>
+</section>
+<section class="panel">
+<div class="panel-h">
+<h2><svg class="i"><use href="#i-file"/></svg>Orphans</h2>
+</div>
+<div class="panel-b stack">
+<div class="tbl-wrap">
+<table class="tbl">
+<thead>
+<tr>
+<th>Path</th>
+<th class="num">Size</th>
+<th>Likely cause</th>
+<th></th>
+</tr>
+</thead>
+<tbody>
+{% for o in state.orphans %}
+<tr>
+<td><span class="mono">{{ o.path }}</span></td>
+<td class="num">{{ o.size }}</td>
+<td>{{ o.cause }}</td>
+<td><a class="btn btn-sm" href="#">{{ o.action }}</a></td>
+</tr>
+{% endfor %}
+</tbody>
+</table>
+</div>
+</div>
+<div class="panel-f">Doctor compares each tier's listing to the database. Orphans are never deleted automatically.</div>
+</section>
+</div>
+<aside class="stack">
+<section class="panel">
+<div class="panel-h">
+<h2><svg class="i"><use href="#i-scan"/></svg>Doctor report</h2>
+</div>
+<div class="panel-b stack">
+<dl class="kv">
+<dt>database</dt>
+<dd>{% call ui::status("ok", "ok") %}</dd>
+<dt>migrations</dt>
+<dd>17 applied, none pending</dd>
+<dt>replicas</dt>
+<dd>21,902 present · 3 missing</dd>
+<dt>fts</dt>
+<dd>consistent · 7,300 rows</dd>
+<dt>temp files</dt>
+<dd>2 stale upload chunks</dd>
+<dt>stuck jobs</dt>
+<dd>0</dd>
+<dt>last run</dt>
+<dd>2026-12-04 09:12</dd>
+</dl>
+</div>
+<div class="panel-f"><a href="#">Download full report</a></div>
+</section>
+<section class="panel">
+<div class="panel-h">
+<h2><svg class="i"><use href="#i-clock"/></svg>Scrub schedule</h2>
+</div>
+<div class="panel-b stack">
+<dl class="kv">
+<dt>sample</dt>
+<dd>2% per day</dd>
+<dt>full walk</dt>
+<dd>quarterly</dd>
+<dt>next full</dt>
+<dd>2027-01-15</dd>
+<dt>parity</dt>
+<dd>2 blobs with shards</dd>
+<dt>heal from</dt>
+<dd>verified replica only</dd>
+</dl>
+</div>
+<div class="panel-f">Scrubbing reads bytes; it does not trust metadata. Throttled to avoid saturating cold storage.</div>
+</section>
+</aside>
+</div>
+</div>
+</div>
+{% endblock %}

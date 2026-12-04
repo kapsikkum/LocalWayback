@@ -1,0 +1,211 @@
+{% extends "base.html" %}
+{% import "partials/ui.html" as ui %}
+{% block title %}Crawler · LocalWayback{% endblock %}
+{% block content %}
+<div class="cols-side">
+{% include "admin/_subnav.html" %}
+<div class="stack-lg">
+<div class="page-head">
+<div>
+<h1 class="t-title">Crawler</h1>
+<p class="lede">Bounded, polite, resumable. The frontier lives in the database, so a killed run resumes at the URL, not at the beginning.</p>
+</div>
+<div class="row"><a class="btn" href="#"><svg class="i"><use href="#i-plus"/></svg>New seed</a><a class="btn btn-danger" href="#"><svg class="i"><use href="#i-pause"/></svg>Stop all crawling</a></div>
+</div>
+<div class="grid-4">
+<div class="stat">
+<div class="lbl">active runs</div>
+<div class="fig t-fig">1</div>
+<div class="delta">4 seeds scheduled</div>
+</div>
+<div class="stat">
+<div class="lbl">pages / hour</div>
+<div class="fig t-fig">312</div>
+<div class="delta">cap 900</div>
+</div>
+<div class="stat">
+<div class="lbl">bytes today</div>
+<div class="fig t-fig">1.8 GiB</div>
+<div class="delta">cap 4 GiB</div>
+</div>
+<div class="stat">
+<div class="lbl">hosts paused</div>
+<div class="fig t-fig">2</div>
+<div class="delta">circuit breaker</div>
+</div>
+</div>
+<section class="panel">
+<div class="panel-h">
+<h2><svg class="i"><use href="#i-network"/></svg>Seeds</h2>
+</div>
+<div class="panel-b stack">
+<div class="tbl-wrap">
+<table class="tbl">
+<thead>
+<tr>
+<th>Seed</th>
+<th>Kind</th>
+<th>Entry</th>
+<th>Schedule</th>
+<th>Last run</th>
+<th class="num">Pages</th>
+<th class="num">Bytes</th>
+<th>State</th>
+</tr>
+</thead>
+<tbody>
+{% for s in state.seeds %}
+<tr>
+<td>{{ s.name }}</td>
+<td><span class="mono">{{ s.kind }}</span></td>
+<td><span class="mono">{{ s.entry }}</span></td>
+<td><span class="mono">{{ s.schedule }}</span></td>
+<td>{{ s.last }}</td>
+<td class="num">{{ s.pages }}</td>
+<td class="num">{{ s.bytes }}</td>
+<td>{% call ui::status(s.status_class, s.status_label) %}</td>
+</tr>
+{% endfor %}
+</tbody>
+</table>
+</div>
+</div>
+<div class="panel-f"><span>1 active run · next run 03:00 · missed schedules coalesce into one catch-up run</span></div>
+</section>
+<div class="cols-aside">
+<div class="stack">
+<section class="panel">
+<div class="panel-h">
+<h2><svg class="i"><use href="#i-activity"/></svg>Live run · cr_01JC4</h2>
+</div>
+<div class="panel-b stack">
+<div class="row-wrap mb-3">{% call ui::status("run", "running") %}<span class="t-sm t-2">small-web-1998 · depth 4 of 6 · 412 / 2,000 pages</span><span class="right row"><a class="btn btn-sm" href="#"><svg class="i"><use href="#i-pause"/></svg>Pause</a><a class="btn btn-sm btn-danger" href="#">Cancel</a></span></div>
+<div class="mono t-sm get-box">GET https://example.org/docs/1998/network.html</div>
+<div class="grid-3 mt-3">
+<div>
+<div class="t-xs t-3">pages</div>
+<div class="mono t-sm">412 / 2,000</div>
+<progress class="meter-ctl thin" value="21" max="100">21%</progress>
+</div>
+<div>
+<div class="t-xs t-3">bytes</div>
+<div class="mono t-sm">1.6 / 5 GiB</div>
+<progress class="meter-ctl thin" value="32" max="100">32%</progress>
+</div>
+<div>
+<div class="t-xs t-3">duration</div>
+<div class="mono t-sm">38 / 60 min</div>
+<progress class="meter-ctl thin" value="63" max="100">63%</progress>
+</div>
+</div>
+</div>
+<div class="panel-f">Budgets are hard stops. Hitting one aborts the run cleanly with a reason; it is not a failure and does not alert.</div>
+</section>
+<section class="panel">
+<div class="panel-h">
+<h2><svg class="i"><use href="#i-server"/></svg>Hosts</h2>
+</div>
+<div class="panel-b stack">
+<div class="tbl-wrap">
+<table class="tbl nowrap">
+<thead>
+<tr>
+<th>Host</th>
+<th>Robots</th>
+<th class="num">Delay</th>
+<th class="num">Failures</th>
+<th class="num">Bytes today</th>
+<th>Circuit</th>
+</tr>
+</thead>
+<tbody>
+{% for h in state.hosts %}
+<tr>
+<td><span class="mono">{{ h.host }}</span></td>
+<td>{{ h.robots }}</td>
+<td class="num">{{ h.delay }}</td>
+<td class="num">{{ h.failures }}</td>
+<td class="num">{{ h.bytes }}</td>
+<td>{% call ui::status(h.status_class, h.status_label) %}</td>
+</tr>
+{% endfor %}
+</tbody>
+</table>
+</div>
+</div>
+<div class="panel-f">robots.txt is cached 24 h with its ETag. A 5xx from robots defers the host rather than guessing.</div>
+</section>
+<section class="panel">
+<div class="panel-h">
+<h2><svg class="i"><use href="#i-shield"/></svg>Politeness</h2>
+</div>
+<div class="panel-b stack">
+<dl class="kv wide">
+<dt>global concurrency</dt>
+<dd>8</dd>
+<dt>per host</dt>
+<dd>2</dd>
+<dt>default delay</dt>
+<dd>1,000 ms</dd>
+<dt>window</dt>
+<dd>02:00–06:00</dd>
+<dt>UA</dt>
+<dd>LocalWayback/0.1 (+contact)</dd>
+<dt>private targets</dt>
+<dd>blocked</dd>
+<dt>SSRF guard</dt>
+<dd>resolve, pin IP, re-check redirects</dd>
+</dl>
+</div>
+<div class="panel-f">All crawler traffic shares the limiter with IA ingestion, so the two never fight for the uplink.</div>
+</section>
+</div>
+<aside class="stack">
+<section class="panel">
+<div class="panel-h">
+<h2><svg class="i"><use href="#i-filter"/></svg>New seed scope</h2>
+</div>
+<div class="panel-b stack">
+<div class="field"><label class="label-t">Entry</label><input class="input mono" value="https://example.org/docs/"></div>
+<div class="field"><label class="label-t">Match</label><select class="select"><option>prefix</option><option>host</option><option>domain + subdomains</option><option>regex</option></select></div>
+<dl class="kv">
+<dt>max depth</dt>
+<dd>6</dd>
+<dt>max pages</dt>
+<dd>2,000</dd>
+<dt>max bytes</dt>
+<dd>5 GiB</dd>
+<dt>max duration</dt>
+<dd>60 min</dd>
+<dt>include</dt>
+<dd>*/docs/*</dd>
+<dt>exclude</dt>
+<dd>*/logout*, *?replytocom=*</dd>
+<dt>mime</dt>
+<dd>html, css, js, images, fonts</dd>
+<dt>revisit after</dt>
+<dd>168 h</dd>
+</dl>
+</div>
+<div class="panel-f"><a class="btn btn-primary btn-block" href="#"><svg class="i"><use href="#i-play"/></svg>Dry run</a></div>
+</section>
+<section class="panel">
+<div class="panel-h">
+<h2><svg class="i"><use href="#i-check"/></svg>Dry run result</h2>
+</div>
+<div class="panel-b stack">
+<div class="stack-sm t-sm">
+<div class="spread"><span>URLs discoverable</span><b class="mono">1,842</b></div>
+<div class="spread"><span>within scope</span><b class="mono">1,204</b></div>
+<div class="spread"><span>already archived</span><b class="mono">312</b></div>
+<div class="spread"><span>estimated bytes</span><b class="mono">4.1 GiB</b></div>
+<div class="spread"><span>robots verdict</span>{% call ui::status("ok", "allow") %}</div>
+</div>
+<p class="hint">A dry run fetches only the seed, sitemap or feed, and robots.txt. It never walks the site.</p>
+</div>
+</section>
+</aside>
+</div>
+</div>
+</div>
+{% endblock %}

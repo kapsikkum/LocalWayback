@@ -1,0 +1,156 @@
+{% extends "base.html" %}
+{% import "partials/ui.html" as ui %}
+{% block title %}Ingest · LocalWayback{% endblock %}
+{% block content %}
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/">Browse</a><span class="sep-dot"></span><span>Ingest</span></nav>
+<div class="page-head">
+<div>
+<h1 class="t-title">Ingest</h1>
+<p class="lede">Four ways in: Internet Archive items and CDX ranges, WARC files, torrents and magnets, and local folders. Every path shows a dry run before it writes anything.</p>
+</div>
+<div class="row"><a class="btn" href="/upload"><svg class="i"><use href="#i-upload"/></svg>Upload files</a></div>
+</div>
+<div class="tabs mb-5"><a href="#ia" aria-current="page">Internet Archive</a><a href="#warc">WARC</a><a href="#torrent">Torrent</a><a href="#folder">Folder</a></div>
+<div class="stack-lg">
+<section class="panel" id="ia">
+<div class="panel-h">
+<h2><svg class="i"><use href="#i-download"/></svg>Internet Archive · item, search or CDX</h2>
+<span class="t-xs t-3">rate limited · 2 concurrent</span></div>
+<div class="panel-b stack">
+<div class="field"><label class="label-t" for="ia-input">Identifiers, search query, or CDX pattern</label><textarea class="textarea mono textarea-ia" id="ia-input">gratefuldead1977-05-08
+nightowl-bbs-1997
+cdx: example.org/docs/*</textarea><span class="hint">One per line. CDX lines accept <span class="mono">from</span>/<span class="mono">to</span> via the fields below.</span></div>
+<div class="grid-3">
+<div class="field"><label class="label-t">Collection</label><select class="select"><option>Dead tapes</option><option>Small web</option><option>Abandoned software</option></select></div>
+<div class="field"><label class="label-t">File filter</label><input class="input mono" value="*.flac,*.txt,*.pdf"></div>
+<div class="field"><label class="label-t">Tier</label><select class="select"><option>Inherit from collection (nas-warm)</option><option>s3-cold</option></select></div>
+</div>
+<div class="spread mt-3"><label class="check wrap"><input type="checkbox" checked><span class="name">Also fetch the IA <span class="mono">_archive.torrent</span> and index it</span></label><label class="check wrap"><input type="checkbox" checked><span class="name">Verify against IA published md5/sha1</span></label></div>
+<div class="hr"></div>
+<b>Dry run</b>
+<div class="tbl-wrap">
+<table class="tbl">
+<thead>
+<tr>
+<th>Item</th>
+<th>Files selected</th>
+<th class="num">Bytes</th>
+<th>Torrent</th>
+<th>Verify</th>
+</tr>
+</thead>
+<tbody>
+{% for r in ingest.ia_rows %}
+<tr>
+<td>{{ r.item }}</td>
+<td>{{ r.files }}</td>
+<td class="num">{{ r.bytes }}</td>
+<td>{{ r.torrent }}</td>
+<td>{% call ui::status(r.verify_kind, r.verify_label) %}</td>
+</tr>
+{% endfor %}
+</tbody>
+</table>
+</div>
+<div class="spread"><span class="t-sm t-2">3 jobs · 2.8 GiB · ~14 min at 2 concurrent, 1 req/s</span><a class="btn btn-primary" href="#">Enqueue 3 jobs</a></div>
+</div>
+<div class="panel-f">Origin is set to <span class="mono">ia_item</span> or <span class="mono">ia_wayback</span> at ingest and cannot be edited by users.</div>
+</section>
+<section class="panel" id="warc">
+<div class="panel-h">
+<h2><svg class="i"><use href="#i-file"/></svg>WARC file</h2>
+</div>
+<div class="panel-b stack">
+<div class="dropzone"><svg class="i i-lg"><use href="#i-archive"/></svg><b>Drop a .warc or .warc.gz</b><span class="hint">or choose a file · up to 8 GiB · streamed, hashed while uploading</span></div>
+<div class="grid-3">
+<div class="field"><label class="label-t">Collection</label><select class="select"><option>Small web</option><option>WARC imports</option></select></div>
+<div class="field"><label class="label-t">Origin</label><input class="input" value="warc_import" disabled></div>
+<div class="field"><label class="label-t">Index records</label><select class="select"><option>Yes, index all records</option><option>Store file only</option></select></div>
+</div>
+<p class="hint">Importing indexes <span class="mono">response</span> and <span class="mono">revisit</span> records into the Wayback index with offsets into the stored WARC. Nothing is re-written, so the original file stays byte-identical.</p>
+</div>
+<div class="panel-f">Existing .warc.gz files keep their gzip framing. Replay reads records by offset, so no full decompression pass is needed.</div>
+</section>
+<section class="panel" id="torrent">
+<div class="panel-h">
+<h2><svg class="i"><use href="#i-network"/></svg>Torrent or magnet</h2>
+</div>
+<div class="panel-b stack">
+<div class="grid-2">
+<div class="field"><label class="label-t">Magnet URI</label><input class="input mono" placeholder="magnet:?xt=urn:btih:…"></div>
+<div class="field"><label class="label-t">or .torrent file</label>
+<div class="input-wrap"><svg class="i"><use href="#i-file"/></svg><input class="input" placeholder="Drop or choose a .torrent"></div>
+</div>
+</div>
+<div class="grid-3 mt-3">
+<div class="field"><label class="label-t">Policy</label><select class="select"><option>Metadata only</option><option>Selected files</option><option>Everything</option></select></div>
+<div class="field"><label class="label-t">Include</label><input class="input mono" value="*.iso,*.zip,*.txt"></div>
+<div class="field"><label class="label-t">Max bytes</label><input class="input mono" value="50 GiB"></div>
+</div>
+<div class="alert s-warn-box mt-3"><svg class="i"><use href="#i-alert"/></svg>
+<div>Fetching payload is opt-in and off by default on public instances. The hash blocklist is checked before anything is stored.</div>
+</div>
+<div class="hr"></div>
+<b>Dry run</b>
+<div class="tbl-wrap">
+<table class="tbl">
+<thead>
+<tr>
+<th>Magnet</th>
+<th>Name</th>
+<th class="num">Size</th>
+<th>Already in archive</th>
+<th>Action</th>
+</tr>
+</thead>
+<tbody>
+{% for r in ingest.torrent_rows %}
+<tr>
+<td><span class="mono">{{ r.short }}</span></td>
+<td>{{ r.name }}</td>
+<td class="num">{{ r.size }}</td>
+<td>{{ r.have }}</td>
+<td>{% call ui::status(r.action_kind, r.action_label) %}</td>
+</tr>
+{% endfor %}
+</tbody>
+</table>
+</div>
+</div>
+</section>
+<section class="panel" id="folder">
+<div class="panel-h">
+<h2><svg class="i"><use href="#i-folder"/></svg>Folder on disk</h2>
+</div>
+<div class="panel-b stack">
+<div class="grid-3">
+<div class="field"><label class="label-t">Path</label><input class="input mono" value="/mnt/incoming/stafford-zines"></div>
+<div class="field"><label class="label-t">Collection</label><select class="select"><option>Local history</option></select></div>
+<div class="field"><label class="label-t">Tags</label><input class="input" value="project:stafford, scan:2026"></div>
+</div>
+<div class="tbl-wrap">
+<table class="tbl">
+<thead>
+<tr>
+<th>Outcome</th>
+<th class="num">Files</th>
+<th>Bytes</th>
+</tr>
+</thead>
+<tbody>
+{% for r in ingest.folder_rows %}
+<tr>
+<td>{% call ui::status(r.kind, r.label) %}</td>
+<td class="num">{{ r.files }}</td>
+<td>{{ r.bytes }}</td>
+</tr>
+{% endfor %}
+</tbody>
+</table>
+</div>
+<div class="spread"><span class="t-sm t-2">504 files walked · ignore file respected · 412 items would be created</span><a class="btn btn-primary" href="#">Import 412 items</a></div>
+</div>
+<div class="panel-f">Duplicates are matched by BLAKE3 before anything is written. The 3 oversized files are listed, not silently skipped.</div>
+</section>
+</div>
+{% endblock %}

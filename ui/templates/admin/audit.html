@@ -1,0 +1,91 @@
+{% extends "base.html" %}
+{% import "partials/ui.html" as ui %}
+{% block title %}Audit log · LocalWayback{% endblock %}
+{% block content %}
+<div class="cols-side">
+{% include "admin/_subnav.html" %}
+<div class="stack-lg">
+<div class="page-head">
+<div>
+<h1 class="t-title">Audit log</h1>
+<p class="lede">Append-only. Every destructive or privilege-changing action lands here with the actor, target and a before/after detail. Survives item deletion.</p>
+</div>
+<div class="row"><a class="btn" href="#"><svg class="i"><use href="#i-download"/></svg>Export CSV</a></div>
+</div>
+<section class="panel">
+<div class="panel-h">
+<h2><svg class="i"><use href="#i-filter"/></svg>Filter</h2>
+</div>
+<div class="panel-b stack">
+<div class="grid-4">
+<div class="field"><label class="label-t">Actor</label><input class="input" placeholder="mara, jonas, system"></div>
+<div class="field"><label class="label-t">Action</label><input class="input mono" placeholder="blob.*, tier.*"></div>
+<div class="field"><label class="label-t">Since</label><input class="input" value="2026-11-27"></div>
+<div class="field"><label class="label-t">Target</label><input class="input" placeholder="item id or blob hash"></div>
+</div>
+</div>
+<div class="panel-f">Retention: 2 years by default. The table is append-only; nothing in the UI deletes rows.</div>
+</section>
+<section class="panel">
+<div class="panel-h">
+<h2><svg class="i"><use href="#i-history"/></svg>Entries</h2>
+</div>
+<div class="panel-b stack">
+<div class="tbl-wrap">
+<table class="tbl">
+<thead>
+<tr>
+<th class="num">Time</th>
+<th>Actor</th>
+<th>Action</th>
+<th>Target</th>
+<th>IP</th>
+<th>Detail</th>
+</tr>
+</thead>
+<tbody>
+{% for e in state.audit %}
+<tr>
+<td class="num">{{ e.time }}</td>
+<td>{{ e.actor }}</td>
+<td><span class="mono">{{ e.action }}</span></td>
+<td>{{ e.target }}</td>
+<td><span class="mono">{{ e.ip }}</span></td>
+<td>{{ e.detail }}</td>
+</tr>
+{% endfor %}
+</tbody>
+</table>
+</div>
+</div>
+<div class="panel-f"><span>Showing 7 of 41,882 entries · newest first · <a href="#">older</a></span></div>
+</section>
+<section class="panel">
+<div class="panel-h">
+<h2><svg class="i"><use href="#i-alert"/></svg>Entry detail · fixity mismatch</h2>
+</div>
+<div class="panel-b stack">
+<dl class="kv wide">
+<dt>time</dt>
+<dd>2026-11-28 11:47:02 UTC</dd>
+<dt>actor</dt>
+<dd>system (scrubber)</dd>
+<dt>action</dt>
+<dd><span class="mono">fixity.mismatch</span></dd>
+<dt>target</dt>
+<dd><a href="/admin/blobs/latest">item 01JD5A1Q7K</a></dd>
+<dt>expected</dt>
+<dd>{% call ui::hash("md5 4a1c…9e02 (published by IA)") %}</dd>
+<dt>actual</dt>
+<dd>{% call ui::hash("md5 0b77…41fe") %}</dd>
+<dt>outcome</dt>
+<dd>blob quarantined, item flagged, no automatic repair</dd>
+<dt>related job</dt>
+<dd><span class="mono">job 01JD9F2K</span> · ia_item_ingest</dd>
+</dl>
+</div>
+<div class="panel-f">Upstream mismatches are never auto-repaired: IA’s copy is the reference, and repairing from another replica would hide the discrepancy.</div>
+</section>
+</div>
+</div>
+{% endblock %}

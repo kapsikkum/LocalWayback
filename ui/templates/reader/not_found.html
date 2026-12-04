@@ -1,0 +1,30 @@
+{% extends "base.html" %}
+{% block title %}Not found · LocalWayback{% endblock %}
+{% import "partials/ui.html" as ui %}
+{% block content %}
+<div class="crumbs"><a href="/">Archive</a><svg class="i"><use href="#i-chev-r"/></svg><span>Not found</span></div>
+
+<div class="page-head">
+  <div>
+    <h1 class="t-title">Not found</h1>
+    <p class="lede">No record at <span class="mono">{{ path }}</span>. It may have been moved, never ingested, or withheld under a takedown.</p>
+  </div>
+</div>
+
+<section class="panel">
+  <div class="panel-h"><h2><svg class="i"><use href="#i-alert"/></svg>What this means</h2></div>
+  <div class="panel-b stack">
+    <p>LocalWayback keeps metadata for removed payloads, so a missing item is not silently forgotten. If a takedown applies, the tombstone notice remains and states what was removed and when.</p>
+    <dl class="kv">
+      <dt>Requested</dt><dd class="mono">{{ path }}</dd>
+      <dt>Status</dt><dd>404 · no matching record</dd>
+      <dt>Origin</dt><dd>Not applicable. Nothing was served, so no origin is claimed.</dd>
+    </dl>
+  </div>
+  <div class="panel-f row-wrap">
+    <a class="btn btn-primary" href="/">Back to the archive</a>
+    <a class="btn" href="/search">Search</a>
+    <a class="btn" href="/collections">Collections</a>
+  </div>
+</section>
+{% endblock %}

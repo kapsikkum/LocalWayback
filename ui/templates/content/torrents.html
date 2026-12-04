@@ -1,0 +1,126 @@
+{% extends "base.html" %}
+{% import "partials/ui.html" as ui %}
+{% block title %}Torrents · LocalWayback{% endblock %}
+{% block content %}
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/">Browse</a><span class="sep-dot"></span><span>Torrents</span></nav>
+<div class="page-head">
+<div>
+<h1 class="t-title">Torrents</h1>
+<p class="lede">Distribution artefacts we index, and content we hold. Metadata-only by default: a .torrent is archived as soon as we see it, payload fetch is opt-in per torrent.</p>
+</div>
+<div class="row"><a class="btn" href="/ingest"><svg class="i"><use href="#i-plus"/></svg>Add torrent</a><a class="btn btn-primary" href="/admin/torrents"><svg class="i"><use href="#i-network"/></svg>DHT discovery</a></div>
+</div>
+<div class="grid-4 mb-5">
+{% for s in index.stats %}
+<div class="stat">
+<div class="lbl">{{ s.label }}</div>
+<div class="fig t-fig">{{ s.figure }}</div>
+<div class="delta">{{ s.delta }}</div>
+</div>
+{% endfor %}
+</div>
+<div class="cols-side">
+<aside class="stack">
+<section class="panel">
+<div class="panel-h">
+<h2><svg class="i"><use href="#i-filter"/></svg>Filters</h2>
+</div>
+<div class="panel-b facets">
+{% for f in index.facets %}
+<div class="facet-h"><span>{{ f.name }}</span></div>
+{% for item in f.items %}
+<a class="check{% if item.on %} is-on{% endif %}" href="#"><span class="name">{{ item.name }}</span><span class="count">{{ item.count }}</span></a>
+{% endfor %}
+{% endfor %}
+</div>
+<div class="panel-f">Facets operate on indexed metadata, so they work before any payload is fetched.</div>
+</section>
+<section class="panel">
+<div class="panel-h">
+<h2><svg class="i"><use href="#i-shield"/></svg>Policy</h2>
+</div>
+<div class="panel-b stack">
+<p class="hint">Payload fetch is off by default. Downloads require an explicit policy change on the torrent, or a rule in <span class="mono">[ingest.torrent]</span>. Hash blocklist is enforced before indexing.</p>
+<dl class="kv">
+<dt>blocklist</dt>
+<dd>applied · 12,401 hashes</dd>
+<dt>seeding</dt>
+<dd>off</dd>
+<dt>webseed</dt>
+<dd>enabled</dd>
+</dl>
+</div>
+</section>
+</aside>
+<div class="stack-lg">
+<section class="panel">
+<div class="panel-h">
+<h2><svg class="i"><use href="#i-network"/></svg>Torrent index</h2>
+</div>
+<div class="panel-b stack">
+<div class="tbl-wrap">
+<table class="tbl">
+<thead>
+<tr>
+<th>Name</th>
+<th>Source</th>
+<th class="num">Size</th>
+<th class="num">Files</th>
+<th>Availability</th>
+<th>State</th>
+</tr>
+</thead>
+<tbody>
+{% for t in index.rows %}
+<tr>
+<td><a href="/torrents/{{ t.hash }}"><b>{{ t.name }}</b></a><span class="sub mono">{{ t.short }}</span></td>
+<td>{% call ui::origin(t.origin_kind, t.origin_kind) %}</td>
+<td class="num">{{ t.size }}</td>
+<td class="num">{{ t.files }}</td>
+<td>
+{% call ui::meter(t.pct, false) %}
+<span class="t-xs t-3">{{ t.availability }}</span></td>
+<td>{% call ui::status(t.state_kind, t.state_label) %}</td>
+</tr>
+{% endfor %}
+</tbody>
+</table>
+</div>
+</div>
+<div class="panel-f"><span>18,402 torrents · sorted by last seen. Every IA item publishes an <span class="mono">_archive.torrent</span>; those are indexed automatically during item ingest.</span></div>
+</section>
+<section class="panel">
+<div class="panel-h">
+<h2><svg class="i"><use href="#i-activity"/></svg>Discovery feed</h2>
+</div>
+<div class="panel-b stack">
+<div class="tbl-wrap">
+<table class="tbl">
+<thead>
+<tr>
+<th class="num">Discovered</th>
+<th>Name</th>
+<th class="num">Size</th>
+<th class="num">Files</th>
+<th>Filter</th>
+</tr>
+</thead>
+<tbody>
+{% for d in index.discoveries %}
+<tr>
+<td class="num">{{ d.time }}</td>
+<td><span class="mono">{{ d.name }}</span></td>
+<td class="num">{{ d.size }}</td>
+<td class="num">{{ d.files }}</td>
+<td>{% call ui::status(d.kind, d.label) %}</td>
+</tr>
+{% endfor %}
+</tbody>
+</table>
+</div>
+</div>
+<div class="panel-f"><span>DHT discoveries are filtered before metadata is stored: size range, extension rules and the hash blocklist.</span></div>
+</section>
+</div>
+</div>
+{% endblock %}

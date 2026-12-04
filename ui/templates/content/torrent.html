@@ -1,0 +1,167 @@
+{% extends "base.html" %}
+{% import "partials/ui.html" as ui %}
+{% block title %}{{ t.name }} · LocalWayback{% endblock %}
+{% block content %}
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/torrents">Torrents</a><span class="sep-dot"></span><span>{{ t.name }}</span></nav>
+<div class="page-head">
+<div>
+<h1 class="t-title">{{ t.name }}</h1>
+<p class="lede"><span class="mono">{{ t.short }}</span> · {{ t.size }} · {{ t.file_count }} file · {{ t.discovered }}, {{ t.availability }} held</p>
+</div>
+<div class="row"><a class="btn" href="#"><svg class="i"><use href="#i-copy"/></svg>Copy magnet</a><a class="btn" href="#"><svg class="i"><use href="#i-download"/></svg>Download .torrent</a>{% if t.partial %}<a class="btn btn-primary" href="#"><svg class="i"><use href="#i-download"/></svg>Fetch missing pieces</a>{% endif %}</div>
+</div>
+<div class="cols-aside">
+<div class="stack">
+<section class="panel">
+<div class="panel-h">
+<h2><svg class="i"><use href="#i-file"/></svg>Files</h2>
+</div>
+<div class="panel-b stack">
+<div class="tbl-wrap">
+<table class="tbl">
+<thead>
+<tr>
+<th></th>
+<th>File</th>
+<th>Size</th>
+<th>State</th>
+<th></th>
+</tr>
+</thead>
+<tbody>
+{% for f in t.files %}
+<tr>
+<td><span class="mono t-3">{{ f.idx }}</span></td>
+<td><b>{{ f.name }}</b><span class="sub">{{ f.kind }}</span></td>
+<td>{{ f.size }}</td>
+<td>{% call ui::origin("torrent", "torrent") %} {% call ui::status(f.state_kind, f.state_label) %}</td>
+<td>{% if f.partial %}<a class="btn btn-sm" href="#"><svg class="i"><use href="#i-download"/></svg>Partial</a>{% else if f.state_kind == "ok" %}<a class="btn btn-sm" href="#"><svg class="i"><use href="#i-download"/></svg>Download</a>{% else %}<a class="btn btn-sm" href="#" aria-disabled="true">Fetch</a>{% endif %}</td>
+</tr>
+{% endfor %}
+</tbody>
+</table>
+</div>
+</div>
+<div class="panel-f"><span>Partial files stream over HTTP Range like any archive file. The missing tail is fetched in the background; the file becomes a normal item when complete.</span></div>
+</section>
+<section class="panel">
+<div class="panel-h">
+<h2><svg class="i"><use href="#i-dash"/></svg>Piece map</h2>
+</div>
+<div class="panel-b stack">
+<div class="row-wrap mb-3"><span class="legend"><span><span class="sw sw-held"></span>held</span><span><span class="sw sw-miss"></span>missing</span><span><span class="sw sw-fail"></span>failed verification</span></span><span class="right t-xs t-3 mono">{{ t.held_pieces }} / {{ t.total_pieces }} pieces</span></div>
+<div class="pieces">{% for p in t.pieces %}<i class="{{ p }}"></i>{% endfor %}</div>
+</div>
+<div class="panel-f">Piece verification uses the SHA-1 hashes in the info dict. {{ t.failed_pieces }} pieces failed and were discarded; those peers are down-weighted.</div>
+</section>
+{% if t.dedupe_count > 0 %}
+<section class="panel">
+<div class="panel-h">
+<h2><svg class="i"><use href="#i-check"/></svg>Files this torrent shares with the archive</h2>
+</div>
+<div class="panel-b stack">
+<div class="alert s-info-box"><svg class="i"><use href="#i-info"/></svg>
+<div><b>Content addressing pays off.</b> {{ t.dedupe_count }} of this torrent's files already exist as blobs from an Internet Archive item, so completing the torrent costs {{ t.dedupe_saved }} instead of {{ t.size }}.</div>
+</div>
+<div class="tbl-wrap">
+<table class="tbl">
+<thead>
+<tr>
+<th>Path</th>
+<th>Matches</th>
+<th>Origin</th>
+</tr>
+</thead>
+<tbody>
+{% for d in t.dedupe %}
+<tr>
+<td><span class="mono">{{ d.path }}</span></td>
+<td>blob match</td>
+<td>{% call ui::origin(d.origin_kind, "IA · item") %}</td>
+</tr>
+{% endfor %}
+</tbody>
+</table>
+</div>
+</div>
+</section>
+{% endif %}
+</div>
+<aside class="stack">
+<section class="panel">
+<div class="panel-h">
+<h2><svg class="i"><use href="#i-info"/></svg>Overview</h2>
+</div>
+<div class="panel-b stack">
+<dl class="kv">
+<dt>info hash v1</dt>
+<dd>{% call ui::hash(t.short) %}</dd>
+<dt>info hash v2</dt>
+<dd>{% call ui::hash(t.hash_v2) %}</dd>
+<dt>size</dt>
+<dd>{{ t.size }}</dd>
+<dt>pieces</dt>
+<dd>{{ t.total_pieces }} × {{ t.piece_length }}</dd>
+<dt>private</dt>
+<dd>{{ t.private }}</dd>
+<dt>created by</dt>
+<dd>{{ t.created_by }}</dd>
+<dt>discovered</dt>
+<dd>{{ t.discovered }}</dd>
+<dt>availability</dt>
+<dd>{{ t.availability }}</dd>
+</dl>
+</div>
+</section>
+<section class="panel">
+<div class="panel-h">
+<h2><svg class="i"><use href="#i-shield"/></svg>Policy</h2>
+</div>
+<div class="panel-b stack">
+<div class="field"><span class="label-t">Payload fetch</span>
+<div class="seg" role="group" aria-label="Download policy"><button aria-pressed="true">Metadata only</button><button aria-pressed="false"{% if !t.fetch_allowed %} disabled{% endif %}>Selected files</button><button aria-pressed="false"{% if !t.fetch_allowed %} disabled{% endif %}>Everything</button></div>
+<span class="hint">{% if t.fetch_allowed %}Allowed by the operator rule “archive complete software torrents under 2 GiB”. {% endif %}Peer traffic is capped at 4 MiB/s.</span></div>
+<label class="check wrap mt-3"><input type="checkbox"{% if !t.seed_allowed %} disabled{% endif %}><span class="name">Seed this torrent back (ratio cap 2.0, off-hours only)</span></label></div>
+</section>
+<section class="panel">
+<div class="panel-h">
+<h2><svg class="i"><use href="#i-network"/></svg>Trackers and web seeds</h2>
+</div>
+<div class="panel-b stack">
+<div class="stack-sm t-sm">
+{% for tr in t.trackers %}
+<div class="mono">{{ tr }}</div>
+{% endfor %}
+{% if t.webseed != "" %}
+<div class="mono">{{ t.webseed }}</div>
+{% endif %}
+<div class="hint">{{ t.trackers.len() }} trackers{% if t.webseed != "" %} · 1 web seed (our own BEP 19 endpoint){% endif %}. Trackers are scraped politely; scrape data never blocks ingest.</div>
+</div>
+</div>
+</section>
+{% if t.peers.len() > 0 %}
+<section class="panel">
+<div class="panel-h">
+<h2><svg class="i"><use href="#i-users"/></svg>Peers</h2>
+</div>
+<div class="panel-b stack">
+<div class="tbl-wrap">
+<table class="tbl compact nowrap">
+<thead>
+<tr><th>Peer</th><th class="num">Down</th><th class="num">Left</th></tr>
+</thead>
+<tbody>
+{% for p in t.peers %}
+<tr><td><span class="mono">{{ p.addr }}</span><span class="sub">{{ p.client }}</span></td><td class="num">{{ p.down }}</td><td class="num">{{ p.left }}</td></tr>
+{% endfor %}
+</tbody>
+</table>
+</div>
+<p class="hint">No peer currently has the {{ t.failed_pieces }} failed pieces.</p>
+</div>
+<div class="panel-f">Peer list is a snapshot; we do not archive peer identities beyond what is needed to fetch.</div>
+</section>
+{% endif %}
+</aside>
+</div>
+{% endblock %}

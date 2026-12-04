@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+{% import "partials/ui.html" as ui %}
+{% block title %}Not found · LocalWayback{% endblock %}
+{% block content %}
+<div class="cols-side">
+{% include "admin/_subnav.html" %}
+<div class="stack-lg">
+<div class="page-head">
+<div>
+<h1 class="t-title">Not found</h1>
+<p class="lede">No record exists at <span class="mono">{{ path }}</span>. The address may be mistyped, or the blob may have been deleted after review.</p>
+</div>
+<div class="row"><a class="btn" href="/admin"><svg class="i"><use href="#i-dash"/></svg>Admin overview</a></div>
+</div>
+<section class="panel">
+<div class="panel-h"><h2><svg class="i"><use href="#i-alert"/></svg>404 · no such record</h2></div>
+<div class="panel-b stack">
+<dl class="kv wide">
+<dt>requested</dt>
+<dd><span class="mono">{{ path }}</span></dd>
+<dt>scope</dt>
+<dd>admin</dd>
+<dt>next</dt>
+<dd>Check the hash or return to the <a href="/admin">overview</a>.</dd>
+</dl>
+</div>
+<div class="panel-f">A missing blob is not silently substituted. Blobs are content-addressed, so an unknown hash means no bytes with that identity are present.</div>
+</section>
+</div>
+</div>
+{% endblock %}

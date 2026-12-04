@@ -1,0 +1,125 @@
+{% extends "base.html" %}
+{% import "partials/ui.html" as ui %}
+{% block title %}Users and quotas · LocalWayback{% endblock %}
+{% block content %}
+<div class="cols-side">
+{% include "admin/_subnav.html" %}
+<div class="stack-lg">
+<div class="page-head">
+<div>
+<h1 class="t-title">Users and quotas</h1>
+<p class="lede">Roles are admin, curator, uploader and viewer. Quotas apply to uploaded bytes only; ingested material counts against the instance, not a person.</p>
+</div>
+<div class="row"><a class="btn" href="#"><svg class="i"><use href="#i-plus"/></svg>Invite user</a></div>
+</div>
+<section class="panel">
+<div class="panel-h">
+<h2><svg class="i"><use href="#i-users"/></svg>Users</h2>
+</div>
+<div class="panel-b stack">
+<div class="tbl-wrap">
+<table class="tbl">
+<thead>
+<tr>
+<th>User</th>
+<th>Role</th>
+<th>Quota</th>
+<th>Used</th>
+<th>Last login</th>
+<th>State</th>
+</tr>
+</thead>
+<tbody>
+{% for u in state.users %}
+<tr>
+<td><span class="avatar">{{ u.initial }}</span> <b>{{ u.name }}</b><span class="sub">{{ u.sub }}</span></td>
+<td>{{ u.role }}</td>
+<td>{{ u.quota }}</td>
+<td>{% if u.pct > 0 %}<progress class="meter-ctl thin" value="{{ u.pct }}" max="100">{{ u.pct }}%</progress><span class="t-xs t-3">{{ u.used }}</span>{% else %}—{% endif %}</td>
+<td>{{ u.last }}</td>
+<td>{% call ui::status(u.status_class, u.status_label) %}</td>
+</tr>
+{% endfor %}
+</tbody>
+</table>
+</div>
+</div>
+<div class="panel-f">Passwords are Argon2id. Admin accounts can be required to use TOTP; the setting is enforced at login, not shown as a nudge.</div>
+</section>
+<div class="grid-2">
+<section class="panel">
+<div class="panel-h">
+<h2><svg class="i"><use href="#i-shield"/></svg>Roles</h2>
+</div>
+<div class="panel-b stack">
+<dl class="kv">
+<dt>admin</dt>
+<dd>everything, including tiers, users, config, takedowns</dd>
+<dt>curator</dt>
+<dd>edit metadata, collections and rules; no storage or user changes</dd>
+<dt>uploader</dt>
+<dd>upload within quota; edit own items until reviewed</dd>
+<dt>viewer</dt>
+<dd>read public and unlisted material</dd>
+</dl>
+</div>
+<div class="panel-f">Every role change is written to the audit log with the actor and the before/after value.</div>
+</section>
+<section class="panel">
+<div class="panel-h">
+<h2><svg class="i"><use href="#i-info"/></svg>Quota policy</h2>
+</div>
+<div class="panel-b stack">
+<dl class="kv wide">
+<dt>default upload quota</dt>
+<dd>100 GiB</dd>
+<dt>overflow behaviour</dt>
+<dd>reject at 100%, warn at 80%</dd>
+<dt>derived data</dt>
+<dd>does not count</dd>
+<dt>ingest jobs</dt>
+<dd>count against the instance, not the user</dd>
+<dt>over-quota grace</dt>
+<dd>none</dd>
+</dl>
+</div>
+<div class="panel-f">Quotas are enforced before the first byte is accepted, so a rejected upload never leaves a partial file.</div>
+</section>
+</div>
+<section class="panel">
+<div class="panel-h">
+<h2 id="tokens"><svg class="i"><use href="#i-lock"/></svg>API tokens</h2>
+</div>
+<div class="panel-b stack">
+<div class="tbl-wrap">
+<table class="tbl">
+<thead>
+<tr>
+<th>Name</th>
+<th>Owner</th>
+<th>Scopes</th>
+<th>Last used</th>
+<th>Expires</th>
+<th></th>
+</tr>
+</thead>
+<tbody>
+{% for t in state.tokens %}
+<tr>
+<td>{{ t.name }}</td>
+<td>{{ t.owner }}</td>
+<td>{{ t.scopes }}</td>
+<td>{{ t.last }}</td>
+<td>{{ t.expires }}</td>
+<td><a class="btn btn-sm btn-danger" href="#">Revoke</a></td>
+</tr>
+{% endfor %}
+</tbody>
+</table>
+</div>
+</div>
+<div class="panel-f">Token values are shown once at creation and stored only as hashes. Scopes are checked per route.</div>
+</section>
+</div>
+</div>
+{% endblock %}

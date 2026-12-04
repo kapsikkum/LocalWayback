@@ -1,0 +1,5 @@
+{% macro origin(kind, label) %}<span class="origin o-{{ kind }}" data-tip="origin: {{ kind }}">{{ label }}</span>{% endmacro %}
+{% macro status(kind, label) %}<span class="status s-{{ kind }}">{{ label }}</span>{% endmacro %}
+{% macro tier(name, icon) %}<span class="tier"><svg class="i"><use href="#{{ icon }}"/></svg>{{ name }}</span>{% endmacro %}
+{% macro meter(pct, warn) %}<progress class="meter-ctl{% if warn %} warn{% endif %}" value="{{ pct }}" max="100">{{ pct }}%</progress>{% endmacro %}
+{% macro hash(value) %}<span class="hash">{{ value }}</span>{% endmacro %}

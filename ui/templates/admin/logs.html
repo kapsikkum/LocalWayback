@@ -1,0 +1,88 @@
+{% extends "base.html" %}
+{% import "partials/ui.html" as ui %}
+{% block title %}Logs · LocalWayback{% endblock %}
+{% block content %}
+<div class="cols-side">
+{% include "admin/_subnav.html" %}
+<div class="stack-lg">
+<div class="page-head">
+<div>
+<h1 class="t-title">Logs</h1>
+<p class="lede">Ring buffer in memory plus optional file sink. Job logs are attached to the job and survive restarts; request logs are sampled.</p>
+</div>
+<div class="row"><a class="btn" href="#"><svg class="i"><use href="#i-download"/></svg>Download</a><a class="btn" href="/admin/config"><svg class="i"><use href="#i-settings"/></svg>Log settings</a></div>
+</div>
+<section class="panel">
+<div class="panel-h">
+<h2><svg class="i"><use href="#i-filter"/></svg>Filter</h2>
+</div>
+<div class="panel-b stack">
+<div class="row-wrap">
+<div class="seg" role="group" aria-label="Level"><button aria-pressed="false">Debug</button><button aria-pressed="true">Info</button><button aria-pressed="false">Warn</button><button aria-pressed="false">Error</button></div>
+<input class="input mono input-w-280" placeholder="module, e.g. ingest::dht" value="ingest::"><input class="input input-w-320" placeholder="substring or job id"><button class="btn" type="button"><svg class="i"><use href="#i-search"/></svg>Filter</button><span class="right t-xs t-3">live tail · paused on scroll · {{ stamp }} UTC</span></div>
+</div>
+</section>
+<section class="panel">
+<div class="panel-h">
+<h2><svg class="i"><use href="#i-file-text"/></svg>Tail</h2>
+</div>
+<div class="panel-b stack">
+<div class="log">
+{% for l in state.log_lines %}
+<div class="logline {{ l.class }}"><span class="ts">{{ l.ts }}</span><span class="lv">{{ l.level }}</span><span class="mod">{{ l.module }}</span><span class="msg">{{ l.msg }}</span></div>
+{% endfor %}
+</div>
+</div>
+<div class="panel-f">9 lines · buffer holds 10,000 · <a href="#">copy all</a> · logging never includes tokens, cookie headers or signed URLs</div>
+</section>
+<div class="grid-2">
+<section class="panel">
+<div class="panel-h">
+<h2><svg class="i"><use href="#i-list"/></svg>Job logs</h2>
+</div>
+<div class="panel-b stack">
+<div class="tbl-wrap">
+<table class="tbl">
+<thead>
+<tr>
+<th>Job</th>
+<th>Kind</th>
+<th class="num">Lines</th>
+<th>Retained</th>
+</tr>
+</thead>
+<tbody>
+{% for j in state.job_logs %}
+<tr>
+<td><span class="mono">{{ j.id }}</span></td>
+<td>{{ j.kind }}</td>
+<td class="num">{{ j.lines }}</td>
+<td>{{ j.retained }}</td>
+</tr>
+{% endfor %}
+</tbody>
+</table>
+</div>
+</div>
+</section>
+<section class="panel">
+<div class="panel-h">
+<h2><svg class="i"><use href="#i-database"/></svg>Sinks</h2>
+</div>
+<div class="panel-b stack">
+<dl class="kv">
+<dt>memory ring</dt>
+<dd>10,000 lines</dd>
+<dt>file</dt>
+<dd>/var/log/localwayback/localwayback.log · rotated daily</dd>
+<dt>json</dt>
+<dd>optional structured sink, off</dd>
+<dt>redaction</dt>
+<dd>tokens, cookies, authorization, signed query strings</dd>
+</dl>
+</div>
+</section>
+</div>
+</div>
+</div>
+{% endblock %}

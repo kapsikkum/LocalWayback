@@ -1,0 +1,98 @@
+{% extends "base.html" %}
+{% block title %}Collections · LocalWayback{% endblock %}
+{% import "partials/ui.html" as ui %}
+{% block content %}
+
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/">Browse</a><span class="sep-dot"></span><span>Collections</span></nav>
+<div class="page-head">
+<div>
+<h1 class="t-title">Collections</h1>
+<p class="lede">Hierarchical collections carry a default tier, visibility and optional auto-assignment rules. A collection is a finding aid, not a folder: an item can sit in several.</p>
+</div>
+<div class="row"><a class="btn" href="#"><svg class="i"><use href="#i-plus"/></svg>New collection</a><a class="btn btn-primary" href="/ingest"><svg class="i"><use href="#i-upload"/></svg>Add material</a></div>
+</div>
+<div class="cols-side">
+<aside class="stack">
+<section class="panel">
+<div class="panel-h"><h2><svg class="i"><use href="#i-folder"/></svg>Tree</h2></div>
+<div class="panel-b facets"><a class="check is-on" href="/collections/dead-tapes"><span class="name">All collections</span><span class="count">23</span></a><a class="check" href="/collections/dead-tapes"><span class="name">Live Music Archive</span><span class="count">3,412</span></a><a class="check sub" href="/collections/dead-tapes"><span class="name">Dead tapes</span><span class="count">431</span></a><a class="check" href="/collections/dead-tapes"><span class="name">Personal web 1996–2004</span><span class="count">212</span></a><a class="check" href="/collections/dead-tapes"><span class="name">Small web</span><span class="count">1,204</span></a><a class="check sub" href="/collections/dead-tapes"><span class="name">BBS scene 1985–1999</span><span class="count">612</span></a><a class="check sub" href="/collections/dead-tapes"><span class="name">Gopher and finger</span><span class="count">188</span></a><a class="check" href="/collections/dead-tapes"><span class="name">Zines and small press</span><span class="count">684</span></a><a class="check" href="/collections/dead-tapes"><span class="name">Software history</span><span class="count">64</span></a><a class="check" href="/collections/dead-tapes"><span class="name">Newspapers and clippings</span><span class="count">1,950</span></a><a class="check sub" href="/collections/dead-tapes"><span class="name">Local history</span><span class="count">877</span></a><a class="check" href="/collections/dead-tapes"><span class="name">Imported WARCs</span><span class="count">38</span></a></div>
+<div class="panel-f">Counts are items, not files. Nested collections inherit visibility unless overridden.</div>
+</section>
+</aside>
+<div class="stack-lg">
+<section>
+<h2 class="section-title">Recently active <span class="t-xs">6 of 23, sorted by recent activity</span></h2>
+<div class="grid-3">
+<a class="collection-card" href="/search">
+<div class="spread"><h3>Live Music Archive</h3><svg class="i"><use href="#i-music"/></svg></div>
+<p>Concert recordings mirrored from the Internet Archive and kept with its published checksums.</p>
+<div>
+<div class="bar-stack" role="img" aria-label="Origin mix: 100 percent IA · item"><i class="o-ia-item rw-w100"></i></div>
+<div class="t-xs t-3 mt-1">IA · item 100%</div>
+</div>
+<div class="counts"><span>3,412 items</span><span>1.14 TiB</span></div>
+</a><a class="collection-card" href="/web">
+<div class="spread"><h3>Personal web, 1996 to 2004</h3><svg class="i"><use href="#i-globe"/></svg></div>
+<p>Home pages and hobby sites, captured by the Internet Archive and by the local crawler.</p>
+<div>
+<div class="bar-stack" role="img" aria-label="Origin mix: 82 percent IA · wayback, 14 percent crawl, 4 percent WARC"><i class="o-ia-wayback rw-w82"></i><i class="o-crawl rw-w14"></i><i class="o-warc rw-w4"></i></div>
+<div class="t-xs t-3 mt-1">IA · wayback 82% · crawl 14% · WARC 4%</div>
+</div>
+<div class="counts"><span>212 sites</span><span>1.31M captures</span></div>
+</a><a class="collection-card" href="/collections/dead-tapes">
+<div class="spread"><h3>Small web</h3><svg class="i"><use href="#i-folder"/></svg></div>
+<p>Dial-up boards, gopher holes and finger plans: the pre-web internet, with the sysop newsletters that documented it.</p>
+<div>
+<div class="bar-stack" role="img" aria-label="Origin mix: 46 percent crawl, 31 percent IA · wayback, 15 percent torrent, 8 percent upload"><i class="o-crawl rw-w46"></i><i class="o-ia-wayback rw-w31"></i><i class="o-torrent rw-w15"></i><i class="o-upload rw-w8"></i></div>
+<div class="t-xs t-3 mt-1">crawl 46% · IA · wayback 31% · torrent 15% · upload 8%</div>
+</div>
+<div class="counts"><span>1,204 items</span><span>84.2 GiB</span></div>
+</a><a class="collection-card" href="/search">
+<div class="spread"><h3>Zines and small press</h3><svg class="i"><use href="#i-book"/></svg></div>
+<p>Scanned zines, flyers and newsletters with OCR text, uploaded by the curators.</p>
+<div>
+<div class="bar-stack" role="img" aria-label="Origin mix: 100 percent upload"><i class="o-upload rw-w100"></i></div>
+<div class="t-xs t-3 mt-1">upload 100%</div>
+</div>
+<div class="counts"><span>684 items</span><span>96.3 GiB</span></div>
+</a><a class="collection-card" href="/git/github/nickg/static-bloom">
+<div class="spread"><h3>Software history</h3><svg class="i"><use href="#i-git-branch"/></svg></div>
+<p>Mirrored repositories with issues, pull requests and wikis as they stood at capture time.</p>
+<div>
+<div class="bar-stack" role="img" aria-label="Origin mix: 100 percent git"><i class="o-git rw-w100"></i></div>
+<div class="t-xs t-3 mt-1">git 100%</div>
+</div>
+<div class="counts"><span>64 repos</span><span>11,208 threads</span></div>
+</a><a class="collection-card" href="/search">
+<div class="spread"><h3>Newspapers and clippings</h3><svg class="i"><use href="#i-file-text"/></svg></div>
+<p>Local papers, flyers and press cuttings from the 1970s onward, scanned or imported.</p>
+<div>
+<div class="bar-stack" role="img" aria-label="Origin mix: 62 percent upload, 38 percent IA · item"><i class="o-upload rw-w62"></i><i class="o-ia-item rw-w38"></i></div>
+<div class="t-xs t-3 mt-1">upload 62% · IA · item 38%</div>
+</div>
+<div class="counts"><span>1,950 items</span><span>212 GiB</span></div>
+</a>
+</div>
+</section>
+<section class="panel">
+<div class="panel-h"><h2><svg class="i"><use href="#i-filter"/></svg>Auto-assignment rules</h2><a class="t-xs" href="/collections/dead-tapes">Open Small web rules</a></div>
+<div class="panel-b stack">
+<div class="tbl-wrap"><table class="tbl">
+<thead><tr><th>Collection</th><th class="num">Rules</th><th class="num">Active</th><th class="num">Matches, 7 days</th><th>State</th></tr></thead>
+<tbody><tr><td><a href="/collections/dead-tapes">Small web</a></td><td class="num">3</td><td class="num">2</td><td class="num">493</td><td><span class="status s-warn"><svg class="i"><use href="#i-alert"/></svg>1 dry run only</span></td></tr><tr><td><a href="/collections/dead-tapes">Dead tapes</a></td><td class="num">1</td><td class="num">1</td><td class="num">12</td><td><span class="status s-ok"><svg class="i"><use href="#i-check"/></svg>active</span></td></tr><tr><td><a href="/collections/dead-tapes">Zines and small press</a></td><td class="num">2</td><td class="num">2</td><td class="num">31</td><td><span class="status s-ok"><svg class="i"><use href="#i-check"/></svg>active</span></td></tr><tr><td><a href="/collections/dead-tapes">Software history</a></td><td class="num">1</td><td class="num">1</td><td class="num">6</td><td><span class="status s-ok"><svg class="i"><use href="#i-check"/></svg>active</span></td></tr></tbody>
+</table></div>
+</div>
+<div class="panel-f">Rules run at ingest and on demand. Editing a rule does not rewrite past assignments; run “Re-evaluate collection” to apply it retroactively.</div>
+</section>
+<section class="panel">
+<div class="panel-h"><h2><svg class="i"><use href="#i-clock"/></svg>Recently added</h2></div>
+<div class="panel-b stack">
+<div class="tbl-wrap"><table class="tbl">
+<thead><tr><th>Item</th><th>Origin</th><th>Collection</th><th>Added</th></tr></thead>
+<tbody><tr><td><a href="/items/ia-gd1977-05-08">nightowl-bbs-1997.iso</a><span class="sub">ISO 9660 · 688 MiB</span></td><td><span class="origin o-torrent" data-tip="retrieved from a torrent swarm or web seed">torrent</span></td><td>Small web › BBS scene 1985–1999</td><td>2 h ago</td></tr><tr><td><a href="/items/ia-gd1977-05-08">Static Bloom no. 7, spring 1996</a><span class="sub">PDF · 212 MiB</span></td><td><span class="origin o-upload" data-tip="uploaded by a curator">upload</span></td><td>Zines and small press</td><td>5 h ago</td></tr><tr><td><a href="/items/ia-gd1977-05-08">bbs-list-1994.txt</a><span class="sub">text · 38 KiB</span></td><td><span class="origin o-crawl" data-tip="captured by the local crawler">crawl</span></td><td>Small web › BBS scene 1985–1999</td><td>yesterday</td></tr><tr><td><a href="/git/github/nickg/static-bloom">mrk-dev/zinepress</a><span class="sub">git · snapshot 2026-11-28</span></td><td><span class="origin o-git" data-tip="mirrored from a git remote">git</span></td><td>Software history</td><td>yesterday</td></tr></tbody>
+</table></div>
+</div>
+</section>
+</div>
+</div>
+{% endblock %}

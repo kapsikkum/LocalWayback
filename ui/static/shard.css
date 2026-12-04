@@ -1,0 +1,84 @@
+/* Admin shard additions.
+   design-system.css is copied byte-identical from the mockups; this file holds
+   only what the server-rendered port needs and keeps every colour in a token. */
+
+/* The SVG sprite is a zero-sized definition block, not layout. */
+.sprite { position: absolute; width: 0; height: 0; overflow: hidden; }
+
+/* A 380px inspector column on the overview. */
+.aside-380 { grid-template-columns: minmax(0, 1fr) 380px; }
+@media (max-width: 1040px) {
+  .aside-380 { grid-template-columns: minmax(0, 1fr); }
+}
+
+/* Native progress replaces every mockup div.meter / div.progress. */
+.meter-ctl {
+  display: block;
+  width: 100%;
+  height: 12px;
+  border: 0;
+  border-radius: 2px;
+  background: var(--paper-3);
+  overflow: hidden;
+  appearance: none;
+  -webkit-appearance: none;
+}
+.meter-ctl::-webkit-progress-bar {
+  background: var(--paper-3);
+  border-radius: 2px;
+}
+.meter-ctl::-webkit-progress-value {
+  background: var(--meter-fill);
+  border-radius: 2px;
+}
+.meter-ctl::-moz-progress-bar {
+  background: var(--meter-fill);
+  border-radius: 2px;
+}
+.meter-ctl.warn::-webkit-progress-value { background: var(--warn-bar); }
+.meter-ctl.warn::-moz-progress-bar { background: var(--warn-bar); }
+.meter-ctl.thin { height: 8px; }
+.meter-ctl.mt-1 { margin-top: var(--s1); }
+.meter-ctl.mt-2 { margin-top: var(--s2); }
+
+/* Optional watermark ticks drawn above a meter-ctl. */
+.meter-shell { position: relative; }
+.meter-shell .tick {
+  position: absolute;
+  top: -2px;
+  bottom: -2px;
+  width: 2px;
+  background: var(--ink);
+  pointer-events: none;
+}
+.tick-65 { left: 65%; }
+.tick-80 { left: 80%; }
+.tick-85 { left: 85%; }
+.meter-scale .pos-65 { left: 65%; }
+.meter-scale .pos-80 { left: 80%; }
+.meter-scale .pos-85 { left: 85%; }
+
+/* Width helpers for the origin coverage bar stack (no inline style). */
+.w-3 { width: 3%; }
+.w-6 { width: 6%; }
+.w-17 { width: 17%; }
+.w-19 { width: 19%; }
+.w-24 { width: 24%; }
+.w-31 { width: 31%; }
+
+/* Small one-off layout helpers the mockups expressed with inline styles. */
+.mb-0 { margin-bottom: 0; }
+.input-w-280 { max-width: 280px; }
+.input-w-320 { max-width: 320px; }
+.btn-block { width: 100%; }
+.get-box {
+  background: var(--paper-2);
+  padding: var(--s2) var(--s3);
+  border-radius: var(--r-ctl);
+  overflow-wrap: anywhere;
+}
+.panel-sunk { background: var(--paper-2); }
+.preview-title {
+  font: 400 20px/28px var(--font-serif);
+  margin: var(--s2) 0;
+}

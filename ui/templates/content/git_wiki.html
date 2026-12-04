@@ -1,0 +1,89 @@
+{% extends "base.html" %}
+{% import "partials/ui.html" as ui %}
+{% block title %}Wiki · {{ wiki.title }} · LocalWayback{% endblock %}
+{% block content %}
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/git/github/{{ wiki.owner }}/{{ wiki.repo }}">{{ wiki.owner }}/{{ wiki.repo }}</a><span class="sep-dot"></span><span>Wiki</span></nav>
+<div class="page-head">
+<div>
+<h1 class="t-title">{{ wiki.title }}</h1>
+<p class="lede"><span class="mono">{{ wiki.owner }}/{{ wiki.repo }}</span> {{ wiki.lead }}</p>
+</div>
+<div class="row"><a class="btn" href="/git/github/{{ wiki.owner }}/{{ wiki.repo }}"><svg class="i"><use href="#i-git-branch"/></svg>Repository</a><a class="btn" href="#"><svg class="i"><use href="#i-history"/></svg>View history</a></div>
+</div>
+<div class="cols-aside">
+<div class="stack">
+<section class="panel">
+<div class="panel-h">
+<h2><svg class="i"><use href="#i-book"/></svg>Page</h2>
+</div>
+<div class="panel-b stack">
+<h3 class="wiki-h3">{{ wiki.body_title }}</h3>
+<p class="t-2 measure">{{ wiki.body_lead }}</p>
+<pre class="code">{{ wiki.code }}</pre>
+<p class="t-2 mt-3 measure">{{ wiki.note }}</p>
+<div class="alert s-info-box mt-4"><svg class="i"><use href="#i-info"/></svg>
+<div>Internal links on wiki pages are rewritten to the archived wiki, not to the live one. External links are marked and go nowhere unless archived separately.</div>
+</div>
+</div>
+<div class="panel-f">Last edited {{ wiki.last_edit }} · captured {{ wiki.captured }}</div>
+</section>
+<section class="panel">
+<div class="panel-h">
+<h2><svg class="i"><use href="#i-history"/></svg>History</h2>
+</div>
+<div class="panel-b stack">
+<div class="tbl-wrap">
+<table class="tbl">
+<thead>
+<tr>
+<th>Commit</th>
+<th>Message</th>
+<th>Author</th>
+<th>Date</th>
+</tr>
+</thead>
+<tbody>
+{% for c in wiki.history %}
+<tr>
+<td><span class="sha">{{ c.sha }}</span></td>
+<td>{{ c.message }}</td>
+<td>{{ c.author }}</td>
+<td>{{ c.date }}</td>
+</tr>
+{% endfor %}
+</tbody>
+</table>
+</div>
+</div>
+</section>
+</div>
+<aside class="stack">
+<section class="panel">
+<div class="panel-h">
+<h2><svg class="i"><use href="#i-book"/></svg>Wiki pages</h2>
+</div>
+<div class="panel-b facets">{% for p in wiki.pages %}<a class="check{% if p.current %} is-on{% endif %}" href="{% if p.current %}/git/github/{{ wiki.owner }}/{{ wiki.repo }}/wiki/installation{% else %}#{% endif %}"><span class="name">{{ p.name }}</span></a>{% endfor %}</div>
+<div class="panel-f">{{ wiki.page_count }} pages · 4 with content changed after the last release</div>
+</section>
+<section class="panel">
+<div class="panel-h">
+<h2><svg class="i"><use href="#i-info"/></svg>Provenance</h2>
+</div>
+<div class="panel-b stack">
+<dl class="kv">
+<dt>source</dt>
+<dd><span class="mono">…/wiki.git</span></dd>
+<dt>snapshot</dt>
+<dd>{{ wiki.snapshot }}</dd>
+<dt>pages</dt>
+<dd>{{ wiki.page_count }}</dd>
+<dt>history</dt>
+<dd>complete, all refs</dd>
+<dt>render</dt>
+<dd>Markdown at capture time</dd>
+</dl>
+</div>
+</section>
+</aside>
+</div>
+{% endblock %}

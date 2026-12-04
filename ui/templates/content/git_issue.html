@@ -1,0 +1,113 @@
+{% extends "base.html" %}
+{% import "partials/ui.html" as ui %}
+{% block title %}#{{ issue.number }} {{ issue.title }} · {{ issue.owner }}/{{ issue.repo }} · LocalWayback{% endblock %}
+{% block content %}
+
+<div class="crumbs"><a href="/">Archive</a><svg class="i"><use href="#i-chev-r"/></svg><a href="/git/github/{{ issue.owner }}/{{ issue.repo }}">{{ issue.owner }}/{{ issue.repo }}</a><svg class="i"><use href="#i-chev-r"/></svg><a href="/git/github/{{ issue.owner }}/{{ issue.repo }}">Issues</a><svg class="i"><use href="#i-chev-r"/></svg><span>#{{ issue.number }}</span></div>
+
+<div class="page-head">
+  <div class="grow">
+    <h1 class="t-title title-narrow">{{ issue.title }} <span class="t-3">#{{ issue.number }}</span></h1>
+    <div class="row-wrap mt-3">
+      {% call ui::status(issue.state_kind, issue.state_label) %}
+      {% call ui::origin("git", "git") %}
+      <span class="t-sm t-2">Opened by {{ issue.opened_by }} on <span class="nw">{{ issue.opened_on }}</span>, closed <span class="nw">{{ issue.closed_on }}</span>. {{ issue.comment_count }} comments.</span>
+    </div>
+  </div>
+  <div class="row">
+    <a class="btn" href="/git/github/{{ issue.owner }}/{{ issue.repo }}"><svg class="i"><use href="#i-chev-l"/></svg>Back to repository</a>
+    <a class="btn" href="#"><svg class="i"><use href="#i-download"/></svg>Raw JSON</a>
+  </div>
+</div>
+
+<div class="alert s-info-box mb-6">
+  <svg class="i"><use href="#i-history"/></svg>
+  <div class="t-sm"><b class="fw-5">Snapshot of <span class="nw">{{ issue.snapshot_date }} {{ issue.snapshot_time }}</span> UTC.</b> State, labels and comments are as they were then. Archived copy. Original: <a href="#">{{ issue.upstream }}</a> <svg class="i i-inline"><use href="#i-external"/></svg></div>
+</div>
+
+<div class="cols-aside">
+<div>
+<ol class="tl" aria-label="Issue timeline, oldest first">
+{% for ev in issue.events %}
+  {% if ev.kind == "comment" %}
+  <li class="tl-item">
+    <span class="tl-dot"><span class="avatar bd-0">{{ ev.initial }}</span></span>
+    <div class="comment tabbed o-git">
+      <div class="comment-h"><b>{{ ev.actor }}</b><span class="t-2">{% if loop.first %}opened this issue on{% else %}commented on{% endif %} <span class="nw">{{ ev.when }}</span></span>{% if ev.role_text != "" %}<span class="right label {{ ev.role_dot }}">{{ ev.role_text }}</span>{% endif %}</div>
+      <div class="comment-b">
+        <p>{{ ev.body }}</p>
+        {% if ev.attachments.len() > 0 %}
+        <div class="stack-sm mt-4">
+          {% for a in ev.attachments %}
+          <div class="attach"><div class="thumb-box" aria-hidden="true"><svg class="thumb"><use href="#{% if a.name.ends_with(".png") %}th-photo{% else %}th-doc{% endif %}"/></svg></div><div class="grow"><a href="#">{{ a.name }}</a><div class="t-xs t-3">{{ a.size }} · {{ a.note }}</div></div><span class="status s-none s-dash"><svg class="i"><use href="#i-minus"/></svg>not published</span></div>
+          {% endfor %}
+        </div>
+        {% endif %}
+      </div>
+    </div>
+  </li>
+  {% else if ev.kind == "label" %}
+  <li class="tl-item"><span class="tl-dot"><svg class="i"><use href="#i-tag"/></svg></span>
+    <div class="tl-note"><b>{{ ev.actor }}</b> added the {% for l in ev.labels %}<span class="label {{ l.dot }}">{{ l.text }}</span>{% if !loop.last %} and {% endif %}{% endfor %} labels <span class="t-3"><span class="nw">{{ ev.when }}</span></span></div></li>
+  {% else if ev.kind == "assignee" %}
+  <li class="tl-item"><span class="tl-dot"><svg class="i"><use href="#i-user"/></svg></span>
+    <div class="tl-note"><b>{{ ev.actor }}</b> self-assigned this <span class="t-3"><span class="nw">{{ ev.when }}</span></span></div></li>
+  {% else if ev.kind == "pr" %}
+  <li class="tl-item"><span class="tl-dot"><svg class="i"><use href="#i-git-pr"/></svg></span>
+    <div class="tl-note"><b>{{ ev.actor }}</b> opened pull request <a href="{{ ev.link_href }}">{{ ev.link_title }}</a> <span class="t-3"><span class="nw">{{ ev.when }}</span></span></div></li>
+  {% else if ev.kind == "merge" %}
+  <li class="tl-item"><span class="tl-dot"><svg class="i"><use href="#i-git-commit"/></svg></span>
+    <div class="tl-note"><b>{{ ev.actor }}</b> merged <span class="sha">{{ ev.sha }}</span> {{ ev.body }} <span class="t-3"><span class="nw">{{ ev.when }}</span></span></div></li>
+  {% else %}
+  <li class="tl-item"><span class="tl-dot s-ink-d"><svg class="i"><use href="#i-check"/></svg></span>
+    <div class="tl-note"><b>{{ ev.actor }}</b> closed this as completed in <span class="sha">{{ ev.sha }}</span> <span class="t-3"><span class="nw">{{ ev.when }}</span></span></div></li>
+  {% endif %}
+{% endfor %}
+</ol>
+<div class="row-wrap t-xs t-3 snapshot-note"><svg class="i"><use href="#i-history"/></svg><span>End of snapshot. Events after <span class="nw">{{ issue.snapshot_date }} {{ issue.snapshot_time }}</span> UTC are not in this copy.</span></div>
+</div>
+
+<aside class="stack" aria-label="Issue details">
+
+  <section class="panel">
+    <div class="panel-h"><h2><svg class="i"><use href="#i-tag"/></svg>At capture time</h2></div>
+    <div class="panel-b">
+      <dl class="kv">
+        <dt>State</dt><dd>{% call ui::status(issue.state_kind, issue.state_label) %}</dd>
+        <dt>Labels</dt><dd class="row-wrap"><span class="label dot-git">bug</span><span class="label dot-ia">pdf</span></dd>
+        <dt>Assignee</dt><dd class="row"><span class="avatar">M</span>mrk-dev</dd>
+        <dt>Milestone</dt><dd>{{ issue.milestone }}</dd>
+        <dt>Linked</dt><dd><a href="#">{{ issue.linked_number }}</a> merged, <span class="sha">{{ issue.linked_sha }}</span></dd>
+        <dt>Participants</dt><dd class="row">{% for p in issue.participants %}<span class="avatar">{{ p }}</span>{% endfor %}</dd>
+      </dl>
+    </div>
+  </section>
+
+  <section class="panel">
+    <div class="panel-h"><h2><svg class="i"><use href="#i-shield"/></svg>Provenance</h2></div>
+    <div class="panel-b">
+      <dl class="kv">
+        <dt>Origin</dt><dd>{% call ui::origin("git", "git") %}</dd>
+        <dt>Upstream</dt><dd><a href="#">{{ issue.upstream }}</a></dd>
+        <dt>Snapshot</dt><dd><span class="nw">{{ issue.snapshot_date }} {{ issue.snapshot_time }}</span> UTC, repo snapshot <span class="sha">{{ issue.snapshot_sha }}</span></dd>
+        <dt>Stored</dt><dd>Raw API JSON, rendered HTML at capture, {{ issue.event_count }} events, {{ issue.attachments.len() }} attachments</dd>
+        <dt>Verdict</dt><dd><span class="status s-none"><svg class="i"><use href="#i-clock"/></svg>not checked</span></dd>
+      </dl>
+    </div>
+  </section>
+
+  <section class="panel">
+    <div class="panel-h"><h2><svg class="i"><use href="#i-clip"/></svg>Attachments <span class="mono t-xs t-3">{{ issue.attachments.len() }}</span></h2></div>
+    <table class="tbl compact">
+      <tbody>
+        {% for a in issue.attachments %}
+        <tr><td>{{ a.name }}</td><td class="num">{{ a.size }}</td><td class="t-xs t-2">{{ a.replicas }}</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    <div class="panel-f">Served from this server. The upstream links may no longer work.</div>
+  </section>
+
+</aside>
+</div>
+{% endblock %}

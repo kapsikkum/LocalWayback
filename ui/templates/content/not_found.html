@@ -1,0 +1,20 @@
+{% extends "base.html" %}
+{% import "partials/ui.html" as ui %}
+{% block title %}{{ heading }} · LocalWayback{% endblock %}
+{% block content %}
+<div class="crumbs"><a href="/">Archive</a><svg class="i"><use href="#i-chev-r"/></svg><span>{{ heading }}</span></div>
+<div class="page-head">
+  <div class="grow">
+    <h1 class="t-title">{{ heading }}</h1>
+    <p class="lede">{{ detail }}</p>
+  </div>
+  <div class="row"><a class="btn" href="/">Back to the archive</a></div>
+</div>
+<div class="panel">
+  <div class="panel-b stack">
+    <p class="t-2">This record does not exist in the archive. Nothing was deleted to produce this page; the path simply never matched a stored snapshot.</p>
+    <div class="row-wrap">{% call ui::origin("git", "git") %}{% call ui::origin("torrent", "torrent") %}{% call ui::origin("upload", "upload") %}</div>
+    <div class="panel-f pl-0 bd-0 pb-2"><a href="/torrents">Browse torrents</a> · <a href="/ingest">Ingest something</a></div>
+  </div>
+</div>
+{% endblock %}

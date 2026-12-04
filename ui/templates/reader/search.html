@@ -1,0 +1,212 @@
+{% extends "base.html" %}
+{% block title %}Search · LocalWayback{% endblock %}
+{% import "partials/ui.html" as ui %}
+{% block content %}
+
+
+<div class="crumbs"><a href="/">Archive</a><svg class="i"><use href="#i-chev-r"/></svg><span>Search</span></div>
+
+<div class="cols-side-wide">
+
+<aside aria-label="Filters" class="panel">
+  <div class="panel-h"><h2><svg class="i"><use href="#i-filter"/></svg>Filters</h2><a class="t-xs" href="/search">Clear all</a></div>
+  <div class="panel-b stack">
+
+    <fieldset>
+      <legend class="t-h pb-2">Origin</legend>
+      <label class="check"><input type="checkbox"><span class="name"><span class="origin o-ia-item">IA · item</span></span><span class="count">61</span></label>
+      <label class="check"><input type="checkbox"><span class="name"><span class="origin o-ia-wayback">IA · wayback</span></span><span class="count">1,204</span></label>
+      <label class="check"><input type="checkbox"><span class="name"><span class="origin o-crawl">crawl</span></span><span class="count">188</span></label>
+      <label class="check"><input type="checkbox"><span class="name"><span class="origin o-warc">WARC</span></span><span class="count">412</span></label>
+      <label class="check"><input type="checkbox"><span class="name"><span class="origin o-git">git</span></span><span class="count">7</span></label>
+      <label class="check"><input type="checkbox"><span class="name"><span class="origin o-upload">upload</span></span><span class="count">23</span></label>
+    </fieldset>
+
+    <hr class="hr">
+
+    <fieldset>
+      <legend class="t-h pb-2">Verification</legend>
+      <label class="check"><input type="checkbox"><span class="name">verified</span><span class="count">1,311</span></label>
+      <label class="check"><input type="checkbox"><span class="name">mismatch</span><span class="count">2</span></label>
+      <label class="check"><input type="checkbox"><span class="name">not published</span><span class="count">391</span></label>
+      <label class="check"><input type="checkbox"><span class="name">not checked</span><span class="count">191</span></label>
+    </fieldset>
+
+    <hr class="hr">
+
+    <fieldset>
+      <legend class="t-h pb-2">Kind</legend>
+      <label class="check"><input type="checkbox"><span class="name">Web page</span><span class="count">1,392</span></label>
+      <label class="check"><input type="checkbox"><span class="name">Audio</span><span class="count">44</span></label>
+      <label class="check"><input type="checkbox"><span class="name">Document</span><span class="count">31</span></label>
+      <label class="check"><input type="checkbox"><span class="name">Web archive</span><span class="count">412</span></label>
+      <label class="check"><input type="checkbox"><span class="name">Image</span><span class="count">9</span></label>
+      <label class="check"><input type="checkbox"><span class="name">Code and threads</span><span class="count">7</span></label>
+    </fieldset>
+
+    <hr class="hr">
+
+    <fieldset>
+      <legend class="t-h pb-2">Decade</legend>
+      <label class="check"><input type="checkbox"><span class="name">1970s</span><span class="count">118</span></label>
+      <label class="check"><input type="checkbox"><span class="name">1990s</span><span class="count">1,022</span></label>
+      <label class="check"><input type="checkbox"><span class="name">2000s</span><span class="count">731</span></label>
+      <label class="check"><input type="checkbox"><span class="name">2020s</span><span class="count">23</span></label>
+    </fieldset>
+
+    <hr class="hr">
+
+    <fieldset>
+      <legend class="t-h pb-2">Collection</legend>
+      <label class="check"><input type="checkbox"><span class="name">Personal web, 1996 to 2004</span><span class="count">1,392</span></label>
+      <label class="check"><input type="checkbox"><span class="name">Imported WARCs</span><span class="count">412</span></label>
+      <label class="check"><input type="checkbox"><span class="name">Live Music Archive</span><span class="count">44</span></label>
+      <a class="t-xs rw-block-pad" href="/search">Show 5 more</a>
+    </fieldset>
+
+    <hr class="hr">
+
+    <fieldset>
+      <legend class="t-h pb-2">Held on</legend>
+      <label class="check is-on"><input type="checkbox" checked><span class="name">Has a preview</span><span class="count">1,771</span></label>
+      <label class="check"><input type="checkbox"><span class="name">Missing a cold replica</span><span class="count">46</span></label>
+      <label class="check"><input type="checkbox"><span class="name">Pinned</span><span class="count">12</span></label>
+    </fieldset>
+  </div>
+</aside>
+
+<div>
+  <form class="row-3 mb-3" role="search" action="/search">
+    <div class="input-wrap grow"><svg class="i"><use href="#i-search"/></svg><input class="input" type="search" name="q" value="{{ query }}" aria-label="Search query"></div>
+    <button class="btn btn-primary" type="submit">Search</button>
+  </form>
+
+  <div class="row-wrap mb-4">
+    <span class="t-sm t-2">Active</span>
+    <span class="chip is-on">Has a preview<button type="button" aria-label="Remove filter Has a preview"><svg class="i"><use href="#i-x"/></svg></button></span>
+    <span class="t-sm t-3">Nothing else is excluding results; every origin is included.</span>
+  </div>
+
+  <div class="spread mb-3">
+    <div><span class="t-h">{{ total }} results</span> <span class="t-sm t-2">for “{{ query }}” in {{ elapsed }} s, across items, captures and git threads</span></div>
+    <div class="row-3">
+      <a class="btn btn-sm btn-ghost" href="/search"><svg class="i"><use href="#i-star"/></svg>Save search</a>
+      <a class="btn btn-sm btn-ghost" href="/search"><svg class="i"><use href="#i-link"/></svg>RSS</a>
+      <label class="row t-sm t-2" for="sort">Sort <select class="select rw-w152" id="sort"><option>Relevance</option><option>Date captured</option><option>Date added</option><option>Size</option></select></label>
+      <div class="seg" role="group" aria-label="Layout"><button type="button" aria-pressed="true">List</button><button type="button" aria-pressed="false">Grid</button></div>
+    </div>
+  </div>
+
+  <article class="result o-ia-item">
+    <div class="thumb-box sm"><svg class="thumb"><use href="#th-audio"/></svg></div>
+    <div>
+      <h3><a href="/items/ia-gd1977-05-08">Grateful Dead live at <mark>Barton Hall</mark>, <mark>Cornell</mark> University, <mark>1977</mark>-05-08</a></h3>
+      <div class="where">archive.org/details/gratefuldead<span class="nw">1977-05-08</span></div>
+      <p class="snip">Recorded at Barton Hall, <mark>Cornell</mark> University, Ithaca NY on 8 May <mark>1977</mark>. Soundboard source, transferred from the master reels. Three sets, 22 FLAC files.</p>
+      <div class="meta"><span>Audio</span><span>Live Music Archive</span><span>1977</span><span>1.38 GiB, 22 files</span><span>Archived copy of an Internet Archive item</span></div>
+    </div>
+    <div class="side">
+      <span class="origin o-ia-item" tabindex="0" role="img" aria-label="Origin IA · item. Upstream archive.org/details/gratefuldead1977-05-08" data-tip="archive.org/details/gratefuldead1977-05-08">IA · item</span>
+      <span class="status s-ok"><svg class="i"><use href="#i-check"/></svg>verified</span>
+      <span class="t-xs t-3">3 of 3 replicas</span>
+    </div>
+  </article>
+
+  <article class="result o-ia-wayback">
+    <div class="thumb-box sm"><svg class="thumb"><use href="#th-web"/></svg></div>
+    <div>
+      <h3><a href="/web"><mark>Cornell</mark> '77: the show, the tapes, the legend</a></h3>
+      <div class="where">www.geocities.com/SunsetStrip/Palace/2210/cornell77.html</div>
+      <p class="snip">The <mark>Cornell</mark> show of May 8, <mark>1977</mark> is, for many fans, the best Dead show ever played. Here are the tape sources, the setlist and a few stories from people who were in Barton Hall that night.</p>
+      <div class="meta"><span>Web page</span><span>Personal web, 1996 to 2004</span><span>captured <span class="nw">1999-03-02</span> by the Internet Archive</span><span>4 captures of this URL</span></div>
+    </div>
+    <div class="side">
+      <span class="origin o-ia-wayback" tabindex="0" role="img" aria-label="Origin IA · wayback. Upstream web.archive.org/web/19990302160815/..." data-tip="web.archive.org/web/19990302160815/...">IA · wayback</span>
+      <span class="status s-ok"><svg class="i"><use href="#i-check"/></svg>verified</span>
+      <span class="t-xs t-3">3 of 3 replicas</span>
+    </div>
+  </article>
+
+  <article class="result o-crawl">
+    <div class="thumb-box sm"><svg class="thumb"><use href="#th-web"/></svg></div>
+    <div>
+      <h3><a href="/web">Tape notes: <mark>Cornell</mark> 5/8/<mark>77</mark> SBD</a></h3>
+      <div class="where">pixelpete.example.org/dead/cornell77.html</div>
+      <p class="snip">Notes on the <mark>Cornell</mark> soundboard transfer: which reels, which deck, and why disc two starts mid-song.</p>
+      <div class="meta"><span>Web page</span><span>Personal web, 1996 to 2004</span><span>captured <span class="nw">2026-11-02</span> by LocalWayback crawl</span><span>run cr_01JC4</span></div>
+    </div>
+    <div class="side">
+      <span class="origin o-crawl" tabindex="0" role="img" aria-label="Origin crawl. Upstream seed sd_01JBX · run cr_01JC4" data-tip="seed sd_01JBX · run cr_01JC4">crawl</span>
+      <span class="status s-none s-dash"><svg class="i"><use href="#i-minus"/></svg>not published</span>
+      <span class="t-xs t-3">2 of 3 replicas</span>
+    </div>
+  </article>
+
+  <article class="result o-upload">
+    <div class="thumb-box sm"><svg class="thumb"><use href="#th-doc"/></svg></div>
+    <div>
+      <h3><a href="/items/ia-gd1977-05-08">The Ithaca Times, 6 May <mark>1977</mark></a></h3>
+      <div class="where">uploaded by mara · ithaca-times-<span class="nw">1977-05-06</span>.pdf</div>
+      <p class="snip">…the Grateful Dead return to <mark>Barton Hall</mark> on Sunday, with tickets at $6.50 general admission. <mark>Cornell</mark> students…</p>
+      <div class="meta"><span>Document</span><span>Newspapers and clippings</span><span>1977</span><span>24 pages, 88 MiB</span><span>match in extracted text, page 7</span></div>
+    </div>
+    <div class="side">
+      <span class="origin o-upload">upload</span>
+      <span class="status s-none s-dash"><svg class="i"><use href="#i-minus"/></svg>not published</span>
+      <span class="t-xs t-3">3 of 3 replicas</span>
+    </div>
+  </article>
+
+  <article class="result o-warc">
+    <div class="thumb-box sm"><svg class="thumb"><use href="#th-warc"/></svg></div>
+    <div>
+      <h3><a href="/items/ia-gd1977-05-08">deadlists-2004.warc.gz</a> <span class="t-sm t-2">record 2,914</span></h3>
+      <div class="where">http://www.deadlists.com/lists/1977/05-08.txt</div>
+      <p class="snip">05/08/<mark>77</mark> Barton Hall, <mark>Cornell</mark> University, Ithaca NY. Set 1: New Minglewood Blues, Loser, El Paso, They Love Each Other…</p>
+      <div class="meta"><span>Web archive</span><span>Imported WARCs</span><span>captured <span class="nw">2004-06-11</span> by the original crawler</span><span>6,418 records</span></div>
+    </div>
+    <div class="side">
+      <span class="origin o-warc" tabindex="0" role="img" aria-label="Origin WARC. Upstream deadlists-2004.warc.gz" data-tip="deadlists-2004.warc.gz">WARC</span>
+      <span class="status s-none"><svg class="i"><use href="#i-clock"/></svg>not checked</span>
+      <span class="t-xs t-3">2 of 3 replicas</span>
+    </div>
+  </article>
+
+  <article class="result o-git">
+    <div class="thumb-box sm"><svg class="thumb"><use href="#th-git"/></svg></div>
+    <div>
+      <h3><a href="/git/github/nickg/static-bloom/issues/42">FLAC header rejected for <mark>Cornell</mark> <mark>1977</mark> disc 2 <span class="t-2">#12</span></a></h3>
+      <div class="where">forgejo.example.net/mrk/tapetrade-tools · issue, closed</div>
+      <p class="snip">ffmpeg reports an invalid STREAMINFO block on the <mark>Cornell</mark> <mark>1977</mark> soundboard files. The sample count is zero, so the header was never finalised…</p>
+      <div class="meta"><span>Code and threads</span><span>Software history</span><span>opened <span class="nw">2019-08-14</span></span><span>7 comments</span><span>snapshot <span class="nw">2026-11-28</span></span></div>
+    </div>
+    <div class="side">
+      <span class="origin o-git" tabindex="0" role="img" aria-label="Origin git. Upstream forgejo.example.net/mrk/tapetrade-tools/issues/12" data-tip="forgejo.example.net/mrk/tapetrade-tools/issues/12">git</span>
+      <span class="status s-none"><svg class="i"><use href="#i-clock"/></svg>not checked</span>
+      <span class="t-xs t-3">3 of 3 replicas</span>
+    </div>
+  </article>
+
+  <article class="result o-ia-item">
+    <div class="thumb-box sm"><svg class="thumb"><use href="#th-photo"/></svg></div>
+    <div>
+      <h3><a href="/items/ia-gd1977-05-08"><mark>Barton Hall</mark> setlist photograph, <mark>1977</mark></a></h3>
+      <div class="where">archive.org/download/gratefuldead<span class="nw">1977-05-08</span>/setlist.jpg</div>
+      <p class="snip">SHA-1 differs from the digest published by the Internet Archive. The downloaded bytes are quarantined and not served until a curator reviews them.</p>
+      <div class="meta"><span>Image</span><span>Live Music Archive</span><span>1977</span><span>6.4 MiB</span><span><a href="/admin">Open in fixity failures</a></span></div>
+    </div>
+    <div class="side">
+      <span class="origin o-ia-item" tabindex="0" role="img" aria-label="Origin IA · item. Upstream archive.org/details/gratefuldead1977-05-08" data-tip="archive.org/details/gratefuldead1977-05-08">IA · item</span>
+      <span class="status s-bad"><svg class="i"><use href="#i-x"/></svg>mismatch</span>
+      <span class="t-xs t-3">quarantined</span>
+    </div>
+  </article>
+
+  <nav class="pager" aria-label="Pagination">
+    <span>Showing 1 to 7 of 1,771</span>
+    <div class="row"><a class="btn btn-sm" aria-disabled="true" href="#"><svg class="i"><use href="#i-chev-l"/></svg>Previous</a><span class="page-size t-sm rw-pad-x2">Page 1 of 253</span><a class="btn btn-sm" href="#">Next<svg class="i"><use href="#i-chev-r"/></svg></a></div>
+  </nav>
+</div>
+
+</div>
+{% endblock %}

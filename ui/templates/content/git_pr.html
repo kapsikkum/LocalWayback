@@ -1,0 +1,166 @@
+{% extends "base.html" %}
+{% import "partials/ui.html" as ui %}
+{% block title %}PR #{{ pull.number }} · {{ pull.repo }} · LocalWayback{% endblock %}
+{% block content %}
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/git/github/{{ pull.owner }}/{{ pull.repo }}">{{ pull.owner }}/{{ pull.repo }}</a><span class="sep-dot"></span><span>Pull requests</span></nav>
+<div class="page-head">
+<div>
+<h1 class="t-title">{{ pull.title }} {% call ui::status(pull.state_kind, pull.state_label) %}</h1>
+<p class="lede"><span class="mono">{{ pull.owner }}/{{ pull.repo }}</span> · #{{ pull.number }} opened by <b>{{ pull.author }}</b> on {{ pull.opened }} · merged {{ pull.merged }} into <span class="mono">{{ pull.branch }}</span> · snapshot {{ pull.snapshot_date }}</p>
+</div>
+<div class="row"><a class="btn" href="/git/github/{{ pull.owner }}/{{ pull.repo }}"><svg class="i"><use href="#i-git-branch"/></svg>Repository at snapshot</a><a class="btn" href="#"><svg class="i"><use href="#i-external"/></svg>Original on GitHub</a></div>
+</div>
+<div class="cols-aside">
+<div class="stack">
+<div class="alert s-info-box"><svg class="i"><use href="#i-history"/></svg>
+<div><b>Rendered at capture time.</b> The Markdown source, the rendered HTML and the raw API payload are all stored. Rendering rules change; the record does not.</div>
+</div>
+<div class="tl">
+{% for ev in pull.events %}
+{% if ev.kind == "comment" %}
+<div class="tl-item"><span class="tl-dot"><svg class="i"><use href="#i-git-pr"/></svg></span>
+<div class="comment">
+<div class="comment-h"><span class="avatar">{{ ev.initial }}</span><b>{{ ev.actor }}</b><span class="t-3">{{ ev.when }}</span>{% if ev.status_kind != "" %}{% call ui::status(ev.status_kind, ev.status_label) %}{% endif %}</div>
+<div class="comment-b">
+<p>{{ ev.body }}</p>
+</div>
+</div>
+</div>
+{% else if ev.kind == "note" %}
+<div class="tl-item"><span class="tl-dot"><svg class="i"><use href="#i-file-text"/></svg></span>
+<div class="tl-note"><b>{{ ev.actor }}</b> {{ ev.body }}</div>
+</div>
+{% else if ev.kind == "review" %}
+<div class="tl-item"><span class="tl-dot"><svg class="i"><use href="#i-comment"/></svg></span>
+<div class="comment">
+<div class="comment-h"><span class="avatar">{{ ev.initial }}</span><b>{{ ev.actor }}</b><span class="t-3">{{ ev.when }}</span>{% if ev.status_kind != "" %}<span class="right">{% call ui::status(ev.status_kind, ev.status_label) %}</span>{% endif %}</div>
+<div class="comment-b">
+<p>{{ ev.body }}</p>
+{% if ev.attach_name != "" %}
+<div class="attach mt-3"><span class="thumb-box sm"><svg class="thumb" aria-hidden="true"><use href="#th-zine"/></svg></span>
+<div class="grow">
+<div class="fw-5">{{ ev.attach_name }}</div>
+<div class="t-xs t-3">{{ ev.attach_size }}</div>
+</div>
+{% call ui::status("ok", "archived") %}</div>
+{% endif %}
+</div>
+</div>
+</div>
+{% else %}
+<div class="tl-item"><span class="tl-dot s-ok-d"><svg class="i"><use href="#i-git-merge"/></svg></span>
+<div class="tl-note"><b>{{ ev.actor }}</b> merged commit <span class="sha">{{ pull.head_sha }}</span> into <span class="mono">{{ pull.branch }}</span> · {{ pull.merged }}</div>
+</div>
+{% endif %}
+{% endfor %}
+</div>
+<section class="panel">
+<div class="panel-h">
+<h2><svg class="i"><use href="#i-check"/></svg>Checks at merge time</h2>
+</div>
+<div class="panel-b stack">
+<div class="tbl-wrap">
+<table class="tbl">
+<thead>
+<tr>
+<th>Check</th>
+<th>Result</th>
+<th>Log</th>
+</tr>
+</thead>
+<tbody>
+{% for c in pull.checks %}
+<tr>
+<td>{{ c.name }}</td>
+<td>{% call ui::status(c.kind, c.label) %}</td>
+<td>{% if c.log_href != "" %}<a href="{{ c.log_href }}">{{ c.log }}</a>{% else %}<span class="t-3">{{ c.log }}</span>{% endif %}</td>
+</tr>
+{% endfor %}
+</tbody>
+</table>
+</div>
+</div>
+<div class="panel-f">CI logs are archived with the commit snapshot; the runner no longer exists.</div>
+</section>
+<section class="panel">
+<div class="panel-h">
+<h2><svg class="i"><use href="#i-file-text"/></svg>Files changed</h2>
+</div>
+<div class="panel-b stack">
+<div class="tbl-wrap">
+<table class="tbl">
+<thead>
+<tr>
+<th>File</th>
+<th class="num w-num">Additions</th>
+<th class="num w-num">Deletions</th>
+</tr>
+</thead>
+<tbody>
+{% for f in pull.files %}
+<tr>
+<td><span class="mono">{{ f.path }}</span></td>
+<td class="num w-num">+{{ f.add }}</td>
+<td class="num w-num">−{{ f.del }}</td>
+</tr>
+{% endfor %}
+</tbody>
+</table>
+</div>
+</div>
+</section>
+</div>
+<aside class="stack">
+<section class="panel">
+<div class="panel-h">
+<h2><svg class="i"><use href="#i-history"/></svg>Snapshot</h2>
+</div>
+<div class="panel-b stack">
+<dl class="kv">
+<dt>repository</dt>
+<dd><a href="/git/github/{{ pull.owner }}/{{ pull.repo }}">{{ pull.owner }}/{{ pull.repo }}</a></dd>
+<dt>base</dt>
+<dd><span class="mono">{{ pull.branch }} @ {{ pull.base_sha }}</span></dd>
+<dt>head</dt>
+<dd><span class="mono">{{ pull.author }}:jp2 @ {{ pull.head_sha }}</span></dd>
+<dt>commits</dt>
+<dd>3</dd>
+<dt>files</dt>
+<dd>{{ pull.files.len() }}</dd>
+<dt>captured</dt>
+<dd>{{ pull.snapshot_date }} 02:14 UTC</dd>
+<dt>raw payload</dt>
+<dd><a href="#">api/pulls/{{ pull.number }}.json</a></dd>
+</dl>
+</div>
+</section>
+<section class="panel">
+<div class="panel-h">
+<h2><svg class="i"><use href="#i-users"/></svg>Labels and people</h2>
+</div>
+<div class="panel-b stack">
+<div class="row-wrap">{% for l in pull.labels %}<span class="label {{ l.dot }}">{{ l.text }}</span>{% endfor %}</div>
+<dl class="kv">
+{% for p in pull.people %}
+<dt>{{ p.role }}</dt>
+<dd>{{ p.name }}</dd>
+{% endfor %}
+</dl>
+</div>
+</section>
+<section class="panel">
+<div class="panel-h">
+<h2><svg class="i"><use href="#i-link"/></svg>References</h2>
+</div>
+<div class="panel-b stack">
+<div class="stack-sm t-sm">
+{% for r in pull.refs %}
+<div><span class="mono">{{ r.number }}</span> — “{{ r.text }}” (issue, archived)</div>
+{% endfor %}
+<div class="hint">Two commits reference this PR in their messages; they are part of the repository snapshot.</div>
+</div>
+</div>
+</section>
+</aside>
+</div>
+{% endblock %}

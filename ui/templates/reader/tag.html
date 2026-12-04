@@ -1,0 +1,78 @@
+{% extends "base.html" %}
+{% block title %}year:1998 · LocalWayback{% endblock %}
+{% import "partials/ui.html" as ui %}
+{% block content %}
+
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/">Browse</a><span class="sep-dot"></span><span>Tags</span></nav>
+<div class="page-head">
+<div>
+<h1 class="t-title">Tag · <span class="mono">{{ tag.name }}</span></h1>
+<p class="lede">Faceted tag from the namespace <span class="mono">{{ tag.namespace }}</span>. Tags are normalised at ingest; this one was derived from capture timestamps and publication dates.</p>
+</div>
+<div class="row"><a class="btn" href="#"><svg class="i"><use href="#i-edit"/></svg>Rename or merge</a><a class="btn" href="#"><svg class="i"><use href="#i-arrow-r"/></svg>RSS</a></div>
+</div>
+<div class="cols-side">
+<aside class="stack">
+<section class="panel">
+<div class="panel-h">
+<h2><svg class="i"><use href="#i-filter"/></svg>Facets</h2>
+</div>
+<div class="panel-b facets">
+<div class="facet-h"><span>year</span><span class="t-xs">1998</span></div>
+<a class="check" href="#"><span class="name">1996</span><span class="count">812</span></a><a class="check" href="#"><span class="name">1997</span><span class="count">1,043</span></a><a class="check is-on" href="#"><span class="name">1998</span><span class="count">1,204</span></a><a class="check" href="#"><span class="name">1999</span><span class="count">967</span></a>
+<div class="facet-h"><span>source</span><span class="t-xs">1,204</span></div>
+<a class="check is-on" href="#"><span class="name">ia</span><span class="count">803</span></a><a class="check" href="#"><span class="name">crawl</span><span class="count">284</span></a><a class="check" href="#"><span class="name">upload</span><span class="count">117</span></a>
+<div class="facet-h"><span>format</span><span class="t-xs">1,204</span></div>
+<a class="check is-on" href="#"><span class="name">HTML</span><span class="count">621</span></a><a class="check" href="#"><span class="name">text</span><span class="count">312</span></a><a class="check" href="#"><span class="name">image</span><span class="count">188</span></a><a class="check" href="#"><span class="name">software</span><span class="count">83</span></a>
+<div class="facet-h"><span>medium</span><span class="t-xs">1,204</span></div>
+<a class="check" href="#"><span class="name">web</span><span class="count">610</span></a><a class="check" href="#"><span class="name">print</span><span class="count">311</span></a><a class="check" href="#"><span class="name">disk</span><span class="count">283</span></a></div>
+<div class="panel-f">Facet counts respect the current search, not the whole archive.</div>
+</section>
+</aside>
+<div class="stack-lg">
+<section class="panel">
+<div class="panel-h">
+<h2><svg class="i"><use href="#i-tag"/></svg>1,204 items tagged year:1998</h2>
+</div>
+<div class="panel-b stack">
+<div class="row-wrap mb-4"><span class="chip is-on">year:1998<button type="button" aria-label="Remove"><svg class="i"><use href="#i-x"/></svg></button></span><a class="chip" href="#"><span class="ns">source:</span>ia</a><a class="chip" href="#"><span class="ns">format:</span>HTML</a><span class="grow"></span><span class="t-xs t-3">sorted by added, newest first</span></div>
+<article class="result o-crawl tabbed"><span class="thumb-box sm"><svg class="thumb" aria-hidden="true"><use href="#th-zine"/></svg></span>
+<div>
+<h3><a href="/items/ia-gd1977-05-08">The Static Bloom, issue 7</a></h3>
+<div class="where">staticbloom.example/pages/issue7.html</div>
+<div class="snip">Poetry, record reviews and a long argument about photocopier toner. Captured with its images and the original CSS.</div>
+<div class="meta"><span>84 files</span><span>12.4 MiB</span><span>crawl · 2026-10-14</span></div>
+</div>
+<div class="side"><span class="origin o-crawl" data-tip="captured by the local crawler">crawl</span><span class="t-xs t-3">2 days ago</span></div>
+</article><article class="result o-ia-item tabbed"><span class="thumb-box sm"><svg class="thumb" aria-hidden="true"><use href="#th-doc"/></svg></span>
+<div>
+<h3><a href="/items/ia-gd1977-05-08">nightowl-bbs-1997.iso</a></h3>
+<div class="where">archive.org/details/nightowl-bbs-1997</div>
+<div class="snip">Disk image of Night Owl BBS, version 4.2. Includes the sysop's ANSI login screens.</div>
+<div class="meta"><span>1 file</span><span>688 MiB</span><span>IA · item · verified</span></div>
+</div>
+<div class="side"><span class="origin o-ia-item" data-tip="downloaded from an Internet Archive item">IA · item</span><span class="t-xs t-3">6 days ago</span></div>
+</article><article class="result o-warc tabbed"><span class="thumb-box sm"><svg class="thumb" aria-hidden="true"><use href="#th-warc"/></svg></span>
+<div>
+<h3><a href="/web">gopher.uvm.edu menu capture</a></h3>
+<div class="where">gopher.uvm.edu/1/info</div>
+<div class="snip">Gopher menu with 41 links. Imported from an operator-supplied WARC; 38 of 41 targets archived.</div>
+<div class="meta"><span>3 records</span><span>184 KiB</span><span>WARC · 1998-03-11</span></div>
+</div>
+<div class="side"><span class="origin o-warc" data-tip="imported from a WARC file">WARC</span><span class="t-xs t-3">1 week ago</span></div>
+</article>
+<div class="pager"><span class="page-size">Showing 1–3 of 1,204</span><span class="row"><a class="btn btn-sm" href="#" aria-disabled="true">Previous</a><a class="btn btn-sm" href="#">Next</a></span></div>
+</div>
+<div class="panel-f">Tag pages are public when every item on them is public; a private item never leaks through a count.</div>
+</section>
+<section class="panel">
+<div class="panel-h">
+<h2><svg class="i"><use href="#i-tag-ns"/></svg>Co-occurring tags</h2>
+</div>
+<div class="panel-b stack">
+<div class="row-wrap"><a class="chip" href="#"><span class="ns">topic:</span>bbs<span class="count t-3">418</span></a><a class="chip" href="#"><span class="ns">format:</span>HTML<span class="count t-3">621</span></a><a class="chip" href="#"><span class="ns">medium:</span>web<span class="count t-3">610</span></a><a class="chip" href="#"><span class="ns">lang:</span>en<span class="count t-3">1,180</span></a><a class="chip" href="#"><span class="ns">license:</span>unknown<span class="count t-3">902</span></a><a class="chip" href="#"><span class="ns">collection:</span>small-web<span class="count t-3">1,204</span></a></div>
+</div>
+</section>
+</div>
+</div>
+{% endblock %}

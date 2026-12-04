@@ -1,0 +1,180 @@
+{% extends "base.html" %}
+{% block title %}Wayback captures · LocalWayback{% endblock %}
+{% import "partials/ui.html" as ui %}
+{% block content %}
+
+
+<div class="crumbs"><a href="/">Archive</a><svg class="i"><use href="#i-chev-r"/></svg><a href="/web">Web captures</a><svg class="i"><use href="#i-chev-r"/></svg><span class="mono">geocities.com</span></div>
+
+<div class="page-head">
+  <div class="grow">
+    <h1 class="t-title">{{ capture.title }}</h1>
+    <p class="lede mono rw-fs13">{{ capture.url }}</p>
+  </div>
+  <form class="row rw-w560" role="search" action="/web">
+    <div class="input-wrap grow"><svg class="i"><use href="#i-globe"/></svg><input class="input" type="text" value="{{ capture.url }}" aria-label="URL to look up"></div>
+    <button class="btn btn-primary" type="submit">Look up</button>
+  </form>
+</div>
+
+<section class="panel mb-6" aria-labelledby="h-time">
+  <div class="panel-h">
+    <h2 id="h-time"><svg class="i"><use href="#i-clock"/></svg>Captures of this URL <span class="mono t-xs t-3">37</span></h2>
+    <div class="legend">
+      <span class="o-ia-wayback"><i class="sw"></i>IA · wayback, captured by the Internet Archive: 31</span>
+      <span class="o-crawl"><i class="sw"></i>crawl, captured by this server: 6</span>
+    </div>
+  </div>
+  <div class="panel-b">
+    <div class="histo" role="group" aria-label="Captures per year, 1996 to 2026">
+      <!-- 1px gap stacks; 12px per capture -->
+      <a class="col" href="#" aria-label="1996, no captures"></a>
+      <a class="col" href="#" aria-label="1997, 1 capture"><i class="o-ia-wayback rw-h12"></i></a>
+      <a class="col is-sel" href="#" aria-label="1998, 6 captures, selected"><i class="o-ia-wayback rw-h72"></i></a>
+      <a class="col" href="#" aria-label="1999, 4 captures"><i class="o-ia-wayback rw-h48"></i></a>
+      <a class="col" href="#" aria-label="2000, 4 captures"><i class="o-ia-wayback rw-h48"></i></a>
+      <a class="col" href="#" aria-label="2001, 3 captures"><i class="o-ia-wayback rw-h36"></i></a>
+      <a class="col" href="#" aria-label="2002, 3 captures"><i class="o-ia-wayback rw-h36"></i></a>
+      <a class="col" href="#" aria-label="2003, 2 captures"><i class="o-ia-wayback rw-h24"></i></a>
+      <a class="col" href="#" aria-label="2004, 2 captures"><i class="o-ia-wayback rw-h24"></i></a>
+      <a class="col" href="#" aria-label="2005, 1 capture"><i class="o-ia-wayback rw-h12"></i></a>
+      <a class="col" href="#" aria-label="2006, 1 capture"><i class="o-ia-wayback rw-h12"></i></a>
+      <a class="col" href="#" aria-label="2007, 1 capture"><i class="o-ia-wayback rw-h12"></i></a>
+      <a class="col" href="#" aria-label="2008, no captures"></a>
+      <a class="col" href="#" aria-label="2009, 1 capture"><i class="o-ia-wayback rw-h12"></i></a>
+      <a class="col" href="#" aria-label="2010, no captures"></a>
+      <a class="col" href="#" aria-label="2011, 1 capture"><i class="o-ia-wayback rw-h12"></i></a>
+      <a class="col" href="#" aria-label="2012, no captures"></a>
+      <a class="col" href="#" aria-label="2013, no captures"></a>
+      <a class="col" href="#" aria-label="2014, 1 capture"><i class="o-ia-wayback rw-h12"></i></a>
+      <a class="col" href="#" aria-label="2015, no captures"></a>
+      <a class="col" href="#" aria-label="2016, no captures"></a>
+      <a class="col" href="#" aria-label="2017, no captures"></a>
+      <a class="col" href="#" aria-label="2018, no captures"></a>
+      <a class="col" href="#" aria-label="2019, no captures"></a>
+      <a class="col" href="#" aria-label="2020, no captures"></a>
+      <a class="col" href="#" aria-label="2021, no captures"></a>
+      <a class="col" href="#" aria-label="2022, no captures"></a>
+      <a class="col" href="#" aria-label="2023, no captures"></a>
+      <a class="col" href="#" aria-label="2024, no captures"></a>
+      <a class="col" href="#" aria-label="2025, no captures"></a>
+      <a class="col" href="#" aria-label="2026, 6 local crawl captures"><i class="o-crawl rw-h72"></i></a>
+    </div>
+    <div class="histo-axis" aria-hidden="true">
+      <span>1996</span><span>97</span><span class="sel">1998</span><span>99</span><span>2000</span><span>01</span><span>02</span><span>03</span><span>04</span><span>2005</span><span>06</span><span>07</span><span>08</span><span>09</span><span>2010</span><span>11</span><span>12</span><span>13</span><span>14</span><span>2015</span><span>16</span><span>17</span><span>18</span><span>19</span><span>2020</span><span>21</span><span>22</span><span>23</span><span>24</span><span>25</span><span>2026</span>
+    </div>
+  </div>
+</section>
+
+<div class="cols-aside">
+<div>
+
+  <div class="replay-bar o-ia-wayback" role="region" aria-label="Replay banner">
+    <div>
+      <div class="row-3 rw-wrap">
+        <span class="origin lg o-ia-wayback" tabindex="0" role="img" aria-label="Origin IA · wayback. Upstream web.archive.org/web/19981114114702/http://www.geocities.com/..." data-tip="web.archive.org/web/19981114114702/http://www.geocities.com/...">IA · wayback</span>
+        <span class="what">Captured by {{ capture.captured_by }} on <span class="nw">{{ capture.timestamp }}</span> UTC</span>
+      </div>
+      <div class="url">Original URL: {{ capture.url }}</div>
+    </div>
+    <div class="row">
+      <a class="btn btn-sm" href="#"><svg class="i"><use href="#i-chev-l"/></svg><span class="nw">1998-09-02</span></a>
+      <a class="btn btn-sm" href="#"><span class="nw">1999-02-11</span><svg class="i"><use href="#i-chev-r"/></svg></a>
+      <a class="btn btn-sm" href="#"><svg class="i"><use href="#i-file"/></svg>Raw</a>
+    </div>
+  </div>
+  <div class="replay-sub o-ia-wayback">
+    <span>Archived copy, not the live page</span>
+    <span class="status s-ok"><svg class="i"><use href="#i-check"/></svg>verified</span>
+    <span>payload digest matches the IA CDX line</span>
+    <span class="mono">200 · text/html · 14.2 KiB</span>
+    <span>Imported <span class="nw">2026-10-19</span> by <span class="mono">ia_cdx_ingest</span></span>
+  </div>
+  <div class="replay-frame">
+    <div class="p90">
+      <h1>Welcome to Pixel Pete's Homepage!!!</h1>
+      <p class="sub">Your source for fonts, Dead tapes and cool links since 1996</p>
+      <div class="construction"></div>
+      <table class="layout"><tr>
+        <td class="nav">
+          <b>Menu</b>
+          <ul>
+            <li><a href="#">My Fonts</a></li>
+            <li><a href="#">Tape Trading</a></li>
+            <li><a href="#">Cornell '77</a></li>
+            <li><a href="#">Cool Links</a></li>
+            <li><a href="#">Sign my Guestbook</a></li>
+          </ul>
+          <p class="small mt-3">Best viewed with Netscape Navigator 4.0 at 800x600</p>
+        </td>
+        <td>
+          <h2>What's new</h2>
+          <p><b>11/12/98</b> Added 14 new fonts to the <a href="#">font page</a>. Thanks to everyone who emailed!</p>
+          <p class="mt-2"><b>10/30/98</b> Finally got the Cornell 5/8/77 show up. It's a big file so be patient.</p>
+          <hr>
+          <div class="rw-flex-center">
+            <span class="gif-missing">Image not archived<br>/gifs/dance.gif</span>
+            <div>
+              <p>You are visitor number</p>
+              <p class="mt-1"><span class="counter">004471</span></p>
+            </div>
+            <span class="gif-missing">Image not archived<br>/gifs/netscape_now.gif</span>
+          </div>
+        </td>
+      </tr></table>
+      <hr>
+      <p class="small rw-center">This page is part of the <a href="#">SiliconValley/Lakes Web Ring</a>. Copyright 1998 Pete. Email me at <a href="#">pete@example.com</a></p>
+    </div>
+  </div>
+  <div class="row-wrap t-xs t-3 mt-2">
+    <svg class="i"><use href="#i-lock"/></svg>
+    <span>Sandboxed replay: scripts run in an isolated frame, cookies are stripped, links are rewritten to /web/19981114114702/. 2 assets were never archived and show a placeholder.</span>
+  </div>
+
+</div>
+
+<aside class="stack" aria-label="Capture picker">
+
+  <section class="panel">
+    <div class="panel-h">
+      <h2><svg class="i"><use href="#i-calendar"/></svg>November 1998</h2>
+      <div class="row"><a class="btn btn-sm btn-ghost" href="#" aria-label="October 1998"><svg class="i"><use href="#i-chev-l"/></svg></a><a class="btn btn-sm btn-ghost" href="#" aria-label="December 1998"><svg class="i"><use href="#i-chev-r"/></svg></a></div>
+    </div>
+    <div class="panel-b">
+      <div class="cal" role="grid" aria-label="Captures in November 1998">
+        <span class="dow">Su</span><span class="dow">Mo</span><span class="dow">Tu</span><span class="dow">We</span><span class="dow">Th</span><span class="dow">Fr</span><span class="dow">Sa</span>
+        <span class="d">1</span><span class="d">2</span><a class="d o-ia-wayback" href="#" aria-label="3 November, 1 capture">3<small>1</small></a><span class="d">4</span><span class="d">5</span><span class="d">6</span><span class="d">7</span>
+        <span class="d">8</span><span class="d">9</span><span class="d">10</span><span class="d">11</span><span class="d">12</span><span class="d">13</span><a class="d o-ia-wayback is-sel" href="#" aria-label="14 November, 2 captures, selected" aria-current="date">14<small>2</small></a>
+        <span class="d">15</span><span class="d">16</span><span class="d">17</span><span class="d">18</span><span class="d">19</span><span class="d">20</span><span class="d">21</span>
+        <span class="d">22</span><span class="d">23</span><span class="d">24</span><span class="d">25</span><span class="d">26</span><span class="d">27</span><span class="d">28</span>
+        <span class="d">29</span><span class="d">30</span>
+      </div>
+    </div>
+    <div class="panel-f">3 captures this month, all by the Internet Archive.</div>
+  </section>
+
+  <section class="panel">
+    <div class="panel-h"><h2><svg class="i"><use href="#i-list"/></svg><span>On <span class="nw">1998-11-14</span></span></h2></div>
+    <table class="tbl">
+      <tbody>
+        <tr class="is-selected"><td class="mono">11:47:02</td><td><span class="origin o-ia-wayback">IA · wayback</span></td><td class="mono t-xs">200</td><td class="num">14.2 KiB</td></tr>
+        <tr><td class="mono">20:13:55</td><td><span class="origin o-ia-wayback">IA · wayback</span></td><td class="mono t-xs">200</td><td class="num">14.2 KiB</td></tr>
+      </tbody>
+    </table>
+    <div class="panel-f">The second capture has an identical digest and is stored as a revisit record.</div>
+  </section>
+
+  <section class="panel">
+    <div class="panel-h"><h2><svg class="i"><use href="#i-network"/></svg>Captured here too</h2></div>
+    <div class="panel-b stack-sm">
+      <div class="tabbed o-crawl note-tab">
+        <div class="spread"><span class="origin o-crawl">crawl</span><span class="mono t-xs"><span class="nw">2026-11-02 03:12</span></span></div>
+        <div class="t-sm mt-1">pixelpete.example.org/ is the same site today, 2,000 pages. <a href="#">Replay it</a></div>
+      </div>
+      <div class="t-xs t-3">Memento: <a class="mono" href="#">/web/timemap/http://www.geocities.com/…</a></div>
+    </div>
+  </section>
+
+</aside>
+</div>
+{% endblock %}

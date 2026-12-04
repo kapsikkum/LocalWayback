@@ -1,0 +1,165 @@
+{% extends "base.html" %}
+{% block title %}Grateful Dead live at Barton Hall · LocalWayback{% endblock %}
+{% import "partials/ui.html" as ui %}
+{% block content %}
+
+
+<div class="crumbs"><a href="/">Archive</a><svg class="i"><use href="#i-chev-r"/></svg><a href="/search">Live Music Archive</a><svg class="i"><use href="#i-chev-r"/></svg><span class="mono">gratefuldead<span class="nw">1977-05-08</span></span></div>
+
+<div class="page-head">
+  <div class="grow">
+    <h1 class="t-title rw-max34">{{ item.title }}</h1>
+    <div class="row-wrap mt-3">
+      <span class="origin lg o-ia-item" tabindex="0" role="img" aria-label="Origin IA · item. Upstream archive.org/details/gratefuldead1977-05-08" data-tip="archive.org/details/gratefuldead1977-05-08">IA · item</span>
+      <span class="status lg s-ok"><svg class="i"><use href="#i-check"/></svg>verified</span>
+      <span class="t-sm t-2">Archived copy. Original: <a href="{{ item.original_url }}" rel="noopener noreferrer">{{ item.original_label }}</a> <svg class="i i-inline"><use href="#i-external"/></svg></span>
+    </div>
+  </div>
+  <div class="row">
+    <button class="btn" type="button"><svg class="i"><use href="#i-pin"/></svg>Pin</button>
+    <button class="btn" type="button"><svg class="i"><use href="#i-archive"/></svg>Export BagIt</button>
+    <details class="menu">
+      <summary class="btn btn-primary"><svg class="i"><use href="#i-download"/></svg>Download<svg class="i"><use href="#i-chev-d"/></svg></summary>
+      <div class="menu-list" role="menu">
+        <a href="#" role="menuitem"><svg class="i"><use href="#i-file"/></svg>Selected file, FLAC, 48.2 MiB</a>
+        <a href="#" role="menuitem"><svg class="i"><use href="#i-archive"/></svg>All 22 files as zip, with PROVENANCE.json</a>
+      </div>
+    </details>
+  </div>
+</div>
+
+<div class="cols-aside">
+<div class="stack-lg">
+
+  <section class="panel" aria-label="Preview">
+    <div class="panel-h"><h2><svg class="i"><use href="#i-music"/></svg>Preview</h2><span class="t-xs t-3 mono">derived from the FLAC, regenerable</span></div>
+    <div class="panel-b stack">
+      <div class="row-3">
+        <button class="btn btn-primary" type="button" aria-label="Play"><svg class="i"><use href="#i-play"/></svg>Play</button>
+        <div class="grow"><div class="t-h">Jack Straw</div><div class="t-xs t-3">Disc 1, track 5 · gd<span class="nw">1977-05-08</span>d1t05.flac</div></div>
+        <span class="t-num t-2">01:34 / 05:48</span>
+      </div>
+      <svg class="wave rw-wave" viewBox="0 0 840 60" preserveAspectRatio="none" role="img" aria-label="Waveform of the selected track, played to 27 percent"><rect x="0" y="14.0" width="3" height="32" rx="1" class="played"/><rect x="6" y="16.0" width="3" height="28" rx="1" class="played"/><rect x="12" y="19.0" width="3" height="22" rx="1" class="played"/><rect x="18" y="16.0" width="3" height="28" rx="1" class="played"/><rect x="24" y="20.5" width="3" height="19" rx="1" class="played"/><rect x="30" y="21.0" width="3" height="18" rx="1" class="played"/><rect x="36" y="20.5" width="3" height="19" rx="1" class="played"/><rect x="42" y="19.5" width="3" height="21" rx="1" class="played"/><rect x="48" y="23.0" width="3" height="14" rx="1" class="played"/><rect x="54" y="22.0" width="3" height="16" rx="1" class="played"/><rect x="60" y="22.5" width="3" height="15" rx="1" class="played"/><rect x="66" y="19.5" width="3" height="21" rx="1" class="played"/><rect x="72" y="24.0" width="3" height="12" rx="1" class="played"/><rect x="78" y="20.0" width="3" height="20" rx="1" class="played"/><rect x="84" y="23.0" width="3" height="14" rx="1" class="played"/><rect x="90" y="21.0" width="3" height="18" rx="1" class="played"/><rect x="96" y="21.0" width="3" height="18" rx="1" class="played"/><rect x="102" y="18.5" width="3" height="23" rx="1" class="played"/><rect x="108" y="21.5" width="3" height="17" rx="1" class="played"/><rect x="114" y="23.0" width="3" height="14" rx="1" class="played"/><rect x="120" y="26.0" width="3" height="8" rx="1" class="played"/><rect x="126" y="24.5" width="3" height="11" rx="1" class="played"/><rect x="132" y="24.5" width="3" height="11" rx="1" class="played"/><rect x="138" y="26.0" width="3" height="8" rx="1" class="played"/><rect x="144" y="28.0" width="3" height="4" rx="1" class="played"/><rect x="150" y="28.5" width="3" height="3" rx="1" class="played"/><rect x="156" y="28.5" width="3" height="3" rx="1" class="played"/><rect x="162" y="28.0" width="3" height="4" rx="1" class="played"/><rect x="168" y="28.0" width="3" height="4" rx="1" class="played"/><rect x="174" y="26.5" width="3" height="7" rx="1" class="played"/><rect x="180" y="28.0" width="3" height="4" rx="1" class="played"/><rect x="186" y="25.0" width="3" height="10" rx="1" class="played"/><rect x="192" y="21.0" width="3" height="18" rx="1" class="played"/><rect x="198" y="18.5" width="3" height="23" rx="1" class="played"/><rect x="204" y="16.0" width="3" height="28" rx="1" class="played"/><rect x="210" y="12.5" width="3" height="35" rx="1" class="played"/><rect x="216" y="16.0" width="3" height="28" rx="1" class="played"/><rect x="222" y="16.0" width="3" height="28" rx="1" class="played"/><rect x="228" y="20.0" width="3" height="20" rx="1" class="rest"/><rect x="234" y="17.0" width="3" height="26" rx="1" class="rest"/><rect x="240" y="16.0" width="3" height="28" rx="1" class="rest"/><rect x="246" y="20.0" width="3" height="20" rx="1" class="rest"/><rect x="252" y="20.0" width="3" height="20" rx="1" class="rest"/><rect x="258" y="17.0" width="3" height="26" rx="1" class="rest"/><rect x="264" y="16.0" width="3" height="28" rx="1" class="rest"/><rect x="270" y="20.0" width="3" height="20" rx="1" class="rest"/><rect x="276" y="15.5" width="3" height="29" rx="1" class="rest"/><rect x="282" y="20.5" width="3" height="19" rx="1" class="rest"/><rect x="288" y="17.0" width="3" height="26" rx="1" class="rest"/><rect x="294" y="12.5" width="3" height="35" rx="1" class="rest"/><rect x="300" y="10.0" width="3" height="40" rx="1" class="rest"/><rect x="306" y="7.5" width="3" height="45" rx="1" class="rest"/><rect x="312" y="8.0" width="3" height="44" rx="1" class="rest"/><rect x="318" y="11.0" width="3" height="38" rx="1" class="rest"/><rect x="324" y="11.5" width="3" height="37" rx="1" class="rest"/><rect x="330" y="10.0" width="3" height="40" rx="1" class="rest"/><rect x="336" y="10.0" width="3" height="40" rx="1" class="rest"/><rect x="342" y="11.5" width="3" height="37" rx="1" class="rest"/><rect x="348" y="11.0" width="3" height="38" rx="1" class="rest"/><rect x="354" y="15.5" width="3" height="29" rx="1" class="rest"/><rect x="360" y="15.5" width="3" height="29" rx="1" class="rest"/><rect x="366" y="19.5" width="3" height="21" rx="1" class="rest"/><rect x="372" y="21.0" width="3" height="18" rx="1" class="rest"/><rect x="378" y="18.0" width="3" height="24" rx="1" class="rest"/><rect x="384" y="21.0" width="3" height="18" rx="1" class="rest"/><rect x="390" y="18.0" width="3" height="24" rx="1" class="rest"/><rect x="396" y="15.5" width="3" height="29" rx="1" class="rest"/><rect x="402" y="15.5" width="3" height="29" rx="1" class="rest"/><rect x="408" y="18.5" width="3" height="23" rx="1" class="rest"/><rect x="414" y="18.5" width="3" height="23" rx="1" class="rest"/><rect x="420" y="16.5" width="3" height="27" rx="1" class="rest"/><rect x="426" y="19.0" width="3" height="22" rx="1" class="rest"/><rect x="432" y="20.0" width="3" height="20" rx="1" class="rest"/><rect x="438" y="23.0" width="3" height="14" rx="1" class="rest"/><rect x="444" y="20.0" width="3" height="20" rx="1" class="rest"/><rect x="450" y="16.5" width="3" height="27" rx="1" class="rest"/><rect x="456" y="12.5" width="3" height="35" rx="1" class="rest"/><rect x="462" y="11.0" width="3" height="38" rx="1" class="rest"/><rect x="468" y="10.5" width="3" height="39" rx="1" class="rest"/><rect x="474" y="14.0" width="3" height="32" rx="1" class="rest"/><rect x="480" y="13.5" width="3" height="33" rx="1" class="rest"/><rect x="486" y="11.0" width="3" height="38" rx="1" class="rest"/><rect x="492" y="8.5" width="3" height="43" rx="1" class="rest"/><rect x="498" y="12.5" width="3" height="35" rx="1" class="rest"/><rect x="504" y="17.0" width="3" height="26" rx="1" class="rest"/><rect x="510" y="21.0" width="3" height="18" rx="1" class="rest"/><rect x="516" y="16.5" width="3" height="27" rx="1" class="rest"/><rect x="522" y="20.5" width="3" height="19" rx="1" class="rest"/><rect x="528" y="21.5" width="3" height="17" rx="1" class="rest"/><rect x="534" y="21.5" width="3" height="17" rx="1" class="rest"/><rect x="540" y="17.0" width="3" height="26" rx="1" class="rest"/><rect x="546" y="21.0" width="3" height="18" rx="1" class="rest"/><rect x="552" y="24.0" width="3" height="12" rx="1" class="rest"/><rect x="558" y="21.0" width="3" height="18" rx="1" class="rest"/><rect x="564" y="25.5" width="3" height="9" rx="1" class="rest"/><rect x="570" y="27.5" width="3" height="5" rx="1" class="rest"/><rect x="576" y="27.5" width="3" height="5" rx="1" class="rest"/><rect x="582" y="23.0" width="3" height="14" rx="1" class="rest"/><rect x="588" y="26.0" width="3" height="8" rx="1" class="rest"/><rect x="594" y="26.0" width="3" height="8" rx="1" class="rest"/><rect x="600" y="27.0" width="3" height="6" rx="1" class="rest"/><rect x="606" y="23.0" width="3" height="14" rx="1" class="rest"/><rect x="612" y="21.0" width="3" height="18" rx="1" class="rest"/><rect x="618" y="20.5" width="3" height="19" rx="1" class="rest"/><rect x="624" y="21.0" width="3" height="18" rx="1" class="rest"/><rect x="630" y="23.0" width="3" height="14" rx="1" class="rest"/><rect x="636" y="20.5" width="3" height="19" rx="1" class="rest"/><rect x="642" y="24.0" width="3" height="12" rx="1" class="rest"/><rect x="648" y="23.0" width="3" height="14" rx="1" class="rest"/><rect x="654" y="25.0" width="3" height="10" rx="1" class="rest"/><rect x="660" y="26.5" width="3" height="7" rx="1" class="rest"/><rect x="666" y="27.0" width="3" height="6" rx="1" class="rest"/><rect x="672" y="28.5" width="3" height="3" rx="1" class="rest"/><rect x="678" y="28.0" width="3" height="4" rx="1" class="rest"/><rect x="684" y="28.5" width="3" height="3" rx="1" class="rest"/><rect x="690" y="28.5" width="3" height="3" rx="1" class="rest"/><rect x="696" y="28.5" width="3" height="3" rx="1" class="rest"/><rect x="702" y="28.5" width="3" height="3" rx="1" class="rest"/><rect x="708" y="25.5" width="3" height="9" rx="1" class="rest"/><rect x="714" y="25.0" width="3" height="10" rx="1" class="rest"/><rect x="720" y="23.5" width="3" height="13" rx="1" class="rest"/><rect x="726" y="21.0" width="3" height="18" rx="1" class="rest"/><rect x="732" y="23.5" width="3" height="13" rx="1" class="rest"/><rect x="738" y="19.5" width="3" height="21" rx="1" class="rest"/><rect x="744" y="20.5" width="3" height="19" rx="1" class="rest"/><rect x="750" y="20.5" width="3" height="19" rx="1" class="rest"/><rect x="756" y="20.5" width="3" height="19" rx="1" class="rest"/><rect x="762" y="18.0" width="3" height="24" rx="1" class="rest"/><rect x="768" y="15.5" width="3" height="29" rx="1" class="rest"/><rect x="774" y="18.0" width="3" height="24" rx="1" class="rest"/><rect x="780" y="14.5" width="3" height="31" rx="1" class="rest"/><rect x="786" y="15.0" width="3" height="30" rx="1" class="rest"/><rect x="792" y="17.0" width="3" height="26" rx="1" class="rest"/><rect x="798" y="13.0" width="3" height="34" rx="1" class="rest"/><rect x="804" y="8.5" width="3" height="43" rx="1" class="rest"/><rect x="810" y="4.5" width="3" height="51" rx="1" class="rest"/><rect x="816" y="6.5" width="3" height="47" rx="1" class="rest"/><rect x="822" y="5.0" width="3" height="50" rx="1" class="rest"/><rect x="828" y="5.5" width="3" height="49" rx="1" class="rest"/><rect x="834" y="6.0" width="3" height="48" rx="1" class="rest"/></svg>
+    </div>
+  </section>
+
+  <section class="panel" aria-label="Files">
+    <div class="panel-h"><h2><svg class="i"><use href="#i-list"/></svg>Files <span class="mono t-xs t-3">22</span></h2>
+      <span class="t-xs t-3">Each file is checked against the digests the Internet Archive publishes</span></div>
+    <div class="tbl-wrap">
+    <table class="tbl o-ia-item">
+      <thead><tr><th class="rw-col-edge"></th><th>File</th><th>Format</th><th class="num">Size</th><th>Upstream digests</th><th>Replicas</th></tr></thead>
+      <tbody>
+        <tr><td class="tab-cell"></td><td><a href="#">gd<span class="nw">1977-05-08</span>d1t01.flac</a><span class="sub">New Minglewood Blues, 5:41</span></td><td>FLAC</td><td class="num">48.2 MiB</td><td><span class="status s-ok"><svg class="i"><use href="#i-check"/></svg>verified</span></td><td class="t-xs t-2">3 of 3</td></tr>
+        <tr><td class="tab-cell"></td><td><a href="#">gd<span class="nw">1977-05-08</span>d1t02.flac</a><span class="sub">Loser, 7:12</span></td><td>FLAC</td><td class="num">61.0 MiB</td><td><span class="status s-ok"><svg class="i"><use href="#i-check"/></svg>verified</span></td><td class="t-xs t-2">3 of 3</td></tr>
+        <tr><td class="tab-cell"></td><td><a href="#">gd<span class="nw">1977-05-08</span>d1t03.flac</a><span class="sub">El Paso, 4:27</span></td><td>FLAC</td><td class="num">37.9 MiB</td><td><span class="status s-ok"><svg class="i"><use href="#i-check"/></svg>verified</span></td><td class="t-xs t-2">3 of 3</td></tr>
+        <tr><td class="tab-cell"></td><td><a href="#">gd<span class="nw">1977-05-08</span>d1t04.flac</a><span class="sub">They Love Each Other, 7:03</span></td><td>FLAC</td><td class="num">59.6 MiB</td><td><span class="status s-ok"><svg class="i"><use href="#i-check"/></svg>verified</span></td><td class="t-xs t-2">3 of 3</td></tr>
+        <tr class="is-selected"><td class="tab-cell"></td><td><a href="#">gd<span class="nw">1977-05-08</span>d1t05.flac</a><span class="sub">Jack Straw, 5:48, selected</span></td><td>FLAC</td><td class="num">48.2 MiB</td><td><span class="status s-ok"><svg class="i"><use href="#i-check"/></svg>verified</span></td><td class="t-xs t-2">3 of 3</td></tr>
+        <tr><td class="tab-cell"></td><td><a href="#">gd<span class="nw">1977-05-08</span>d1t06.flac</a><span class="sub">Deal, 5:34</span></td><td>FLAC</td><td class="num">46.1 MiB</td><td><span class="status s-ok"><svg class="i"><use href="#i-check"/></svg>verified</span></td><td class="t-xs t-2">3 of 3</td></tr>
+        <tr><td class="tab-cell"></td><td><a href="#">gratefuldead<span class="nw">1977-05-08</span>_meta.xml</a><span class="sub">IA metadata, generated by IA</span></td><td>XML</td><td class="num">9.4 KiB</td><td><span class="status s-none s-dash"><svg class="i"><use href="#i-minus"/></svg>not published</span></td><td class="t-xs t-2">3 of 3</td></tr>
+        <tr><td class="tab-cell"></td><td><a href="#">gratefuldead<span class="nw">1977-05-08</span>_files.xml</a><span class="sub">IA file list, generated by IA</span></td><td>XML</td><td class="num">17.8 KiB</td><td><span class="status s-none s-dash"><svg class="i"><use href="#i-minus"/></svg>not published</span></td><td class="t-xs t-2">3 of 3</td></tr>
+      </tbody>
+    </table>
+    </div>
+    <div class="panel-f spread"><span>Showing 8 of 22 files</span><a href="#">Show all files</a></div>
+  </section>
+
+  <section class="panel">
+    <div class="panel-h"><h2><svg class="i"><use href="#i-info"/></svg>Description and metadata</h2></div>
+    <div class="panel-b stack">
+      <p class="rw-max76">Recorded at Barton Hall, Cornell University, Ithaca NY on 8 May 1977. Soundboard source, transferred from the master reels. Three sets: 11 songs in the first, 8 in the second and an encore. Text above is the Internet Archive's description, kept as published.</p>
+      <div class="grid-2 rw-gap32"><dl class="kv"><dt>Creator</dt><dd>Grateful Dead</dd><dt>Date</dt><dd><span class="nw">1977-05-08</span></dd><dt>Venue</dt><dd>Barton Hall, Cornell University, Ithaca NY</dd><dt>Source</dt><dd>Soundboard, master reels</dd></dl><dl class="kv"><dt>Runtime</dt><dd>3 h 12 min 40 s</dd><dt>Format</dt><dd>FLAC, 16 bit, 44.1 kHz</dd><dt>Language</dt><dd>English</dd><dt>Licence</dt><dd>Not stated upstream</dd></dl></div>
+      <div class="row-wrap">
+        <span class="chip"><span class="ns">year:</span>1977</span>
+        <span class="chip"><span class="ns">decade:</span>1970s</span>
+        <span class="chip"><span class="ns">medium:</span>audio</span>
+        <span class="chip"><span class="ns">source:</span>ia</span>
+        <span class="chip"><span class="ns">format:</span>flac</span>
+        <span class="chip">live-music</span>
+      </div>
+    </div>
+  </section>
+
+
+  <section class="panel" aria-labelledby="h-hdr">
+    <div class="panel-h"><h2 id="h-hdr"><svg class="i"><use href="#i-download"/></svg>Download headers</h2></div>
+    <div class="panel-b">
+      <dl class="kv rw-kv-wide">
+        <dt class="mono">X-LW-Origin</dt><dd class="mono">ia_item</dd>
+        <dt class="mono">X-LW-Upstream-URL</dt><dd class="mono">https://archive.org/details/gratefuldead<span class="nw">1977-05-08</span></dd>
+        <dt class="mono">X-LW-Captured-At</dt><dd class="mono"><span class="nw">2026-12-02</span>T14:21:08Z</dd>
+        <dt class="mono">X-LW-Sha256</dt><dd class="mono">4c1e…a80b</dd>
+      </dl>
+    </div>
+  </section>
+
+</div>
+
+<aside class="stack" aria-label="Provenance and storage">
+
+  <section class="panel" id="prov" aria-labelledby="h-prov">
+    <div class="panel-h"><h2 id="h-prov"><svg class="i"><use href="#i-shield"/></svg>Provenance</h2><span class="status s-ok"><svg class="i"><use href="#i-check"/></svg>verified</span></div>
+    <div class="panel-b">
+      <dl class="kv">
+        <dt>Origin</dt><dd><span class="origin o-ia-item">IA · item</span> <span class="t-xs t-3">set at ingest, immutable</span></dd>
+        <dt>Upstream</dt><dd><a href="#">archive.org/details/<wbr>gratefuldead<span class="nw">1977-05-08</span></a></dd>
+        <dt>Identifier</dt><dd class="mono">gratefuldead<span class="nw">1977-05-08</span></dd>
+        <dt>Published</dt><dd><span class="nw">2009-03-14</span>, updated <span class="nw">2024-08-02</span></dd>
+        <dt>Retrieved</dt><dd><span class="nw">2026-12-02 14:21</span> UTC by job <span class="mono">ia_item_ingest</span></dd>
+        <dt>Verdict</dt><dd>21 of 22 files match the digests IA publishes. 1 file has no published digest.</dd>
+      </dl>
+    </div>
+    <div class="panel-h rw-border-top"><h3 class="t-sm">Digests for gd<span class="nw">1977-05-08</span>d1t05.flac</h3></div>
+    <table class="tbl tall compact">
+      <thead><tr><th>Digest</th><th>IA and here</th><th>Verdict</th></tr></thead>
+      <tbody>
+        <tr><td class="mono">md5</td><td class="hash">IA &nbsp;9f2c…e41a<br>here 9f2c…e41a</td><td><span class="status s-ok"><svg class="i"><use href="#i-check"/></svg>verified</span></td></tr>
+        <tr><td class="mono">sha1</td><td class="hash">IA &nbsp;b70d…53c9<br>here b70d…53c9</td><td><span class="status s-ok"><svg class="i"><use href="#i-check"/></svg>verified</span></td></tr>
+        <tr><td class="mono">crc32</td><td class="hash">IA &nbsp;3a91c07e<br>here 3a91c07e</td><td><span class="status s-ok"><svg class="i"><use href="#i-check"/></svg>verified</span></td></tr>
+        <tr><td class="mono">sha256</td><td class="hash">IA &nbsp;none<br>here 4c1e…a80b</td><td><span class="status s-none s-dash"><svg class="i"><use href="#i-minus"/></svg>not published</span></td></tr>
+        <tr><td class="mono">blake3</td><td class="hash">IA &nbsp;none<br>here e7d2…19f6</td><td><span class="status s-none s-dash"><svg class="i"><use href="#i-minus"/></svg>not published</span></td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section class="panel" aria-labelledby="h-rep">
+    <div class="panel-h"><h2 id="h-rep"><svg class="i"><use href="#i-hard-drive"/></svg>Replicas</h2><span class="status s-ok"><svg class="i"><use href="#i-check"/></svg>3 of 3 present</span></div>
+    <div class="panel-b stack">
+      <div><div class="spread"><span class="tier"><svg class="i"><use href="#i-hard-drive"/></svg>nvme-hot</span><span class="status s-ok"><svg class="i"><use href="#i-check"/></svg>present</span></div><div class="t-xs t-3 mt-1">Local NVMe, verified <span class="nw">2026-12-03 03:10</span></div></div>
+      <div><div class="spread"><span class="tier"><svg class="i"><use href="#i-server"/></svg>nas-warm</span><span class="status s-ok"><svg class="i"><use href="#i-check"/></svg>present</span></div><div class="t-xs t-3 mt-1">NAS, verified <span class="nw">2026-12-03 03:14</span></div></div>
+      <div><div class="spread"><span class="tier"><svg class="i"><use href="#i-cloud"/></svg>s3-cold</span><span class="status s-ok"><svg class="i"><use href="#i-check"/></svg>present</span></div><div class="t-xs t-3 mt-1">S3, verified <span class="nw">2026-12-02 22:41</span></div></div>
+    </div>
+    <div class="panel-f spread"><span>1.38 GiB each, not pinned</span><a href="/admin">Blob inspector</a></div>
+  </section>
+
+  <section class="panel" aria-labelledby="h-rel">
+    <div class="panel-h"><h2 id="h-rel"><svg class="i"><use href="#i-layers"/></svg>Versions and related</h2></div>
+    <div class="panel-b stack">
+      <div>
+        <div class="t-sm t-2 mb-2">Same bytes as another item</div>
+        <div class="tabbed o-upload note-tab">
+          <a href="/items/ia-gd1977-05-08">gd77-05-08-flac-mirror.zip</a>
+          <div class="row mt-1"><span class="origin o-upload">upload</span><span class="t-xs t-3">mara, <span class="nw">2026-11-19</span>. One blob, no extra bytes stored.</span></div>
+        </div>
+      </div>
+      <div>
+        <div class="t-sm t-2 mb-2">Other files from this Internet Archive item</div>
+        <div class="tabbed o-ia-item note-tab">
+          <div class="spread"><a href="/items/ia-gd1977-05-08">Barton Hall setlist photograph, 1977</a><span class="status s-bad"><svg class="i"><use href="#i-x"/></svg>mismatch</span></div>
+          <div class="t-xs t-3 mt-1">setlist.jpg, quarantined, not served</div>
+        </div>
+      </div>
+      <div>
+        <div class="t-sm t-2 mb-2">Pages that mention it</div>
+        <div class="tabbed o-ia-wayback note-tab">
+          <a href="/web">Cornell '77: the show, the tapes, the legend</a>
+          <div class="row mt-1"><span class="origin o-ia-wayback">IA · wayback</span><span class="t-xs t-3">captured <span class="nw">1999-03-02</span></span></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+
+</aside>
+</div>
+{% endblock %}

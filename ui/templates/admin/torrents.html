@@ -1,0 +1,192 @@
+{% extends "base.html" %}
+{% import "partials/ui.html" as ui %}
+{% block title %}Torrents and DHT · LocalWayback{% endblock %}
+{% block content %}
+<div class="cols-side">
+{% include "admin/_subnav.html" %}
+<div class="stack-lg">
+<div class="page-head">
+<div>
+<h1 class="t-title">Torrents and DHT</h1>
+<p class="lede">The DHT is observed, not crawled for content. Discovery is rate-limited, filtered before metadata is stored, and payload fetch is always a separate decision.</p>
+</div>
+<div class="row"><a class="btn" href="#"><svg class="i"><use href="#i-pause"/></svg>Pause DHT</a><a class="btn" href="/torrents"><svg class="i"><use href="#i-network"/></svg>Torrent index</a></div>
+</div>
+<div class="grid-4">
+<div class="stat">
+<div class="lbl">infohashes / hour</div>
+<div class="fig t-fig">14,208</div>
+<div class="delta">cap 20,000</div>
+</div>
+<div class="stat">
+<div class="lbl">metadata success</div>
+<div class="fig t-fig">82%</div>
+<div class="delta">BEP 9, 8 peer attempts</div>
+</div>
+<div class="stat">
+<div class="lbl">discoveries 24h</div>
+<div class="fig t-fig">96,288</div>
+<div class="delta">rolled up, kept forever</div>
+</div>
+<div class="stat">
+<div class="lbl">raw observations</div>
+<div class="fig t-fig">1.2M</div>
+<div class="delta">30 day retention</div>
+</div>
+</div>
+<div class="cols-aside">
+<div class="stack">
+<section class="panel">
+<div class="panel-h">
+<h2><svg class="i"><use href="#i-network"/></svg>DHT crawler</h2>
+</div>
+<div class="panel-b stack">
+<div class="row-wrap mb-3">{% call ui::status("run", "running") %}<span class="t-sm t-2">node 8f2c…a91e · 412 nodes in routing table · 96 in flight</span><span class="right"><a class="btn btn-sm" href="#">Change limits</a></span></div>
+<div class="tbl-wrap">
+<table class="tbl">
+<thead>
+<tr>
+<th>Setting</th>
+<th>Value</th>
+<th>Notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>bootstrap</td>
+<td><span class="mono">router.bittorrent.com, dht.transmissionbt.com</span></td>
+<td>node id persisted</td>
+</tr>
+<tr>
+<td>listen port</td>
+<td>6881</td>
+<td>UDP</td>
+</tr>
+<tr>
+<td>max infohashes/hour</td>
+<td>20,000</td>
+<td>pause at cap, resume next hour</td>
+</tr>
+<tr>
+<td>max outstanding</td>
+<td>256</td>
+<td>2 s query timeout</td>
+</tr>
+<tr>
+<td>metadata attempts</td>
+<td>8 peers</td>
+<td>backoff per peer</td>
+</tr>
+<tr>
+<td>size filter</td>
+<td>1 MiB – 1 TiB</td>
+<td>applied before metadata is stored</td>
+</tr>
+<tr>
+<td>blocklist</td>
+<td>12,401 hashes</td>
+<td>{% call ui::status("ok", "applied") %}</td>
+</tr>
+</tbody>
+</table>
+</div>
+</div>
+<div class="panel-f">Filtered hashes are recorded as <span class="mono">skipped</span> with a reason and no file names. That proves the check ran without retaining the material.</div>
+</section>
+<section class="panel">
+<div class="panel-h">
+<h2><svg class="i"><use href="#i-shield"/></svg>Blocklist</h2>
+</div>
+<div class="panel-b stack">
+<div class="row-wrap mb-3"><span class="label">source: operator CSV, 2026-11-02</span><span class="label">SHA-1 infohash</span><span class="label">per-file SHA-1</span><span class="right t-xs t-3">last import 12,401 entries</span></div>
+<div class="tbl-wrap">
+<table class="tbl">
+<thead>
+<tr>
+<th>Hash</th>
+<th>Reason</th>
+<th>Matched</th>
+<th></th>
+</tr>
+</thead>
+<tbody>
+{% for b in state.blocklist %}
+<tr>
+<td>{% call ui::hash(b.hash) %}</td>
+<td>{{ b.reason }}</td>
+<td>{{ b.matched }}</td>
+<td><a class="btn btn-sm" href="#">{{ b.action }}</a></td>
+</tr>
+{% endfor %}
+</tbody>
+</table>
+</div>
+</div>
+<div class="panel-f">Matching torrents are stored as <span class="mono">blocked</span> with no filename and no preview. The blocklist check runs before metadata, not after.</div>
+</section>
+</div>
+<aside class="stack">
+<section class="panel">
+<div class="panel-h">
+<h2><svg class="i"><use href="#i-activity"/></svg>Bandwidth</h2>
+</div>
+<div class="panel-b stack">
+<div class="stack-sm">
+<div>
+<div class="spread t-sm"><span>peer download</span><span class="mono">3.8 / 8 MiB/s</span></div>
+<progress class="meter-ctl thin" value="48" max="100">48%</progress>
+</div>
+<div>
+<div class="spread t-sm"><span>webseed download</span><span class="mono">0.4 / 2 MiB/s</span></div>
+<progress class="meter-ctl thin" value="20" max="100">20%</progress>
+</div>
+<div>
+<div class="spread t-sm"><span>seeding upload</span><span class="mono">0 B/s (off)</span></div>
+<progress class="meter-ctl thin" value="0" max="100">0%</progress>
+</div>
+</div>
+</div>
+<div class="panel-f">All peer and webseed traffic shares the politeness limiter and the SSRF guard with the crawler.</div>
+</section>
+<section class="panel">
+<div class="panel-h">
+<h2><svg class="i"><use href="#i-hard-drive"/></svg>Content holdings</h2>
+</div>
+<div class="panel-b stack">
+<dl class="kv wide">
+<dt>torrents indexed</dt>
+<dd>18,402</dd>
+<dt>with payload</dt>
+<dd>41</dd>
+<dt>bytes held</dt>
+<dd>1.9 TiB</dd>
+<dt>deduped against IA</dt>
+<dd>612 GiB</dd>
+<dt>complete</dt>
+<dd>12</dd>
+<dt>partial</dt>
+<dd>22</dd>
+<dt>fetching</dt>
+<dd>7</dd>
+</dl>
+</div>
+<div class="panel-f"><a href="/torrents">Open index</a></div>
+</section>
+<section class="panel">
+<div class="panel-h">
+<h2><svg class="i"><use href="#i-lock"/></svg>Seeding</h2>
+</div>
+<div class="panel-b stack">
+<p class="hint">Off by default. Enabling it turns this instance into a distributor; the operator owns that decision and its consequences.</p>
+<div class="field"><label class="label-t">Policy</label><select class="select"><option>Off</option><option>Allowlist only</option><option>All archived torrents</option></select></div>
+<div class="grid-2 mt-3">
+<div class="field"><label class="label-t">Upload cap</label><input class="input mono" value="0 KiB/s" disabled></div>
+<div class="field"><label class="label-t">Max ratio</label><input class="input mono" value="2.0" disabled></div>
+</div>
+</div>
+</section>
+</aside>
+</div>
+</div>
+</div>
+{% endblock %}

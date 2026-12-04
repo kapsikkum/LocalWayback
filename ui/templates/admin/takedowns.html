@@ -1,0 +1,148 @@
+{% extends "base.html" %}
+{% import "partials/ui.html" as ui %}
+{% block title %}Takedowns · LocalWayback{% endblock %}
+{% block content %}
+<div class="cols-side">
+{% include "admin/_subnav.html" %}
+<div class="stack-lg">
+<div class="page-head">
+<div>
+<h1 class="t-title">Takedowns</h1>
+<p class="lede">A takedown removes payload, not history. The item becomes a tombstone: metadata, provenance and the reason stay; bytes stop being served.</p>
+</div>
+<div class="row"><a class="btn" href="#"><svg class="i"><use href="#i-plus"/></svg>Record request</a></div>
+</div>
+<div class="grid-3">
+<div class="stat">
+<div class="lbl">open requests</div>
+<div class="fig t-fig">2</div>
+<div class="delta">one overdue by 3 days</div>
+</div>
+<div class="stat">
+<div class="lbl">applied</div>
+<div class="fig t-fig">7</div>
+<div class="delta">since 2024</div>
+</div>
+<div class="stat">
+<div class="lbl">rejected</div>
+<div class="fig t-fig">3</div>
+<div class="delta">with reason recorded</div>
+</div>
+</div>
+<section class="panel">
+<div class="panel-h">
+<h2><svg class="i"><use href="#i-lock"/></svg>Requests</h2>
+</div>
+<div class="panel-b stack">
+<div class="tbl-wrap">
+<table class="tbl">
+<thead>
+<tr>
+<th>Received</th>
+<th>Target</th>
+<th>Requester</th>
+<th>Reason</th>
+<th>Status</th>
+<th></th>
+</tr>
+</thead>
+<tbody>
+{% for t in state.takedowns %}
+<tr>
+<td>{{ t.date }}</td>
+<td><a href="#">{{ t.target }}</a><span class="sub">{{ t.sub }}</span></td>
+<td>{{ t.requester }}</td>
+<td>{{ t.reason }}</td>
+<td>{% call ui::status(t.status_class, t.status_label) %}</td>
+<td><a class="btn btn-sm" href="#">{{ t.action }}</a></td>
+</tr>
+{% endfor %}
+</tbody>
+</table>
+</div>
+</div>
+<div class="panel-f">Rejections always record why. Applying a takedown is an audited, two-phase action with a preview of exactly what will stop being served.</div>
+</section>
+<div class="cols-aside">
+<div class="stack">
+<section class="panel">
+<div class="panel-h">
+<h2><svg class="i"><use href="#i-alert"/></svg>Apply takedown · item 01JD2M9X4P</h2>
+</div>
+<div class="panel-b stack">
+<div class="alert s-warn-box mb-3"><svg class="i"><use href="#i-alert"/></svg>
+<div>This removes 1 payload and 3 derivatives from all tiers. Blob bytes in <span class="mono">trash/</span> are purged after 14 days. Metadata and provenance are kept.</div>
+</div>
+<dl class="kv">
+<dt>action</dt>
+<dd>tombstone payload</dd>
+<dt>metadata</dt>
+<dd>kept</dd>
+<dt>notice</dt>
+<dd>public: “Removed at the request of the rights holder.”</dd>
+<dt>audit</dt>
+<dd>actor, timestamp, reason, requester</dd>
+<dt>reversible</dt>
+<dd>within 14 days, from trash</dd>
+</dl>
+<div class="field mt-3"><label class="label-t">Public notice</label><textarea class="textarea">Removed at the request of the rights holder on 2026-12-04. Metadata remains for provenance.</textarea></div>
+<div class="row mt-3"><a class="btn btn-danger" href="#">Apply takedown</a><a class="btn" href="#">Reject with reason</a></div>
+</div>
+</section>
+<section class="panel">
+<div class="panel-h">
+<h2><svg class="i"><use href="#i-file-text"/></svg>Notice preview</h2>
+</div>
+<div class="panel-b stack">
+<div class="panel panel-sunk">
+<div class="panel-b">
+<div class="t-xs t-3 mono">01JD2M9X4P · tombstoned</div>
+<div class="preview-title">The Static Bloom, issue 4</div>
+<div class="t-sm t-2">Removed at the request of the rights holder on 2026-12-04. Metadata remains for provenance.</div>
+<div class="t-xs t-3 mt-3">Originally captured from staticbloom.example on 1998-04-02 · origin: crawl</div>
+</div>
+</div>
+</div>
+<div class="panel-f">Tombstones are indexable and linkable: a citation to this item still resolves, it just cannot produce bytes.</div>
+</section>
+</div>
+<aside class="stack">
+<section class="panel">
+<div class="panel-h">
+<h2><svg class="i"><use href="#i-shield"/></svg>Policy</h2>
+</div>
+<div class="panel-b stack">
+<dl class="kv wide">
+<dt>payload removed</dt>
+<dd>yes</dd>
+<dt>metadata kept</dt>
+<dd>yes</dd>
+<dt>searchable</dt>
+<dd>metadata only</dd>
+<dt>reversible</dt>
+<dd>14 days</dd>
+<dt>who can apply</dt>
+<dd>admin</dd>
+<dt>requester stored</dt>
+<dd>yes, with contact</dd>
+</dl>
+</div>
+<div class="panel-f">An archive that silently deletes is not an archive. Tombstones make removal visible and auditable.</div>
+</section>
+<section class="panel">
+<div class="panel-h">
+<h2><svg class="i"><use href="#i-history"/></svg>Similar cases</h2>
+</div>
+<div class="panel-b stack">
+<div class="stack-sm t-sm">
+<div><a href="#">01JCX4Z7Q2</a> · publisher · applied 2026-11-02</div>
+<div><a href="#">01JCV0M3K8</a> · site owner · rejected 2026-10-18</div>
+<div class="hint">Precedent is not binding, but the recorded reasons are reusable.</div>
+</div>
+</div>
+</section>
+</aside>
+</div>
+</div>
+</div>
+{% endblock %}
