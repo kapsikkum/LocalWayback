@@ -33,6 +33,16 @@ SQLite `VACUUM INTO` and stores a timestamped file under
   minimum viable restore. Because blobs are content-addressed, the tier needs no
   database to be readable.
 
+Verify a snapshot and its tier before touching the live database:
+
+```sh
+nix develop -c ./scripts/restore-drill.sh \
+  --snapshot <data>/backups/<snapshot>.db --tier <archive-tier-root>
+```
+
+It opens a copy, runs `PRAGMA integrity_check`, and checks every `present`
+replica has a file under the tier. It never writes to the tier.
+
 ### Restore (manual, CLI only)
 
 There is no restore UI and no `localwayback restore` command in this build.
