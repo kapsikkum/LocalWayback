@@ -1,12 +1,18 @@
 # LocalWayback
 
-Self-hosted archive and Wayback Machine in Rust. This tree implements **Phase 0
-through Phase 4** of [`PLAN.md`](PLAN.md): workspace, schema, storage engine,
-job queue, health server, resumable ingest/uploads, item/collection/tag APIs,
-SQLite FTS5 search, tier lifecycle and integrity tooling, the real
-server-rendered reader UI, streamed Range downloads, and cached derivative
-previews (thumbnails, posters, waveforms, PDF pages, text, archive and EPUB
-listings). Replay is a later phase.
+Self-hosted archive and Wayback Machine in Rust, implementing the phases in
+[`PLAN.md`](PLAN.md): content-addressed storage and tiering, resumable uploads,
+item/collection/tag APIs, SQLite FTS5 search, the server-rendered reader UI,
+Range downloads, preview derivatives, WARC indexing and sandboxed replay
+(Memento TimeMap/TimeGate), Internet Archive ingestion, a polite durable
+crawler, git mirroring with issues, pull requests, releases and wiki pages,
+torrent metadata, an opt-in DHT observation crawler, BagIt/JSONL/OAI-PMH
+exports, saved searches with RSS/Atom feeds, previews, backups, integrity
+tooling, PAR2-style parity and a real admin console.
+
+Torrent metadata, the DHT crawler and the live crawler are **off by default**.
+Torrent support requires an explicit risk acknowledgement in the database;
+DHT and crawl require a second opt-in. Nothing is fetched until then.
 
 ## Toolchain
 
@@ -35,7 +41,7 @@ nix develop -c cargo run -p localwayback-cli -- serve
 # in another shell
 curl -fsS http://127.0.0.1:8420/healthz
 curl -fsS http://127.0.0.1:8420/readyz
-curl -fsS http://127.0.0.1:8420/metrics | head
+curl -fsS http://127.0.0.1:8420/metrics | head   # needs admin when auth is on
 ```
 
 `serve` binds `127.0.0.1:8420` by default. Override with `--bind` or `LW_BIND`.
@@ -67,6 +73,15 @@ as `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY`.
 | `localwayback blob verify [--tier T] [--hash H] [--limit N]` | recompute BLAKE3 and update replica state (`--limit 0` walks all) |
 | `localwayback tier probe [--tier T]` | canary write/read/delete per tier |
 | `localwayback config check` | parse and validate configuration |
+| `localwayback setup torrents --accept-risk` | record the torrent consent acknowledgement |
+| `localwayback setup dht --accept-risk` | record the separate DHT consent |
+| `localwayback torrent add <file|magnet|ia-id>` | index torrent metadata (requires consent) |
+| `localwayback torrent dht start|stop|status` | control the opt-in DHT observation crawler |
+| `localwayback crawl add|run|status|pause|resume|export-warc` | manage the opt-in polite crawler |
+| `localwayback git add|sync|list` | mirror a repository and archive its threads |
+| `localwayback export create|list|download` | BagIt or JSONL export |
+| `localwayback token create|list|revoke` | API tokens |
+| `localwayback parity create|verify|repair|status` | parity sets for critical blobs |
 
 ## What Phase 1 provides
 
