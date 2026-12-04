@@ -14,7 +14,9 @@ use localwayback_core::ids::{new_id, now_ms};
 use localwayback_core::repos::blobs::NewBlob;
 use localwayback_core::repos::items::NewItem;
 use localwayback_core::repos::uploads::{NewUpload, UploadRecord};
-use localwayback_core::repos::{audit, blobs, collections, ingest_tx, items, tags, uploads, users};
+use localwayback_core::repos::{
+    audit, blobs, blocked_blobs, collections, ingest_tx, items, tags, uploads, users,
+};
 use localwayback_storage::{BlobReader, StorageRouter};
 use serde::Serialize;
 use serde_json::json;
@@ -813,6 +815,7 @@ impl IngestService {
             .await?;
 
         if let Some(user) = upload_user.as_ref() {
+            items::set_created_by(&self.pool, &outcome.item_id, &user.id).await?;
             users::add_used_bytes(
                 &self.pool,
                 &user.id,
@@ -853,6 +856,46 @@ impl IngestService {
     ) -> Result<IngestOutcome> {
         let size_hint = request.size_hint;
         self.finish_ingest(reader, request, None, size_hint).await
+    }
+
+    /// Direct (single-request) upload for a signed-in caller. It applies the
+    /// same per-user caps and `users.quota_bytes` as a chunked upload, then
+    /// records the owner and the bytes against the user.
+    pub async fn ingest_direct_for(
+        &self,
+        reader: BlobReader,
+        request: IngestRequest,
+        actor: &UploadActor,
+    ) -> Result<IngestOutcome> {
+        let size = request.size_hint.unwrap_or(0);
+        if let Some(user_id) = actor.capped_user() {
+            self.check_quota(user_id, size, None).await?;
+        }
+        let owner = match actor.user_id.as_deref() {
+            Some(user_id) => users::get(&self.pool, user_id).await?,
+            None => None,
+        };
+        let size_i64 = i64::try_from(size).unwrap_or(i64::MAX);
+        if let Some(user) = owner.as_ref()
+            && let Some(quota) = user.quota_bytes
+            && user.used_bytes.saturating_add(size_i64) > quota
+        {
+            return Err(IngestError::QuotaExceeded(format!(
+                "upload would exceed the user's quota of {quota} bytes ({} used)",
+                user.used_bytes
+            )));
+        }
+        let outcome = self.ingest_stream(reader, request).await?;
+        if let Some(user) = owner.as_ref() {
+            items::set_created_by(&self.pool, &outcome.item_id, &user.id).await?;
+            users::add_used_bytes(
+                &self.pool,
+                &user.id,
+                i64::try_from(outcome.size_bytes).unwrap_or(i64::MAX),
+            )
+            .await?;
+        }
+        Ok(outcome)
     }
 
     pub async fn ingest_path(&self, path: &Path, request: IngestRequest) -> Result<IngestOutcome> {
@@ -917,6 +960,25 @@ impl IngestService {
         }
 
         let existed = blobs::get(&self.pool, &outcome.blob_hash).await?.is_some();
+        if blocked_blobs::is_blocked(&self.pool, &outcome.blob_hash).await? {
+            if !existed {
+                for replica in &outcome.replicas {
+                    if let Err(err) = self
+                        .router
+                        .delete_replica(&outcome.blob_hash, &replica.tier)
+                        .await
+                    {
+                        warn!(
+                            blob = %outcome.blob_hash,
+                            tier = %replica.tier,
+                            error = %err,
+                            "could not remove the replica of a blocked blob"
+                        );
+                    }
+                }
+            }
+            return Err(IngestError::BlockedBlob(outcome.blob_hash.clone()));
+        }
         let blob = NewBlob {
             blake3_hex: outcome.blob_hash.clone(),
             sha256_hex: outcome.sha256_hex.clone(),

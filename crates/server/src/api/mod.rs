@@ -7,6 +7,7 @@ pub mod exports;
 pub mod feeds;
 pub mod items;
 pub mod oai;
+pub mod openapi;
 pub mod preview;
 pub mod raw;
 pub mod saved_searches;
@@ -175,6 +176,7 @@ impl From<IngestError> for ApiError {
             IngestError::UploadConflict(_) => StatusCode::CONFLICT,
             IngestError::TooLarge | IngestError::QuotaExceeded(_) => StatusCode::PAYLOAD_TOO_LARGE,
             IngestError::TooManyUploads(_) => StatusCode::TOO_MANY_REQUESTS,
+            IngestError::BlockedBlob(_) => StatusCode::UNAVAILABLE_FOR_LEGAL_REASONS,
             IngestError::InvalidUpload(_)
             | IngestError::InvalidFilename(_)
             | IngestError::InvalidTag(_) => StatusCode::UNPROCESSABLE_ENTITY,
@@ -189,6 +191,7 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/api/v1/auth/login", post(auth::login))
         .route("/api/v1/auth/logout", post(auth::logout))
         .route("/api/v1/auth/me", get(auth::me))
+        .route("/api/v1/openapi.json", get(openapi::spec))
         .route("/api/v1/items", get(items::list).post(items::create))
         .route("/api/v1/items/{id}", get(items::detail))
         .route("/api/v1/items/{id}/raw", get(raw::raw).head(raw::raw_head))

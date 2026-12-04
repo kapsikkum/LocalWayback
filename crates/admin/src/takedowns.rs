@@ -308,11 +308,22 @@ pub async fn apply(state: &AdminState, id: &str, notice: Option<&str>) -> Result
         .execute(&mut *tx)
         .await?;
     }
+    if let Some(blob) = item.primary_blob_hash.as_deref() {
+        localwayback_core::repos::blocked_blobs::block_tx(
+            &mut tx,
+            blob,
+            &notice,
+            Some(id),
+            &state.actor,
+        )
+        .await?;
+    }
     let action = serde_json::json!({
         "action": "tombstone_payload",
         "item_id": item.id,
         "item_ids": affected,
         "blob": item.primary_blob_hash,
+        "blob_blocked": item.primary_blob_hash.is_some(),
         "metadata_retained": true,
         "notice": notice,
     });
@@ -350,6 +361,7 @@ pub async fn apply(state: &AdminState, id: &str, notice: Option<&str>) -> Result
                 "blob": item.primary_blob_hash,
                 "notice": notice,
                 "payload_served": false,
+                "blob_blocked": item.primary_blob_hash.is_some(),
                 "metadata_retained": true,
             })
             .to_string(),
@@ -383,6 +395,41 @@ pub async fn apply(state: &AdminState, id: &str, notice: Option<&str>) -> Result
         item_id: item.id,
         notice: Some(notice),
     })
+}
+
+/// Hashes that ingest refuses because a takedown removed their payload.
+pub async fn list_blocked(
+    pool: &SqlitePool,
+    limit: i64,
+) -> Result<Vec<localwayback_core::repos::blocked_blobs::BlockedBlob>> {
+    Ok(localwayback_core::repos::blocked_blobs::list(pool, limit).await?)
+}
+
+/// Let a blocked BLAKE3 be ingested again. The tombstoned items stay
+/// tombstoned; only new uploads are affected.
+pub async fn unblock(state: &AdminState, blake3_hex: &str) -> Result<bool> {
+    state.ensure_enabled()?;
+    let hash = blake3_hex.trim().to_ascii_lowercase();
+    if hash.len() != 64 || !hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err(AdminError::Invalid(
+            "a blocked blob is identified by its 64 character BLAKE3 hex".to_string(),
+        ));
+    }
+    let removed = localwayback_core::repos::blocked_blobs::unblock(&state.pool, &hash).await?;
+    if !removed {
+        return Err(AdminError::NotFound(format!("blocked blob {hash}")));
+    }
+    audit::append(
+        &state.pool,
+        &state.actor,
+        "takedown.unblock",
+        Some("blob"),
+        Some(&hash),
+        Some(&serde_json::json!({ "blob": hash }).to_string()),
+        None,
+    )
+    .await?;
+    Ok(true)
 }
 
 /// Reject a request and keep the payload served.

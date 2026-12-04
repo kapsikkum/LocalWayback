@@ -6,6 +6,7 @@
 
 pub mod audit;
 pub mod blobs;
+pub mod blocked_blobs;
 pub mod collections;
 pub mod ingest_tx;
 pub mod items;

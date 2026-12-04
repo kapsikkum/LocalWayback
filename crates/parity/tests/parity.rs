@@ -441,6 +441,82 @@ async fn delete_removes_parity_only() {
 }
 
 #[tokio::test]
+async fn delete_keeps_a_shard_blob_that_a_web_capture_still_uses() {
+    let env = enabled_env().await;
+    let data = payload(800);
+    let outcome = create_set(&env, &data).await;
+    let shared = repo::shard_hashes(&env.pool, &outcome.set.id)
+        .await
+        .expect("shard hashes")
+        .into_iter()
+        .find(|hash| hash != &outcome.set.blob_hash)
+        .expect("a shard blob");
+    sqlx::query(
+        "INSERT INTO web_captures
+             (id, original_url, url_key, timestamp_14, source_type, origin,
+              payload_present, payload_blob_hash, created_at, updated_at)
+         VALUES ('cap-1', 'http://example.test/', 'test,example)/', '20200101000000',
+                 'upload', 'upload', 1, ?, 1, 1)",
+    )
+    .bind(&shared)
+    .execute(&env.pool)
+    .await
+    .expect("capture row");
+
+    service(&env)
+        .delete(&outcome.set.id, "test")
+        .await
+        .expect("delete");
+
+    assert!(
+        blobs::get(&env.pool, &shared).await.expect("lookup").is_some(),
+        "a blob another table references is not released"
+    );
+    assert!(
+        env.router.get(&shared, None).await.is_ok(),
+        "its bytes are still readable"
+    );
+    let capture_blob: Option<String> =
+        sqlx::query_scalar("SELECT payload_blob_hash FROM web_captures WHERE id = 'cap-1'")
+            .fetch_one(&env.pool)
+            .await
+            .expect("capture");
+    assert_eq!(capture_blob.as_deref(), Some(shared.as_str()));
+}
+
+#[tokio::test]
+async fn a_shard_file_that_vanished_is_a_lost_shard_not_a_server_error() {
+    let env = enabled_env().await;
+    let data = payload(500);
+    let outcome = create_set(&env, &data).await;
+    let row = shard_row(&env, &outcome.set.id, 0).await;
+    let root = env
+        .config
+        .storage
+        .tiers
+        .first()
+        .and_then(|tier| tier.root.clone())
+        .expect("local tier root");
+    // The replica row still says "present", but the file is gone.
+    std::fs::remove_file(root.join(blob_key(&row.blob_hash).expect("blob key")))
+        .expect("remove shard file");
+
+    let report = service(&env)
+        .verify(&outcome.set.id, false, "test")
+        .await
+        .expect("verify reports the loss instead of failing");
+    assert_eq!(report.lost, 1);
+    assert!(report.repairable);
+
+    let repair = service(&env)
+        .repair(&outcome.set.id, false, "test")
+        .await
+        .expect("repair");
+    assert_eq!(repair.rebuilt_shards, vec![0]);
+    assert_eq!(read_blob(&env, &outcome.set.blob_hash).await, data);
+}
+
+#[tokio::test]
 async fn disabled_parity_refuses_every_mutation() {
     let env = make_env(|_| {}).await;
     assert!(!env.config.parity.enabled);

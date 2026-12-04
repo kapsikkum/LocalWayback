@@ -610,3 +610,68 @@ async fn users_page_is_real_and_forms_create_tokens_and_set_visibility() {
     assert!(body.contains("Collection visibility"));
     assert!(body.contains("private"));
 }
+
+#[tokio::test]
+async fn failed_admin_forms_render_the_console_with_a_way_back() {
+    let env = env().await;
+    let app = app(env.state.clone());
+
+    // The first admin account exists, so the last-admin guard applies.
+    let (status, _) = post_form(
+        &app,
+        "/admin/users",
+        "username=onlyadmin&password=correct+horse+battery&role=admin&quota_gib=",
+    )
+    .await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    let id: String = sqlx::query_scalar("SELECT id FROM users WHERE username = 'onlyadmin'")
+        .fetch_one(&env.state.pool)
+        .await
+        .expect("created user");
+
+    let (status, body) = post_form_body(
+        &app,
+        &format!("/admin/users/{id}/update"),
+        "role=viewer&quota_gib=",
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(body.contains("<!doctype html>"), "error keeps the page chrome");
+    assert!(body.contains("Skip to content"));
+    assert!(body.contains("cannot disable or demote the last enabled admin"));
+    assert!(body.contains("data-history-back"), "a back link is offered");
+    assert!(body.contains("href=\"/admin\""));
+
+    // Hostile text in an error is escaped.
+    let (status, body) = post_form_body(
+        &app,
+        "/admin/users/%3Cscript%3Ealert(1)%3C%2Fscript%3E/update",
+        "role=viewer&quota_gib=",
+    )
+    .await;
+    assert!(status.is_client_error(), "{status}");
+    assert!(!body.contains("<script>alert"), "{body}");
+}
+
+#[tokio::test]
+async fn integrity_page_gives_parity_its_own_panel_and_blob_page_has_no_stale_copy() {
+    let env = env().await;
+    let app = app(env.state.clone());
+    let (status, body, _) = get(&app, "/admin/integrity").await;
+    assert_eq!(status, StatusCode::OK);
+    let at_risk = body.find("At-risk formats</h2>").expect("at-risk panel");
+    let parity = body.find("Parity sets</h2>").expect("parity panel");
+    let between = &body[at_risk..parity];
+    assert!(
+        between.contains("</section>"),
+        "the at-risk panel closes before the parity panel opens"
+    );
+
+    let data = b"inspect me";
+    seed_item(&env, data, "inspect.txt").await;
+    let hash = blake3::hash(data).to_hex().to_string();
+    let (status, body, _) = get(&app, &format!("/admin/blobs/{hash}")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(!body.contains("Not implemented"));
+    assert!(!body.contains("Phase 5"));
+}

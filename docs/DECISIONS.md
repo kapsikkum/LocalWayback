@@ -590,3 +590,36 @@ are `kind = 'wiki_page'` from a shallow top-level `*.md` listing of the mirrored
 Page paths and history are kept in the wiki mirror. `include_releases` and
 `include_wiki` live in `git_sources.options_json` (both false by default) and a
 disabled kind makes no provider or git call. ee16287 (Archive git releases and wiki pages)
+
+## D054 — Items have an owner; a taken-down blob is blocked; OAI and metrics follow the access rules
+
+- **Owner.** Migration `0014_item_owner.sql` adds `items.created_by` (nullable, `ON DELETE
+  SET NULL`). It is set once, after the item exists, by the chunked upload completion, the
+  direct `POST /api/v1/items` and the `/upload` form fallback. It is deliberately **not** a field
+  of `ItemRecord` (every query that selects an item stays unchanged); `items::created_by` and
+  `items::set_created_by` are the only readers and writers. Rows from the CLI, importers, IA, git
+  or an auth-disabled instance stay `NULL` and are curator/admin-only.
+- **Who may edit.** `PATCH` and `DELETE /api/v1/items/{id}` need `write` at the route; the handler
+  allows admins, curators and the auth-disabled operator, or the user in `created_by`; anyone else
+  gets 403 (the item is readable to them, so 404 would not hide it). Pin, unpin, tags and collection
+  membership stay curator-only (D045). A hidden item is still 404.
+- **Direct uploads.** `IngestService::ingest_direct_for` applies `uploads.user_quota_bytes`
+  (non-admins) and `users.quota_bytes`, records the owner and adds the bytes to `used_bytes`, the same
+  accounting as a chunked upload. The `/upload` fallback uses it and audits as the signed-in user
+  (it used to audit as `web-upload` with no quota).
+- **Blocklist.** `blocked_blobs(blake3_hex, reason, takedown_id, blocked_by, blocked_at)`.
+  `takedowns::apply` inserts the item's primary blob in the same transaction as the tombstones.
+  `finish_ingest` checks after hashing: a blocked hash fails with `IngestError::BlockedBlob` (HTTP
+  451, `Unavailable For Legal Reasons`), and if the placement just wrote bytes for a blob with no
+  row, those replicas are removed. This covers every ingest route (upload, import, IA, crawl, git
+  and torrent file ingest through `ingest_*`); writers that call the storage router directly (WARC
+  record payloads, git bundles) are not covered. `GET /api/v1/admin/blocked-blobs` lists and
+  `DELETE /api/v1/admin/blocked-blobs/{hash}` unblocks (audited as `takedown.unblock`); tombstoned
+  items stay tombstoned. A *rejected* takedown blocks nothing.
+- **OAI** is not a separate public surface: it uses the instance read rule (`public_read`, or a
+  sign-in), then the public item rule for what it lists (D049 is otherwise unchanged). Resumption
+  tokens are still unsigned but must name a public set and a served prefix.
+- **Metrics** need an admin when auth is on. `/healthz` and `/readyz` stay public.
+- **Cache.** Any signed-in JSON or HTML response without its own `Cache-Control` is `no-store`.
+- **OpenAPI.** `/api/v1/openapi.json` is a static table of path, method, access and summary. It has
+  no schemas on purpose; a unit test scans the routers and fails if a routed path is missing.

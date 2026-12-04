@@ -1,8 +1,8 @@
 //! Admin console for the server-rendered UI.
 //!
 //! Overview, jobs, audit, integrity and the blob inspector read the real
-//! repositories through `localwayback-admin`. Screens whose backend lands in
-//! Phase 5 render an explicit placeholder instead of mock numbers. Mutations are
+//! repositories through `localwayback-admin`; no screen renders mock numbers.
+//! Mutations are
 //! plain HTML forms (POST + redirect); there is no inline script or style.
 
 use std::sync::Arc;
@@ -1338,17 +1338,47 @@ fn not_found(theme: &str, path: String) -> Response {
     }
 }
 
+#[derive(Template)]
+#[template(path = "admin/error.html")]
+struct AdminErrorPage {
+    theme: String,
+    nav: &'static str,
+    active: &'static str,
+    heading: String,
+    status: String,
+    message: String,
+}
+
+/// A failed admin form post: the real status code with the console chrome and
+/// a way back. Server faults keep a generic message; the detail is logged.
 fn error_response(err: AdminError) -> Response {
     let status = err.status();
-    if status == StatusCode::INTERNAL_SERVER_ERROR {
+    let message = if status == StatusCode::INTERNAL_SERVER_ERROR {
         tracing::error!(error = %err, "admin command failed");
-        return (
-            status,
-            "the server could not complete this request; see the server log\n",
-        )
-            .into_response();
+        "The server could not complete this request; see the server log.".to_string()
+    } else {
+        err.to_string()
+    };
+    let heading = match status {
+        StatusCode::NOT_FOUND => "Not found",
+        StatusCode::CONFLICT => "Conflict",
+        StatusCode::UNPROCESSABLE_ENTITY | StatusCode::BAD_REQUEST => "Invalid request",
+        StatusCode::FORBIDDEN => "Forbidden",
+        StatusCode::SERVICE_UNAVAILABLE => "Unavailable",
+        _ => "Request failed",
+    };
+    let page = AdminErrorPage {
+        theme: "light".to_string(),
+        nav: "admin",
+        active: "overview",
+        heading: heading.to_string(),
+        status: format!("{} {}", status.as_u16(), status.canonical_reason().unwrap_or("")),
+        message: message.clone(),
+    };
+    match page.render() {
+        Ok(body) => (status, Html(body)).into_response(),
+        Err(_) => (status, format!("{message}\n")).into_response(),
     }
-    (status, format!("{err}\n")).into_response()
 }
 
 fn redirect_to(next: Option<String>, fallback: &str) -> Response {

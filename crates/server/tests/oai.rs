@@ -317,3 +317,79 @@ async fn unknown_prefix_and_bad_dates_are_reported() {
     .await;
     assert!(dates.contains("code=\"badArgument\""), "{dates}");
 }
+
+#[tokio::test]
+async fn control_characters_in_titles_cannot_break_the_xml() {
+    let fixture = fixture().await;
+    let id = ingest(&fixture.state, "plain", "plain.txt", b"plain bytes").await;
+    items::update(
+        &fixture.state.pool,
+        &id,
+        Some("bad\u{1}title \u{b} & <x>"),
+        Some("desc\u{2}ription"),
+        None,
+    )
+    .await
+    .expect("update");
+
+    let (status, body, _) = get(&fixture.app, "/oai?verb=ListRecords&metadataPrefix=oai_dc").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        !body.chars().any(|c| (c as u32) < 0x20 && !matches!(c, '\t' | '\n' | '\r')),
+        "no XML-invalid control characters in the response"
+    );
+    assert!(body.contains("badtitle  &amp; &lt;x&gt;"), "{body}");
+    assert!(body.contains("description"));
+
+    let (_, body, _) = get(
+        &fixture.app,
+        "/oai?verb=ListRecords&metadataPrefix=localwayback",
+    )
+    .await;
+    assert!(!body.chars().any(|c| (c as u32) < 0x20 && !matches!(c, '\t' | '\n' | '\r')));
+}
+
+fn forged_token(set: Option<&str>, prefix: &str) -> String {
+    let json = serde_json::json!({
+        "offset": 0,
+        "last_created": 0,
+        "last_id": "",
+        "from": null,
+        "until": null,
+        "set": set,
+        "prefix": prefix,
+    })
+    .to_string();
+    let hex: String = json.bytes().map(|byte| format!("{byte:02x}")).collect();
+    format!("v1.{hex}")
+}
+
+#[tokio::test]
+async fn forged_resumption_tokens_cannot_reach_unlisted_sets_or_formats() {
+    let fixture = fixture().await;
+    ingest(&fixture.state, "one", "one.txt", b"one").await;
+
+    let unknown_set = forged_token(Some("01NOSUCHCOLLECTION000000000"), "oai_dc");
+    let (_, body, _) = get(
+        &fixture.app,
+        &format!("/oai?verb=ListRecords&resumptionToken={unknown_set}"),
+    )
+    .await;
+    assert!(body.contains("badArgument"), "{body}");
+
+    let bad_prefix = forged_token(None, "../../etc/passwd");
+    let (_, body, _) = get(
+        &fixture.app,
+        &format!("/oai?verb=ListRecords&resumptionToken={bad_prefix}"),
+    )
+    .await;
+    assert!(body.contains("badArgument"), "{body}");
+
+    let fine = forged_token(None, "oai_dc");
+    let (_, body, _) = get(
+        &fixture.app,
+        &format!("/oai?verb=ListRecords&resumptionToken={fine}"),
+    )
+    .await;
+    assert!(body.contains("<ListRecords>"), "{body}");
+}

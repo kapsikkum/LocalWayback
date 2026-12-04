@@ -296,6 +296,20 @@ async fn list_records(
                 ));
             }
             let token = decode_token(token)?;
+            // The token is not signed, so a forged one must not reach a set
+            // that `ListSets` would not offer.
+            if let Some(set) = token.set.as_deref() {
+                let public = collections::get(&state.pool, set)
+                    .await
+                    .map_err(internal)?
+                    .is_some_and(|row| row.visibility == "public");
+                if !public {
+                    return Err(bad_argument("malformed resumptionToken"));
+                }
+            }
+            if !matches!(token.prefix.as_str(), "oai_dc" | "localwayback") {
+                return Err(bad_argument("malformed resumptionToken"));
+            }
             (
                 token.prefix,
                 token.from,
@@ -626,6 +640,9 @@ fn xml_response(body: String) -> Response {
         .into_response()
 }
 
+/// Escape text for XML 1.0. Characters the format cannot carry (most C0
+/// controls, U+FFFE/U+FFFF) are dropped: one title containing U+0001 must not
+/// make the whole harvest response ill-formed.
 fn escape(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
     for character in value.chars() {
@@ -635,6 +652,8 @@ fn escape(value: &str) -> String {
             '>' => out.push_str("&gt;"),
             '"' => out.push_str("&quot;"),
             '\'' => out.push_str("&apos;"),
+            '\t' | '\n' | '\r' => out.push(character),
+            other if (other as u32) < 0x20 || matches!(other, '\u{fffe}' | '\u{ffff}') => {}
             other => out.push(other),
         }
     }

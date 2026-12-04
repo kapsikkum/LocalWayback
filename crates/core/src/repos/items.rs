@@ -250,6 +250,27 @@ pub async fn soft_delete(pool: &SqlitePool, id: &str) -> Result<()> {
     Ok(())
 }
 
+/// Record the signed-in user that created an item. Only the first call sticks:
+/// an owner is never silently replaced.
+pub async fn set_created_by(pool: &SqlitePool, id: &str, user_id: &str) -> Result<()> {
+    sqlx::query("UPDATE items SET created_by = ? WHERE id = ? AND created_by IS NULL")
+        .bind(user_id)
+        .bind(id)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// The user that created an item, if one was recorded.
+pub async fn created_by(pool: &SqlitePool, id: &str) -> Result<Option<String>> {
+    let owner: Option<Option<String>> =
+        sqlx::query_scalar("SELECT created_by FROM items WHERE id = ?")
+            .bind(id)
+            .fetch_optional(pool)
+            .await?;
+    Ok(owner.flatten())
+}
+
 /// Patch mutable metadata. `None` leaves a field unchanged.
 pub async fn update(
     pool: &SqlitePool,

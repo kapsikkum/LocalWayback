@@ -367,6 +367,82 @@ async fn takedown_apply_tombstones_and_reject_keeps_serving() {
 }
 
 #[tokio::test]
+async fn applying_a_takedown_blocks_the_blob_until_an_admin_unblocks_it() {
+    let env = env().await;
+    let app = app(env.state.clone());
+    let data = b"blocked after takedown";
+    let item_id = seed_item(&env, data, "blocked.txt").await;
+    let hash = blake3::hash(data).to_hex().to_string();
+
+    let (_, created) = request(
+        &app,
+        "POST",
+        "/api/v1/admin/takedowns",
+        Some(serde_json::json!({
+            "target_type": "item",
+            "target_id": item_id,
+            "requester": "rights holder",
+            "reason": "claimed copyright"
+        })),
+    )
+    .await;
+    let takedown_id = created["id"].as_str().expect("takedown id").to_string();
+    assert!(
+        !localwayback_core::repos::blocked_blobs::is_blocked(&env.pool, &hash)
+            .await
+            .expect("check"),
+        "a request alone blocks nothing"
+    );
+
+    let (status, applied) = request(
+        &app,
+        "POST",
+        &format!("/api/v1/admin/takedowns/{takedown_id}/apply"),
+        Some(serde_json::json!({"notice": "Removed."})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{applied}");
+    assert!(
+        localwayback_core::repos::blocked_blobs::is_blocked(&env.pool, &hash)
+            .await
+            .expect("check"),
+        "applying blocks the BLAKE3"
+    );
+
+    let (status, listed) = request(&app, "GET", "/api/v1/admin/blocked-blobs", None).await;
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    assert_eq!(listed["blocked"][0]["blake3_hex"], hash.as_str());
+    assert_eq!(listed["blocked"][0]["takedown_id"], takedown_id.as_str());
+
+    let (status, _) = request(&app, "DELETE", "/api/v1/admin/blocked-blobs/not-a-hash", None).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    let (status, body) = request(
+        &app,
+        "DELETE",
+        &format!("/api/v1/admin/blocked-blobs/{hash}"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(
+        !localwayback_core::repos::blocked_blobs::is_blocked(&env.pool, &hash)
+            .await
+            .expect("check")
+    );
+    let (status, _) = request(
+        &app,
+        "DELETE",
+        &format!("/api/v1/admin/blocked-blobs/{hash}"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    let (_, audit) = request(&app, "GET", "/api/v1/admin/audit?action=takedown.*", None).await;
+    assert!(audit.to_string().contains("takedown.unblock"), "{audit}");
+}
+
+#[tokio::test]
 async fn takedown_tombstones_every_item_sharing_the_blob_in_one_transaction() {
     let env = env().await;
     let app = app(env.state.clone());

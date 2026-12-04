@@ -613,7 +613,7 @@ async fn create_saved_feed(
         name: record.name,
         rss_url: format!("{base}/feeds/search/{token}.xml"),
         atom_url: format!("{base}/feeds/search/{token}.atom"),
-        search_href: format!("/search?saved={}&feed={token}", record.id),
+        search_href: format!("/search?saved={}", record.id),
     });
     response
         .headers_mut()

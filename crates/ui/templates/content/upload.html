@@ -28,7 +28,7 @@
     <div class="dropzone">
       <svg class="i i-lg"><use href="#i-upload"/></svg>
       <div class="t-h">Choose a file</div>
-      <div class="t-sm t-2">Resumable, {{ chunk_size }} byte chunks. A dropped connection continues where it stopped.</div>
+      <div class="t-sm t-2">Resumable, {{ chunk_size_label }} chunks. A dropped connection continues where it stopped.</div>
       <div class="field mt-2">
         <label class="sr-only" for="file">File</label>
         <input class="input" id="file" name="file" type="file" required>
@@ -79,7 +79,7 @@
   <section class="panel">
     <div class="panel-h"><h2><svg class="i"><use href="#i-info"/></svg>How it works</h2></div>
     <div class="panel-b stack t-sm">
-      <p>The browser asks the API for an upload session, then sends {{ chunk_size }} byte chunks. The server hashes the bytes in one pass and stores identical content once.</p>
+      <p>The browser asks the API for an upload session, then sends {{ chunk_size_label }} chunks. The server hashes the bytes in one pass and stores identical content once.</p>
       <p>If a connection drops, reload and choose the same file; the uploader resumes from the last acknowledged offset.</p>
       <p>Duplicates create a new item that shares the existing stored copy, so no extra bytes are written.</p>
     </div>
@@ -87,7 +87,7 @@
   <section class="panel">
     <div class="panel-h"><h2><svg class="i"><use href="#i-shield"/></svg>Limits</h2></div>
     <div class="panel-b stack-sm t-sm">
-      <div class="spread"><span>Resumable chunk</span><span class="mono">{{ chunk_size }} B</span></div>
+      <div class="spread"><span>Resumable chunk</span><span class="mono">{{ chunk_size_label }}</span></div>
       <div class="spread"><span>Fallback form</span><span class="mono">{{ max_bytes_label }}</span></div>
     </div>
   </section>

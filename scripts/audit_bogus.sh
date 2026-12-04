@@ -36,6 +36,10 @@ MARKERS=(
   "18,402"
   "96,288"
   "night-owl-ansi-pack"
+  "Phase 5"
+  "Not implemented"
+  "not implemented"
+  "*.iso,*.zip,*.txt"
 )
 
 ROUTES=(

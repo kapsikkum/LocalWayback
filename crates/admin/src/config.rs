@@ -147,6 +147,8 @@ fn is_secret_key(key: &str) -> bool {
         "authorization",
         "cookie",
         "session",
+        // Chat webhooks (Slack, Discord, ...) carry the secret in the path.
+        "webhook",
     ]
     .iter()
     .any(|needle| key.contains(needle))
@@ -241,6 +243,19 @@ mod tests {
         }
         assert!(text.contains("<redacted>"));
         assert!(text.contains("\"read_only\":true"));
+    }
+
+    #[test]
+    fn webhook_url_path_secrets_are_redacted() {
+        let mut config = Config::default();
+        config.notifications.enabled = true;
+        config.notifications.webhook_url =
+            "https://hooks.example.test/services/T000/B000/path-secret-value".to_string();
+        let text = serde_json::to_string(&view(&config)).expect("json");
+        assert!(!text.contains("path-secret-value"), "{text}");
+        assert!(!text.contains("hooks.example.test"), "{text}");
+        assert!(is_secret_key("webhook_url"));
+        assert!(!is_secret_key("timeout_ms"));
     }
 
     #[test]

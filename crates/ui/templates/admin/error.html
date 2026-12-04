@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{% import "partials/ui.html" as ui %}
+{% block title %}{{ heading }} · LocalWayback{% endblock %}
+{% block content %}
+<div class="cols-side">
+{% include "admin/_subnav.html" %}
+<div class="stack-lg">
+<div class="page-head">
+<div>
+<h1 class="t-title">{{ heading }}</h1>
+<p class="lede">The request was not applied and nothing was changed.</p>
+</div>
+<div class="row"><a class="btn" href="/admin" data-history-back><svg class="i"><use href="#i-chev-l"/></svg>Go back</a></div>
+</div>
+<section class="panel">
+<div class="panel-h"><h2><svg class="i"><use href="#i-alert"/></svg>{{ status }}</h2></div>
+<div class="panel-b stack">
+<p class="measure">{{ message }}</p>
+</div>
+<div class="panel-f"><a href="/admin">Admin overview</a></div>
+</section>
+</div>
+</div>
+{% endblock %}

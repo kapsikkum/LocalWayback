@@ -101,32 +101,12 @@
 <section class="panel" id="torrent">
 <div class="panel-h">
 <h2><svg class="i"><use href="#i-network"/></svg>Torrent or magnet</h2>
+<span class="t-xs t-3">command line</span>
 </div>
 <div class="panel-b stack">
-<p class="t-2">There is no web form for torrent or magnet ingest in this build. See <a href="/torrents">Torrents</a> for what is indexed.</p>
-</div>
-</div>
-<div class="grid-3 mt-3">
-<div class="field"><label class="label-t">Policy</label><select class="select"><option>Metadata only</option><option>Selected files</option><option>Everything</option></select></div>
-<div class="field"><label class="label-t">Include</label><input class="input mono" value="*.iso,*.zip,*.txt"></div>
-<div class="field"><label class="label-t">Max bytes</label><input class="input mono" value="50 GiB"></div>
-</div>
-<div class="alert s-warn-box mt-3"><svg class="i"><use href="#i-alert"/></svg>
-<div>Fetching payload is opt-in and off by default on public instances. The hash blocklist is checked before anything is stored.</div>
-</div>
-<div class="hr"></div>
-<p class="hint">Dry-run rows appear here after you submit a magnet or a <span class="mono">.torrent</span> file. Nothing is fetched while torrent support is off.</p>
+<p class="t-2">There is no web form for torrent or magnet ingest in this build. Add metadata with <span class="mono">localwayback torrent</span>; see <a href="/torrents">Torrents</a> for what is indexed. Nothing is fetched from a swarm.</p>
 </div>
 </section>
 {% endif %}
-<section class="panel" id="folder">
-<div class="panel-h">
-<h2><svg class="i"><use href="#i-folder"/></svg>Folder on disk</h2>
-</div>
-<div class="panel-b stack">
-<p class="hint">Folder import is a CLI operation on this instance. It walks the tree, respects <span class="mono">.gitignore</span>/<span class="mono">.ignore</span>, skips symlinks, and shows the same dry-run plan before writing.</p>
-<pre class="code-block mono">localwayback import dir /path/to/folder --collection local-history --dry-run</pre>
-<p class="hint">Drop <span class="mono">--dry-run</span> to import for real.</p>
-</div></section>
 </div>
 {% endblock %}

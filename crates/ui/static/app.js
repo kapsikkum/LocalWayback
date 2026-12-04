@@ -32,6 +32,12 @@
     if (message && !window.confirm(message)) e.preventDefault();
   });
 
+  // Error pages: "Go back" returns to the form that failed when there is history.
+  document.addEventListener('click', function (e) {
+    var link = e.target && e.target.closest && e.target.closest('[data-history-back]');
+    if (link && window.history.length > 1) { e.preventDefault(); window.history.back(); }
+  });
+
   document.addEventListener('keydown', function (e) {
     if (e.key === '/' && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) {
       var s = document.querySelector('.head-search input');

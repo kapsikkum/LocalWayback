@@ -2,9 +2,10 @@
 
 use bytes::Bytes;
 use localwayback_core::domain::PlacementMode;
-use localwayback_core::repos::users;
+use localwayback_core::repos::{blocked_blobs, items, users};
 use localwayback_ingest::{
-    CreateUploadRequest, IngestError, IngestService, UploadActor, parse_content_range,
+    CreateUploadRequest, IngestError, IngestRequest, IngestService, UploadActor,
+    parse_content_range,
 };
 use localwayback_testing::test_env_with;
 
@@ -203,4 +204,121 @@ async fn byte_quota_counts_open_and_completed_uploads_at_create_and_complete() {
         .create_upload_for(request("admin.bin", quota), &admin)
         .await
         .expect("admin exempt");
+}
+
+#[tokio::test]
+async fn completed_uploads_record_their_owner() {
+    let (env, ingest) = service(|_| {}).await;
+    let alice = user(&env, "alice").await;
+    let created = ingest
+        .create_upload_for(request("own.bin", 10), &alice)
+        .await
+        .expect("create");
+    let range = parse_content_range("bytes 0-9/10").expect("range");
+    ingest
+        .append_chunk_for(&created.upload_id, &alice, range, body())
+        .await
+        .expect("append");
+    let done = ingest
+        .complete_upload_for(&created.upload_id, &alice)
+        .await
+        .expect("complete");
+    assert_eq!(
+        items::created_by(&env.pool, &done.item_id)
+            .await
+            .expect("owner"),
+        alice.user_id
+    );
+}
+
+#[tokio::test]
+async fn direct_ingest_records_owner_and_counts_usage() {
+    let (env, ingest) = service(|_| {}).await;
+    let alice = user(&env, "alice").await;
+    let reader = Box::pin(std::io::Cursor::new(b"direct bytes".to_vec()));
+    let outcome = ingest
+        .ingest_direct_for(
+            reader,
+            IngestRequest {
+                size_hint: Some(12),
+                ..IngestRequest::new("direct.txt")
+            },
+            &alice,
+        )
+        .await
+        .expect("direct");
+    assert_eq!(
+        items::created_by(&env.pool, &outcome.item_id)
+            .await
+            .expect("owner"),
+        alice.user_id
+    );
+    let used: i64 = sqlx::query_scalar("SELECT used_bytes FROM users WHERE id = ?")
+        .bind(alice.user_id.clone())
+        .fetch_one(&env.pool)
+        .await
+        .expect("used");
+    assert_eq!(used, 12);
+}
+
+#[tokio::test]
+async fn a_blocked_blob_cannot_be_ingested_again_until_unblocked() {
+    let (env, ingest) = service(|_| {}).await;
+    let bytes = b"taken down bytes".to_vec();
+    let first = ingest
+        .ingest_stream(
+            Box::pin(std::io::Cursor::new(bytes.clone())),
+            IngestRequest::new("a.txt"),
+        )
+        .await
+        .expect("first ingest");
+
+    let mut tx = env.pool.begin().await.expect("tx");
+    blocked_blobs::block_tx(&mut tx, &first.blob_hash, "takedown", None, "admin")
+        .await
+        .expect("block");
+    tx.commit().await.expect("commit");
+
+    let refused = ingest
+        .ingest_stream(
+            Box::pin(std::io::Cursor::new(bytes.clone())),
+            IngestRequest::new("b.txt"),
+        )
+        .await
+        .expect_err("same bytes are refused");
+    assert!(matches!(refused, IngestError::BlockedBlob(_)), "{refused}");
+    let count = |hash: String| {
+        let pool = env.pool.clone();
+        async move {
+            sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM items WHERE primary_blob_hash = ?")
+                .bind(hash)
+                .fetch_one(&pool)
+                .await
+                .expect("count")
+        }
+    };
+    assert_eq!(count(first.blob_hash.clone()).await, 1, "no second item");
+
+    // Other content is unaffected.
+    ingest
+        .ingest_stream(
+            Box::pin(std::io::Cursor::new(b"something else".to_vec())),
+            IngestRequest::new("c.txt"),
+        )
+        .await
+        .expect("other bytes");
+
+    assert!(
+        blocked_blobs::unblock(&env.pool, &first.blob_hash)
+            .await
+            .expect("unblock")
+    );
+    ingest
+        .ingest_stream(
+            Box::pin(std::io::Cursor::new(bytes)),
+            IngestRequest::new("d.txt"),
+        )
+        .await
+        .expect("allowed after unblock");
+    assert_eq!(count(first.blob_hash).await, 2);
 }

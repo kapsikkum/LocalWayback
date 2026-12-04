@@ -7,11 +7,11 @@ use axum::Json;
 use axum::extract::{Multipart, Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use localwayback_auth::{Caller, Viewer};
+use localwayback_auth::{AuthPrincipal, Caller, RequiredAccess, Viewer};
 use localwayback_core::repos::collections::CollectionRecord;
 use localwayback_core::repos::items::{self, ItemFilter, ItemPage, ItemRecord};
 use localwayback_core::repos::{collections, tags};
-use localwayback_ingest::{IngestRequest, sanitize_filename};
+use localwayback_ingest::{IngestRequest, UploadActor, sanitize_filename};
 use localwayback_storage::BlobReader;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -106,9 +106,31 @@ pub struct UpdateBody {
     pub visibility: Option<String>,
 }
 
+/// Curators and admins (and the auth-disabled operator) may change any item.
+/// An uploader may change only an item they created.
+async fn require_item_editor(
+    state: &AppState,
+    principal: &AuthPrincipal,
+    id: &str,
+) -> ApiResult<()> {
+    if principal.is_admin() || principal.allows(RequiredAccess::Curate) {
+        return Ok(());
+    }
+    let owner = items::created_by(&state.pool, id).await?;
+    match (owner.as_deref(), principal.user_id.as_deref()) {
+        (Some(owner), Some(user)) if owner == user => Ok(()),
+        _ => Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            "Forbidden",
+            "only the uploader of this item or a curator may change it",
+        )),
+    }
+}
+
 pub async fn update(
     State(state): State<Arc<AppState>>,
     Viewer(access): Viewer,
+    Caller(principal): Caller,
     Path(id): Path<String>,
     Json(body): Json<UpdateBody>,
 ) -> ApiResult<Json<ItemDetail>> {
@@ -128,6 +150,7 @@ pub async fn update(
     };
 
     item_or_404(&state, &id, access).await?;
+    require_item_editor(&state, &principal, &id).await?;
     let updated = items::update(
         &state.pool,
         &id,
@@ -152,8 +175,12 @@ pub async fn update(
 
 pub async fn delete(
     State(state): State<Arc<AppState>>,
+    Viewer(access): Viewer,
+    Caller(principal): Caller,
     Path(id): Path<String>,
 ) -> ApiResult<StatusCode> {
+    item_or_404(&state, &id, access).await?;
+    require_item_editor(&state, &principal, &id).await?;
     items::soft_delete(&state.pool, &id).await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -326,7 +353,15 @@ pub async fn create(
         actor: principal.actor_name(),
         ..IngestRequest::new(sanitized.display)
     };
-    let result = state.ingest.ingest_stream(reader, request).await;
+    let actor = UploadActor::user(
+        principal.user_id.clone(),
+        principal.actor_name(),
+        principal.is_admin(),
+    );
+    let result = state
+        .ingest
+        .ingest_direct_for(reader, request, &actor)
+        .await;
     let _ = tokio::fs::remove_file(&upload.path).await;
     let outcome = result?;
 

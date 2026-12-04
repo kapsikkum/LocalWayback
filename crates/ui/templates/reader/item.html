@@ -108,12 +108,12 @@
     </div>
   </section>
 
-  <section class="panel" aria-label="Provenance">
-    <div class="panel-h"><h2><svg class="i"><use href="#i-history"/></svg>Provenance</h2></div>
+  <section class="panel" aria-label="Ingest record">
+    <div class="panel-h"><h2><svg class="i"><use href="#i-history"/></svg>Ingest record</h2></div>
     <div class="panel-b">
       {% match detail.provenance_json %}
       {% when Some with (provenance) %}<pre class="mono t-xs rw-pre">{{ provenance }}</pre>
-      {% when None %}<p class="t-sm t-2">No provenance document was stored at ingest.</p>
+      {% when None %}<p class="t-sm t-2">No ingest record was stored for this item.</p>
       {% endmatch %}
     </div>
   </section>

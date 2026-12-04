@@ -207,7 +207,32 @@ pub async fn middleware(
     with_principal(response, principal)
 }
 
+/// Signed-in JSON and HTML responses (token pages, admin tables, item
+/// metadata a viewer may see but the public may not) are never stored by a
+/// shared cache. Responses that chose their own policy keep it.
+fn mark_no_store(response: &mut Response, principal: &AuthPrincipal) {
+    if !principal.authenticated || response.headers().contains_key(header::CACHE_CONTROL) {
+        return;
+    }
+    let cacheable_type = response
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .map(|value| {
+            value.starts_with("application/json")
+                || value.starts_with("application/problem+json")
+                || value.starts_with("text/html")
+        })
+        .unwrap_or(false);
+    if cacheable_type {
+        response
+            .headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    }
+}
+
 fn with_principal(mut response: Response, principal: AuthPrincipal) -> Response {
+    mark_no_store(&mut response, &principal);
     response.extensions_mut().insert(principal);
     response
 }
@@ -225,6 +250,7 @@ fn with_principal_maybe_clear(
             }
         }
     }
+    mark_no_store(&mut response, &principal);
     response.extensions_mut().insert(principal);
     response
 }
@@ -253,7 +279,7 @@ fn is_mutation(method: &Method) -> bool {
 fn need_for(path: &str, method: &Method) -> Need {
     if matches!(
         path,
-        "/healthz" | "/readyz" | "/metrics" | "/login" | "/logout" | "/api/v1/auth/login" | "/oai"
+        "/healthz" | "/readyz" | "/login" | "/logout" | "/api/v1/auth/login"
     ) || path.starts_with("/static/")
     {
         return Need::Public;
@@ -261,7 +287,10 @@ fn need_for(path: &str, method: &Method) -> Need {
     if path.starts_with("/api/v1/auth/") {
         return Need::Auth;
     }
-    if path == "/admin"
+    // Metrics can reveal storage topology and job counts; require an admin
+    // session/token instead of leaving them world-readable on a public bind.
+    if path == "/metrics"
+        || path == "/admin"
         || path.starts_with("/admin/")
         || path == "/jobs"
         || path.starts_with("/jobs/")
@@ -295,11 +324,6 @@ fn need_for(path: &str, method: &Method) -> Need {
     if path.starts_with("/api/v1/saved-searches") {
         return Need::Auth;
     }
-    // Metrics can reveal storage topology and job counts; require an admin
-    // session/token instead of leaving them world-readable on a public bind.
-    if path == "/metrics" {
-        return Need::Admin;
-    }
     if is_mutation(method) {
         return Need::Write;
     }
@@ -309,6 +333,15 @@ fn need_for(path: &str, method: &Method) -> Need {
 /// Mutations of an existing item or collection. Creating one (`POST
 /// /api/v1/items`, `POST /api/v1/collections`) stays an uploader action.
 fn needs_curator(path: &str, method: &Method) -> bool {
+    // PATCH and DELETE of one item are open to uploaders; the handler checks
+    // that the caller created the item unless they are a curator or admin.
+    if let Some(rest) = path.strip_prefix("/api/v1/items/")
+        && !rest.is_empty()
+        && !rest.contains('/')
+        && matches!(*method, Method::PATCH | Method::DELETE)
+    {
+        return false;
+    }
     let Some(rest) = path.strip_prefix("/api/v1/items/") else {
         return path
             .strip_prefix("/api/v1/collections/")
@@ -635,7 +668,6 @@ mod tests {
     #[test]
     fn editing_existing_items_needs_a_curator() {
         for path in [
-            "/api/v1/items/01ABC",
             "/api/v1/items/01ABC/pin",
             "/api/v1/items/01ABC/tags",
             "/api/v1/items/01ABC/collections/c1",
@@ -645,6 +677,16 @@ mod tests {
             assert_eq!(need_for(path, &Method::POST), Need::Curate, "{path}");
             assert_eq!(need_for(path, &Method::GET), Need::Read, "{path}");
         }
+        // The item itself is editable by its uploader; the handler checks owner.
+        assert_eq!(
+            need_for("/api/v1/items/01ABC", &Method::PATCH),
+            Need::Write
+        );
+        assert_eq!(
+            need_for("/api/v1/items/01ABC", &Method::DELETE),
+            Need::Write
+        );
+        assert_eq!(need_for("/api/v1/items/01ABC", &Method::GET), Need::Read);
         assert_eq!(need_for("/api/v1/items", &Method::POST), Need::Write);
         assert_eq!(need_for("/api/v1/collections", &Method::POST), Need::Write);
         assert_eq!(
@@ -683,6 +725,13 @@ mod tests {
         assert_eq!(need_for("/preferences", &Method::GET), Need::Read);
         assert_eq!(need_for("/jobs", &Method::GET), Need::Admin);
         assert_eq!(need_for("/ingest", &Method::GET), Need::Write);
+    }
+
+    #[test]
+    fn metrics_need_an_admin_and_oai_follows_public_read() {
+        assert_eq!(need_for("/metrics", &Method::GET), Need::Admin);
+        assert_eq!(need_for("/oai", &Method::GET), Need::Read);
+        assert_eq!(need_for("/healthz", &Method::GET), Need::Public);
     }
 
     #[test]

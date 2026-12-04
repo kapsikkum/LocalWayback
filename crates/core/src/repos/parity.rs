@@ -228,7 +228,15 @@ pub async fn hash_referenced_elsewhere(
              (SELECT COUNT(*) FROM items WHERE primary_blob_hash = ?1)
            + (SELECT COUNT(*) FROM trash WHERE blob_hash = ?1 AND purged_at IS NULL)
            + (SELECT COUNT(*) FROM parity_shards
-              WHERE blob_hash = ?1 AND set_id <> ?2)",
+              WHERE blob_hash = ?1 AND set_id <> ?2)
+           + (SELECT COUNT(*) FROM item_derivatives WHERE blob_hash = ?1)
+           + (SELECT COUNT(*) FROM web_captures
+              WHERE payload_blob_hash = ?1 OR warc_blob_hash = ?1)
+           + (SELECT COUNT(*) FROM warc_imports WHERE blob_hash = ?1)
+           + (SELECT COUNT(*) FROM git_repo_snapshots WHERE bundle_blob_hash = ?1)
+           + (SELECT COUNT(*) FROM git_thread_attachments WHERE blob_hash = ?1)
+           + (SELECT COUNT(*) FROM torrents WHERE torrent_blob_hash = ?1)
+           + (SELECT COUNT(*) FROM torrent_files WHERE blob_hash = ?1)",
     )
     .bind(blob_hash)
     .bind(exclude_set)

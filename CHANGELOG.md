@@ -3,6 +3,36 @@
 All notable changes to LocalWayback are recorded here. Phases follow `PLAN.md`
 §16; the tree stays buildable at every entry.
 
+## Unreleased — final audit fixes
+
+### Added
+- Migration `0014_item_owner.sql`: `items.created_by` and the `blocked_blobs` table.
+- Uploaders may `PATCH`/`DELETE` their own items (chunked, direct and `/upload` uploads record the
+  owner); curators and admins may edit any. Direct uploads enforce `users.quota_bytes` and
+  `uploads.user_quota_bytes` and are audited under the signed-in user.
+- Applying a takedown blocks the blob's BLAKE3; ingest refuses it (HTTP 451) until an admin calls
+  `DELETE /api/v1/admin/blocked-blobs/{hash}`. `GET /api/v1/admin/blocked-blobs` lists the hashes.
+- `GET /api/v1/openapi.json`: static list of every path, method and required access (no schemas).
+- Admin form errors render with the console chrome, the real status and a "Go back" link.
+- `docs/AUDIT-2026-12-05-FINAL.md`, D054; OPERATIONS notes on cookies, `/metrics` and `/oai`.
+
+### Fixed
+- `/oai` now needs read access like the rest of the reader (it was always public); C0 control
+  characters can no longer make OAI responses ill-formed XML; forged resumption tokens cannot select
+  a private set or an unserved prefix.
+- `/metrics` needs an admin when auth is on (the gate was unreachable).
+- Signed-in JSON and HTML (token pages included) are `Cache-Control: no-store`.
+- Parity delete no longer releases a shard blob that a capture, WARC import, git bundle or
+  attachment, torrent file or derivative still references; a shard file that vanished is reported as
+  a lost shard instead of a 500.
+- The saved-feed "Back" link no longer carries the raw feed token in its URL.
+- `notifications.webhook_url` is redacted in the config view (secrets live in webhook paths).
+- Login limiter table is bounded (expired sweep, then a shared stricter bucket).
+- UI: parity panel is no longer nested in the at-risk card; removed "Not implemented (Phase 5)" from
+  the blob inspector, the fake torrent controls and a duplicated panel on `/ingest`; the item page
+  has one "Provenance" panel; `/upload` shows a human chunk size; dead `phase5.html` and
+  `git_placeholder.html` templates deleted.
+
 ## Unreleased — PAR2-style parity (§6.5)
 
 ### Added

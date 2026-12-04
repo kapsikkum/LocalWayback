@@ -11,8 +11,9 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::routing::get;
 use localwayback_app::AppState;
-use localwayback_auth::Viewer;
+use localwayback_auth::{Caller, Viewer};
 use localwayback_core::repos::collections;
+use localwayback_ingest::UploadActor;
 use localwayback_ingest::service::IngestRequest;
 use serde::Deserialize;
 use tokio::io::AsyncWriteExt;
@@ -35,6 +36,7 @@ struct UploadPage {
     max_bytes: u64,
     max_bytes_label: String,
     chunk_size: u64,
+    chunk_size_label: String,
     error: Option<String>,
 }
 
@@ -86,6 +88,7 @@ fn render(
         max_bytes,
         max_bytes_label: view::format_bytes(i64::try_from(max_bytes).unwrap_or(i64::MAX)),
         chunk_size,
+        chunk_size_label: view::format_bytes(i64::try_from(chunk_size).unwrap_or(i64::MAX)),
         error,
     };
     let mut response = match page.render() {
@@ -106,6 +109,7 @@ fn render(
 async fn fallback_upload(
     State(state): State<Arc<AppState>>,
     Viewer(access): Viewer,
+    Caller(principal): Caller,
     headers: HeaderMap,
     mut multipart: Multipart,
 ) -> Response {
@@ -291,16 +295,42 @@ async fn fallback_upload(
         collection_id,
         tags,
         size_hint: Some(written),
-        actor: "web-upload".to_string(),
+        actor: principal.actor_name(),
         ..IngestRequest::new("placeholder")
     };
 
-    let outcome = match state.ingest.ingest_path(&path, request).await {
+    let actor = UploadActor::user(
+        principal.user_id.clone(),
+        principal.actor_name(),
+        principal.is_admin(),
+    );
+    let file = match tokio::fs::File::open(&path).await {
+        Ok(file) => file,
+        Err(err) => {
+            let _ = tokio::fs::remove_file(&path).await;
+            tracing::error!(error = %err, "could not reopen fallback temp file");
+            return render(
+                &headers,
+                None,
+                Vec::new(),
+                Some("could not read the stored upload".to_string()),
+                StatusCode::INTERNAL_SERVER_ERROR,
+                max_direct,
+                state.config.uploads.chunk_size_bytes,
+            );
+        }
+    };
+    let reader: localwayback_storage::BlobReader = Box::pin(file);
+    let outcome = match state.ingest.ingest_direct_for(reader, request, &actor).await {
         Ok(outcome) => outcome,
         Err(err) => {
             let _ = tokio::fs::remove_file(&path).await;
             let status = match &err {
                 localwayback_ingest::IngestError::TooLarge => StatusCode::PAYLOAD_TOO_LARGE,
+                localwayback_ingest::IngestError::QuotaExceeded(_) => StatusCode::PAYLOAD_TOO_LARGE,
+                localwayback_ingest::IngestError::BlockedBlob(_) => {
+                    StatusCode::UNAVAILABLE_FOR_LEGAL_REASONS
+                }
                 localwayback_ingest::IngestError::InvalidFilename(_)
                 | localwayback_ingest::IngestError::InvalidTag(_)
                 | localwayback_ingest::IngestError::CollectionNotFound(_) => {

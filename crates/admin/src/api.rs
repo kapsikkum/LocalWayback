@@ -149,6 +149,11 @@ pub fn router(state: Arc<AdminState>) -> Router {
         .route("/api/v1/admin/jobs/{id}/cancel", post(cancel_job))
         .route("/api/v1/admin/jobs/kinds/{kind}/pause", post(pause_kind))
         .route("/api/v1/admin/jobs/kinds/{kind}/resume", post(resume_kind))
+        .route("/api/v1/admin/blocked-blobs", get(list_blocked_blobs))
+        .route(
+            "/api/v1/admin/blocked-blobs/{hash}",
+            delete(unblock_blob),
+        )
         .route("/api/v1/admin/at-risk", get(at_risk))
         .route(
             "/api/v1/admin/notifications",
@@ -678,6 +683,25 @@ async fn reject_takedown(
 ) -> Result<Json<takedowns::TakedownAction>, AdminError> {
     let state = state.with_actor(&actor);
     Ok(Json(takedowns::reject(&state, &id, &body.reason).await?))
+}
+
+async fn list_blocked_blobs(
+    State(state): State<Arc<AdminState>>,
+    Query(query): Query<LimitQuery>,
+) -> Result<Json<Value>, AdminError> {
+    state.ensure_enabled()?;
+    let rows = takedowns::list_blocked(&state.pool, query.limit.unwrap_or(100)).await?;
+    Ok(Json(json!({ "blocked": rows })))
+}
+
+async fn unblock_blob(
+    State(state): State<Arc<AdminState>>,
+    actor: Actor,
+    Path(hash): Path<String>,
+) -> Result<Json<Value>, AdminError> {
+    let state = state.with_actor(&actor);
+    takedowns::unblock(&state, &hash).await?;
+    Ok(Json(json!({ "unblocked": true, "blob": hash })))
 }
 
 // ------------------------------------------------------------------ crawl

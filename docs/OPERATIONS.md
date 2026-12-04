@@ -76,6 +76,33 @@ rejects.
   unchanged.
 - Nothing is physically deleted by a takedown. Replica bytes and metadata stay
   in the database. Removing bytes is a separate, two-phase trash/GC operation.
+- **Apply also blocks the blob.** The BLAKE3 goes into `blocked_blobs`; uploading,
+  importing or ingesting the same bytes fails with HTTP 451 until an admin runs
+  `DELETE /api/v1/admin/blocked-blobs/{hash}` (audited as `takedown.unblock`).
+  `GET /api/v1/admin/blocked-blobs` lists what is blocked. Blobs written straight
+  to storage by the WARC and git importers are not checked.
+
+## Access, cookies and caches
+
+- With `auth.enabled = true`, `/oai`, `/api/v1/openapi.json` and the reader follow
+  `auth.public_read`; `/metrics` and everything under `/admin` need an admin
+  session or an `admin`-scoped token (`curl -H "Authorization: Bearer …" /metrics`).
+  `/healthz` and `/readyz` stay public for orchestrators; `/readyz` lists tier
+  names and booleans only.
+- The session cookie is `HttpOnly; SameSite=Lax` and gets `Secure` only when
+  `server.base_url` is `https://`. It has no `__Host-` prefix on purpose: that
+  prefix requires `Secure` and would stop `http://localhost` logins. Behind a TLS
+  proxy set `server.base_url` to the public https URL. Each login mints a new
+  random session; older sessions stay valid (several devices) until the account
+  is disabled, `user passwd` is run, an admin forces a logout, or they expire.
+- Signed-in JSON and HTML are sent `Cache-Control: no-store`. Previews are
+  `public` only for fully public items.
+- The login limiter is per peer address (10 a minute) and tracks at most 4096
+  addresses; behind one proxy address every client shares a bucket, so rate-limit
+  at the proxy as well.
+- Items record the signed-in uploader (`items.created_by`). Uploaders may edit and
+  delete their own items; curators and admins may edit any. Items from the CLI,
+  importers or an auth-disabled instance have no owner and are curator-only.
 
 ## Parity (PAR2-style)
 

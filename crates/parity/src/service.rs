@@ -753,7 +753,16 @@ impl ParityService {
                 let mut bytes = Vec::new();
                 let mut buffer = vec![0u8; READ_CHUNK];
                 loop {
-                    let read = reader.read(&mut buffer).await?;
+                    // A replica row can say "present" while the file has gone;
+                    // the failure then shows up mid-read. That is a lost shard,
+                    // not a server fault.
+                    let read = match reader.read(&mut buffer).await {
+                        Ok(read) => read,
+                        Err(_) => {
+                            slot.problem = Some("no readable replica".to_string());
+                            return Ok(());
+                        }
+                    };
                     if read == 0 {
                         break;
                     }
@@ -829,7 +838,15 @@ impl ParityService {
         let mut bytes = Vec::new();
         let mut buffer = vec![0u8; READ_CHUNK];
         loop {
-            let read = reader.read(&mut buffer).await?;
+            let read = match reader.read(&mut buffer).await {
+                Ok(read) => read,
+                Err(_) => {
+                    return Err(ParityError::Inconsistent(
+                        blob_hash.to_string(),
+                        "source blob could not be read from any replica".to_string(),
+                    ));
+                }
+            };
             if read == 0 {
                 break;
             }
