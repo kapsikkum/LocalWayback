@@ -300,9 +300,7 @@ pub(crate) async fn ingest_multipart(
         Err(err) => {
             let status = match &err {
                 localwayback_ingest::IngestError::TooLarge => StatusCode::PAYLOAD_TOO_LARGE,
-                localwayback_ingest::IngestError::QuotaExceeded(_) => {
-                    StatusCode::PAYLOAD_TOO_LARGE
-                }
+                localwayback_ingest::IngestError::QuotaExceeded(_) => StatusCode::PAYLOAD_TOO_LARGE,
                 localwayback_ingest::IngestError::BlockedBlob(_) => {
                     StatusCode::UNAVAILABLE_FOR_LEGAL_REASONS
                 }

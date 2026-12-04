@@ -171,8 +171,14 @@ fn build(app: Option<Arc<AppState>>) -> Router {
         .route("/web/timemap/{*url}", get(timemap))
         .route("/ingest", get(ingest))
         .route("/ingest/ia", get(ingest_ia).post(ingest_enqueue))
-        .route("/ingest/warc", get(ingest_warc_page).post(ingest_warc_upload))
-        .route("/ingest/files", get(ingest_files_page).post(ingest_files_upload))
+        .route(
+            "/ingest/warc",
+            get(ingest_warc_page).post(ingest_warc_upload),
+        )
+        .route(
+            "/ingest/files",
+            get(ingest_files_page).post(ingest_files_upload),
+        )
         .route("/ingest/folder", get(ingest_folder))
         .route(
             "/ingest/torrent",
@@ -3419,10 +3425,8 @@ async fn ingest_enqueue(
             urlencode(&job)
         ))
         .into_response(),
-        Err(err) => {
-            Redirect::to(&format!("/ingest/ia?error={}", urlencode(&err.to_string())))
-                .into_response()
-        }
+        Err(err) => Redirect::to(&format!("/ingest/ia?error={}", urlencode(&err.to_string())))
+            .into_response(),
     }
 }
 
@@ -3590,25 +3594,25 @@ async fn ingest_warc_upload(
         let name = field.name().unwrap_or_default().to_string();
         match name.as_str() {
             "file" => {
-                let next = match crate::upload::stage_file_field(&mut field, &directory, limit).await
-                {
-                    Ok(staged) => staged,
-                    Err(err) => {
-                        if let Some(staged) = staged.as_ref() {
-                            let _ = tokio::fs::remove_file(&staged.path).await;
+                let next =
+                    match crate::upload::stage_file_field(&mut field, &directory, limit).await {
+                        Ok(staged) => staged,
+                        Err(err) => {
+                            if let Some(staged) = staged.as_ref() {
+                                let _ = tokio::fs::remove_file(&staged.path).await;
+                            }
+                            return warc_page(
+                                theme,
+                                enabled,
+                                err.status,
+                                String::new(),
+                                collection,
+                                tags_input,
+                                None,
+                                Some(err.message),
+                            );
                         }
-                        return warc_page(
-                            theme,
-                            enabled,
-                            err.status,
-                            String::new(),
-                            collection,
-                            tags_input,
-                            None,
-                            Some(err.message),
-                        );
-                    }
-                };
+                    };
                 if let Some(old) = staged.replace(next) {
                     let _ = tokio::fs::remove_file(&old.path).await;
                 }
@@ -3639,14 +3643,8 @@ async fn ingest_warc_upload(
         .filter(|tag| !tag.is_empty())
         .map(str::to_string)
         .collect();
-    let outcome = import_staged_warc(
-        &app,
-        &staged.path,
-        &staged.filename,
-        &collection,
-        &tags,
-    )
-    .await;
+    let outcome =
+        import_staged_warc(&app, &staged.path, &staged.filename, &collection, &tags).await;
     let _ = tokio::fs::remove_file(&staged.path).await;
 
     match outcome {
@@ -3848,7 +3846,7 @@ async fn ingest_torrent_upload(
     let mut identifier = String::new();
     let mut torrent: Option<(String, Vec<u8>)> = None;
 
-    while let Some(mut field) = match multipart.next_field().await {
+    while let Some(field) = match multipart.next_field().await {
         Ok(field) => field,
         Err(err) => {
             return torrent_page(
@@ -3901,12 +3899,7 @@ async fn ingest_torrent_upload(
     let service = TorrentService::new(app.pool.clone(), app.ingest.clone());
     let result = if let Some((filename, bytes)) = torrent {
         service
-            .add_bytes(
-                bytes,
-                &filename,
-                SourceSpec::upload(filename.clone()),
-                "ui",
-            )
+            .add_bytes(bytes, &filename, SourceSpec::upload(filename.clone()), "ui")
             .await
     } else if !magnet.trim().is_empty() {
         service.add_magnet(magnet.trim()).await

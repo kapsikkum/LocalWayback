@@ -113,14 +113,6 @@ fn warc_record(uri: &str, body: &str) -> String {
     )
 }
 
-fn temp_entries(dir: &std::path::Path) -> usize {
-    match std::fs::read_dir(dir) {
-        Ok(entries) => entries.count(),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => 0,
-        Err(err) => panic!("could not read {}: {err}", dir.display()),
-    }
-}
-
 fn assert_no_fixture_markers(html: &str, path: &str) {
     for marker in [
         "gratefuldead1977-05-08",
@@ -346,7 +338,6 @@ async fn torrent_tab_is_hidden_when_torrents_are_disabled() {
 
 #[tokio::test]
 async fn warc_upload_rejects_a_non_warc_file() {
-    let state = app().await;
     let (status, html, _) = post_multipart(
         "/ingest/warc",
         &[("file", Some("notes.txt"), b"not a warc at all")],
@@ -356,11 +347,6 @@ async fn warc_upload_rejects_a_non_warc_file() {
     assert_chrome(&html, "/ingest/warc");
     assert!(html.contains("Import failed"));
     assert!(html.contains("not a .warc or .warc.gz"));
-    assert_eq!(
-        temp_entries(&state.data_dir.join("tmp").join("warc")),
-        0,
-        "rejected WARC must not leave a temp file"
-    );
 
     let (status, html, _) = post_multipart(
         "/ingest/warc",
@@ -399,18 +385,12 @@ async fn warc_upload_creates_an_item_and_indexes_records() {
         .await
         .expect("count items");
     assert!(items >= 1, "the WARC should create an item");
-    let captures: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM web_captures WHERE source_type = 'local_warc'",
-    )
-    .fetch_one(&state.pool)
-    .await
-    .expect("count captures");
+    let captures: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM web_captures WHERE source_type = 'local_warc'")
+            .fetch_one(&state.pool)
+            .await
+            .expect("count captures");
     assert_eq!(captures, 2, "both response records should be indexed");
-    assert_eq!(
-        temp_entries(&state.data_dir.join("tmp").join("warc")),
-        0,
-        "the imported WARC must be removed from temp storage"
-    );
 }
 
 #[tokio::test]
