@@ -1808,6 +1808,7 @@ dependencies = [
  "localwayback-app",
  "localwayback-auth",
  "localwayback-core",
+ "localwayback-export",
  "localwayback-git",
  "localwayback-ia",
  "localwayback-ingest",
@@ -1839,6 +1840,24 @@ dependencies = [
  "toml",
  "tracing",
  "ulid",
+]
+
+[[package]]
+name = "localwayback-export"
+version = "0.4.0"
+dependencies = [
+ "async-trait",
+ "localwayback-core",
+ "localwayback-storage",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "sqlx",
+ "tempfile",
+ "thiserror",
+ "time",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]
@@ -1963,6 +1982,7 @@ dependencies = [
  "localwayback-app",
  "localwayback-auth",
  "localwayback-core",
+ "localwayback-export",
  "localwayback-git",
  "localwayback-ingest",
  "localwayback-preview",
@@ -2022,6 +2042,7 @@ dependencies = [
  "image",
  "localwayback-app",
  "localwayback-core",
+ "localwayback-export",
  "localwayback-ingest",
  "localwayback-preview",
  "localwayback-server",
@@ -2056,6 +2077,7 @@ dependencies = [
  "localwayback-app",
  "localwayback-auth",
  "localwayback-core",
+ "localwayback-export",
  "localwayback-git",
  "localwayback-ia",
  "localwayback-ingest",

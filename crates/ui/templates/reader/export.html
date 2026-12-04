@@ -1,0 +1,86 @@
+{% extends "base.html" %}
+{% import "partials/ui.html" as ui %}
+{% block title %}Export · LocalWayback{% endblock %}
+{% block content %}
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/">Browse</a><span class="sep-dot"></span><span>Export</span></nav>
+<div class="page-head">
+<div>
+<h1 class="t-title">Export</h1>
+<p class="lede">Exports are generated from canonical data, not from previews. Every export carries a manifest with checksums and provenance so it can be verified after it leaves this instance.</p>
+</div>
+<div class="row"><button class="btn btn-primary" type="submit" form="export-form"><svg class="i"><use href="#i-download"/></svg>Start export</button></div>
+</div>
+{% if created %}<div class="panel"><div class="panel-b"><p class="hint">Export queued. It will appear under Recent exports as soon as the worker claims it.</p></div></div>{% endif %}
+<div class="cols-aside">
+<div class="stack-lg">
+<form id="export-form" method="post" action="/export" class="stack-lg">
+<section class="panel">
+<div class="panel-h">
+<h2><svg class="i"><use href="#i-filter"/></svg>1 · Scope</h2>
+</div>
+<div class="panel-b stack">
+<div class="field"><label class="label-t" for="scope">What to export</label><select class="select" id="scope" name="scope">{% for s in scopes %}<option value="{{ s.value }}"{% if s.selected %} selected{% endif %}>{{ s.label }} — {{ s.meta }}</option>{% endfor %}</select><span class="hint">Private items are excluded. Collections are listed from this archive.</span></div>
+</div>
+</section>
+<section class="panel">
+<div class="panel-h">
+<h2><svg class="i"><use href="#i-archive"/></svg>2 · Format</h2>
+</div>
+<div class="panel-b stack">
+<div class="grid-2">{% for f in formats %}<label class="check choice"><input type="radio" name="format" value="{{ f.value }}"{% if f.selected %} checked{% endif %}><span class="name"><b>{{ f.name }}</b><span class="hint">{{ f.hint }}</span></span></label>{% endfor %}</div>
+</div>
+</section>
+</form>
+<section class="panel">
+<div class="panel-h">
+<h2><svg class="i"><use href="#i-file-text"/></svg>3 · Manifest preview</h2>
+</div>
+<div class="panel-b stack"><pre class="code">{{ preview }}</pre>
+<dl class="kv wide">
+<dt>estimated size</dt>
+<dd>{{ estimate_bytes }}</dd>
+<dt>estimated items</dt>
+<dd>{{ estimate_items }}</dd>
+<dt>checksums</dt>
+<dd>sha256 per file, blake3 in provenance</dd>
+<dt>origin labels</dt>
+<dd>included in bag-info and per item</dd>
+</dl>
+</div>
+</section>
+</div>
+<aside class="stack">
+<section class="panel">
+<div class="panel-h">
+<h2><svg class="i"><use href="#i-history"/></svg>Recent exports</h2>
+</div>
+<div class="panel-b stack">
+<div class="stack-sm">
+{% for r in recent %}
+<div class="spread list-row">
+<div>
+<div class="fw-5">{{ r.name }}</div>
+<div class="t-xs t-3">{{ r.meta }}</div>
+</div>
+<div class="right">{% if let Some(href) = r.download %}<a class="btn btn-ghost btn-sm" href="{{ href }}">download</a> {% endif %}{% call ui::status(r.kind, r.label) %}</div>
+</div>
+{% else %}
+<p class="hint">No exports yet. Choose a scope and format, then start one.</p>
+{% endfor %}
+</div>
+</div>
+<div class="panel-f"><span>Artifacts stay under <span class="mono">&lt;data&gt;/exports</span></span></div>
+</section>
+<section class="panel">
+<div class="panel-h">
+<h2><svg class="i"><use href="#i-shield"/></svg>Verification</h2>
+</div>
+<div class="panel-b stack">
+<p class="hint">For a BagIt export, unpack the tar and verify with the manifest:</p>
+<pre class="code">sha256sum -c manifest-sha256.txt</pre>
+<p class="hint">BagIt validation: <span class="mono">bagit.py --validate</span>. The bag is self-describing; it does not need this instance to be readable.</p>
+</div>
+</section>
+</aside>
+</div>
+{% endblock %}

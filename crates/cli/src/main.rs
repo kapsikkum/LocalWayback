@@ -14,6 +14,7 @@ use localwayback_core::db;
 use localwayback_core::jobs::{JobQueue, JobRegistry, JobRunner, RunnerConfig};
 use localwayback_core::repos::{collections, replicas, tiers, users};
 use localwayback_core::search;
+use localwayback_export::{BuildOptions, ExportFormat, ExportScope, ExportService, build, tar};
 use localwayback_git::jobs::{GIT_REPO_SYNC, GIT_THREAD_SYNC, register_git_jobs};
 use localwayback_git::{GitService, GitSettings, store as git_store};
 use localwayback_ia::jobs::register_ia_jobs;
@@ -109,6 +110,11 @@ enum Command {
         #[command(subcommand)]
         command: WarcCommand,
     },
+    /// Build an archive export (BagIt or JSONL metadata).
+    Export {
+        #[command(subcommand)]
+        command: ExportCommand,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -203,6 +209,34 @@ enum WarcCommand {
         collection: Option<String>,
         #[arg(long)]
         tags: Option<String>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum ExportCommand {
+    /// Build a BagIt 1.0 bag and write it as a tar file.
+    Bagit {
+        /// Collection slug or ULID. Omit for the whole archive.
+        #[arg(long)]
+        collection: Option<String>,
+        /// Item ULID. Omit for the whole archive.
+        #[arg(long)]
+        item: Option<String>,
+        /// Write the archive tar here.
+        #[arg(long)]
+        out: PathBuf,
+    },
+    /// Build a streamed JSONL metadata export.
+    Jsonl {
+        /// Collection slug or ULID. Omit for the whole archive.
+        #[arg(long)]
+        collection: Option<String>,
+        /// Item ULID. Omit for the whole archive.
+        #[arg(long)]
+        item: Option<String>,
+        /// Write the JSONL file here.
+        #[arg(long)]
+        out: PathBuf,
     },
 }
 
@@ -408,7 +442,43 @@ async fn run() -> Result<()> {
                 tags,
             } => warc_import_cmd(cli.config.as_deref(), file, collection, tags).await,
         },
+        Command::Export { command } => match command {
+            ExportCommand::Bagit {
+                collection,
+                item,
+                out,
+            } => {
+                export_cmd(
+                    cli.config.as_deref(),
+                    ExportKind::Bagit,
+                    collection,
+                    item,
+                    out,
+                )
+                .await
+            }
+            ExportCommand::Jsonl {
+                collection,
+                item,
+                out,
+            } => {
+                export_cmd(
+                    cli.config.as_deref(),
+                    ExportKind::Jsonl,
+                    collection,
+                    item,
+                    out,
+                )
+                .await
+            }
+        },
     }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum ExportKind {
+    Bagit,
+    Jsonl,
 }
 
 fn init_tracing() {
@@ -428,7 +498,15 @@ fn load_config(path: Option<&Path>) -> Result<Config> {
 }
 
 fn prepare_dirs(config: &Config) -> Result<()> {
-    for sub in ["", "tmp", "derived", "quarantine", "logs", "backups"] {
+    for sub in [
+        "",
+        "tmp",
+        "derived",
+        "quarantine",
+        "logs",
+        "backups",
+        "exports",
+    ] {
         let dir = if sub.is_empty() {
             config.storage.data_dir.clone()
         } else {
@@ -530,6 +608,12 @@ async fn serve(config_path: Option<&Path>, bind_override: Option<String>) -> Res
     register_git_jobs(&mut registry, git);
     let ia = IaService::from_ingest(ingest.clone()).map_err(|err| anyhow!("{err}"))?;
     register_ia_jobs(&mut registry, ia);
+    let export_service = ExportService::new(
+        pool.clone(),
+        router.clone(),
+        config.storage.data_dir.clone(),
+    );
+    localwayback_export::register_export_jobs(&mut registry, export_service);
     if let Some(previews) = &previews {
         registry.insert(BlobGcHandler::with_purger(
             router.clone(),
@@ -557,6 +641,7 @@ async fn serve(config_path: Option<&Path>, bind_override: Option<String>) -> Res
     per_kind.insert("ia_item_ingest".to_string(), 1usize);
     per_kind.insert("ia_cdx_ingest".to_string(), 1usize);
     per_kind.insert("warc_index".to_string(), 1usize);
+    per_kind.insert("export_build".to_string(), 1usize);
     let jobs = queue.clone();
     let runner = Arc::new(JobRunner::new(
         queue,
@@ -950,6 +1035,121 @@ async fn git_list(config_path: Option<&Path>) -> Result<()> {
             repo.source_name
         );
     }
+    Ok(())
+}
+
+async fn export_cmd(
+    config_path: Option<&Path>,
+    kind: ExportKind,
+    collection: Option<String>,
+    item: Option<String>,
+    out: PathBuf,
+) -> Result<()> {
+    use tokio::io::AsyncWriteExt;
+
+    if collection.is_some() && item.is_some() {
+        bail!("choose either --collection or --item, not both");
+    }
+    let config = load_config(config_path)?;
+    prepare_dirs(&config)?;
+    let pool = open_pool(&config).await?;
+    let router = build_router(&config, &pool, None).await?;
+    let service = ExportService::new(
+        pool.clone(),
+        router.clone(),
+        config.storage.data_dir.clone(),
+    );
+
+    let requested = match (item, collection) {
+        (Some(id), None) => ExportScope::Item { id },
+        (None, Some(id)) => ExportScope::Collection { id },
+        _ => ExportScope::Archive,
+    };
+    let scope = service
+        .normalize_scope(&requested)
+        .await
+        .map_err(|err| anyhow!("{err}"))?;
+    let format = match kind {
+        ExportKind::Bagit => ExportFormat::Bagit,
+        ExportKind::Jsonl => ExportFormat::Jsonl,
+    };
+
+    let staging = build::staging_dir(
+        &config.storage.data_dir,
+        &format!("cli-{}", localwayback_core::ids::new_id()),
+    );
+    if tokio::fs::try_exists(&staging).await.unwrap_or(false) {
+        tokio::fs::remove_dir_all(&staging).await?;
+    }
+    tokio::fs::create_dir_all(&staging).await?;
+
+    let result = build::build_into(
+        &pool,
+        &router,
+        &scope,
+        format,
+        &staging,
+        &BuildOptions::default(),
+        None,
+    )
+    .await;
+
+    let stats = match result {
+        Ok(stats) => stats,
+        Err(err) => {
+            let _ = tokio::fs::remove_dir_all(&staging).await;
+            return Err(anyhow!("{err}"));
+        }
+    };
+
+    if let Some(parent) = out.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("cannot create {}", parent.display()))?;
+    }
+    let part = PathBuf::from(format!("{}.part", out.display()));
+    let written = {
+        let write_result: Result<u64> = async {
+            match kind {
+                ExportKind::Bagit => {
+                    let mut file = tokio::fs::File::create(&part).await?;
+                    tar::write_tar(&staging, &mut file).await?;
+                    file.flush().await?;
+                    Ok(tokio::fs::metadata(&part).await?.len())
+                }
+                ExportKind::Jsonl => {
+                    let source = staging.join("items.jsonl");
+                    tokio::fs::copy(&source, &part).await?;
+                    Ok(tokio::fs::metadata(&part).await?.len())
+                }
+            }
+        }
+        .await;
+        match write_result {
+            Ok(written) => written,
+            Err(err) => {
+                let _ = tokio::fs::remove_file(&part).await;
+                let _ = tokio::fs::remove_dir_all(&staging).await;
+                return Err(err);
+            }
+        }
+    };
+    if let Err(err) = tokio::fs::rename(&part, &out).await {
+        let _ = tokio::fs::remove_file(&part).await;
+        let _ = tokio::fs::remove_dir_all(&staging).await;
+        return Err(err.into());
+    }
+    let _ = tokio::fs::remove_dir_all(&staging).await;
+
+    println!(
+        "wrote {} ({} items, {} payload bytes, {} artifact bytes, manifest sha256 {})",
+        out.display(),
+        stats.items,
+        stats.bytes,
+        written,
+        stats.artifact_sha256
+    );
     Ok(())
 }
 

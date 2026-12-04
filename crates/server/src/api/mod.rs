@@ -2,6 +2,7 @@
 
 pub mod auth;
 pub mod collections;
+pub mod exports;
 pub mod items;
 pub mod preview;
 pub mod raw;
@@ -176,6 +177,9 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/api/v1/uploads/{id}", patch(uploads::append))
         .route("/api/v1/uploads/{id}", delete(uploads::abort))
         .route("/api/v1/uploads/{id}/complete", post(uploads::complete))
+        .route("/api/v1/exports", get(exports::list).post(exports::create))
+        .route("/api/v1/exports/{id}", get(exports::detail))
+        .route("/api/v1/exports/{id}/download", get(exports::download))
 }
 
 /// Resolve a collection slug (preferred) or ULID.

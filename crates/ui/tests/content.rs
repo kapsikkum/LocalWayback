@@ -132,7 +132,6 @@ const ROUTES: &[&str] = &[
     "/git/github/mrk-dev/zinepress/wiki/installation",
     "/torrents",
     "/torrents/e7712a0c3b4d5e6f7a8b9c0d1e2f3a4b5c6d41fe",
-    "/export",
     "/ingest",
 ];
 

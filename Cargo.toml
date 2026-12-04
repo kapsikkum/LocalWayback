@@ -11,6 +11,7 @@ members = [
     "crates/ui",
     "crates/admin",
     "crates/ia",
+    "crates/export",
     "crates/testing",
     "crates/git",
 ]

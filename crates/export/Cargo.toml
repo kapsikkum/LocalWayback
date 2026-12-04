@@ -1,0 +1,25 @@
+[package]
+name = "localwayback-export"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish = false
+description = "BagIt and JSONL exports for LocalWayback"
+
+[dependencies]
+async-trait.workspace = true
+localwayback-core = { path = "../core" }
+localwayback-storage = { path = "../storage" }
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+sqlx.workspace = true
+thiserror.workspace = true
+time.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -1,4 +1,4 @@
-//! Content shard: git browsing, torrents, export, ingest and upload.
+//! Content shard: git browsing, torrents, ingest and upload.
 //!
 //! `router()` is the whole shard. It owns `ContentState` (fixtures today, a
 //! repository handle later) and every handler. Templates extend
@@ -141,7 +141,6 @@ fn build(app: Option<Arc<AppState>>) -> Router {
         )
         .route("/torrents", get(torrents))
         .route("/torrents/{infohash}", get(torrent))
-        .route("/export", get(export))
         .route("/web", get(web))
         .route("/web/{timestamp}/{*url}", get(web_replay))
         .route("/web/timemap/{url}", get(timemap))
@@ -1410,25 +1409,6 @@ async fn torrent(
 }
 
 // ---------------------------------------------------------- export and ingest
-
-#[derive(Template)]
-#[template(path = "content/export.html")]
-struct ExportTmpl<'a> {
-    theme: &'static str,
-    nav: &'static str,
-    export: &'a fixture_data::Export,
-}
-
-async fn export(
-    State(state): State<Arc<ContentState>>,
-    Extension(Theme(theme)): Extension<Theme>,
-) -> Response {
-    render(ExportTmpl {
-        theme,
-        nav: "browse",
-        export: &state.data.export,
-    })
-}
 
 #[derive(Debug, Clone, Default)]
 struct CaptureView {

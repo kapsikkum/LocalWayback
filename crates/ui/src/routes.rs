@@ -5,13 +5,14 @@ use std::time::Instant;
 
 use askama::Template;
 use axum::Router;
-use axum::extract::{Path, Query, State};
+use axum::extract::{Form, Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
-use axum::response::{Html, IntoResponse, Response};
+use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::routing::get;
 use localwayback_app::AppState;
 use localwayback_core::repos::{blobs, collections, items, replicas, tags};
 use localwayback_core::search::{self, SearchFilter};
+use localwayback_export::{ExportFormat, ExportScope, ExportService};
 use localwayback_preview::{Kind, PreviewError};
 use serde::Deserialize;
 
@@ -107,6 +108,7 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/collections", get(collections_page))
         .route("/collections/{slug}", get(collection_page))
         .route("/tags/{tag}", get(tag_page))
+        .route("/export", get(export_page).post(create_export))
 }
 
 pub fn render<T: Template>(template: T) -> Response {
@@ -850,6 +852,284 @@ async fn tag_page(
         items: items.iter().map(ItemView::from_record).collect(),
         related: related.iter().map(view::TagView::from_count).collect(),
     })
+}
+
+// -------------------------------------------------------------------- export
+
+#[derive(Debug, Clone)]
+pub struct ExportScopeOption {
+    pub value: String,
+    pub label: String,
+    pub meta: String,
+    pub selected: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct ExportFormatOption {
+    pub value: &'static str,
+    pub name: &'static str,
+    pub hint: &'static str,
+    pub selected: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct ExportRunView {
+    pub name: String,
+    pub meta: String,
+    pub kind: &'static str,
+    pub label: &'static str,
+    pub download: Option<String>,
+}
+
+#[derive(Template)]
+#[template(path = "reader/export.html")]
+struct ExportPage {
+    theme: &'static str,
+    nav: &'static str,
+    scopes: Vec<ExportScopeOption>,
+    formats: Vec<ExportFormatOption>,
+    estimate_items: String,
+    estimate_bytes: String,
+    recent: Vec<ExportRunView>,
+    preview: String,
+    created: bool,
+}
+
+#[derive(Deserialize)]
+pub struct ExportQuery {
+    theme: Option<String>,
+    scope: Option<String>,
+    format: Option<String>,
+    created: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct ExportCreateForm {
+    scope: String,
+    format: String,
+}
+
+fn ui_scope(value: &str) -> Option<ExportScope> {
+    let value = value.trim();
+    if value.is_empty() || value == "archive" {
+        return Some(ExportScope::Archive);
+    }
+    if let Some(slug) = value.strip_prefix("collection:") {
+        return Some(ExportScope::Collection {
+            id: slug.to_string(),
+        });
+    }
+    if let Some(id) = value.strip_prefix("item:") {
+        return Some(ExportScope::Item { id: id.to_string() });
+    }
+    None
+}
+
+fn ui_format(value: Option<&str>) -> ExportFormat {
+    match value {
+        Some("jsonl") => ExportFormat::Jsonl,
+        _ => ExportFormat::Bagit,
+    }
+}
+
+fn export_service(state: &AppState) -> Arc<ExportService> {
+    ExportService::new(
+        state.pool.clone(),
+        state.router.clone(),
+        state.data_dir.clone(),
+    )
+}
+
+async fn export_page(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Query(query): Query<ExportQuery>,
+) -> Response {
+    let service = export_service(&state);
+    let requested = query.scope.as_deref().and_then(ui_scope);
+    let Some(scope) = requested else {
+        return not_found(
+            &headers,
+            query.theme.as_deref(),
+            "/export?scope=unknown".to_string(),
+        );
+    };
+    let scope = match service.normalize_scope(&scope).await {
+        Ok(scope) => scope,
+        Err(_) => {
+            return not_found(
+                &headers,
+                query.theme.as_deref(),
+                "/export?scope=unknown".to_string(),
+            );
+        }
+    };
+    let format = ui_format(query.format.as_deref());
+
+    let recent_rows = match service.recent(12).await {
+        Ok(rows) => rows,
+        Err(err) => return internal(err),
+    };
+    let archive_estimate = match service
+        .estimate(&ExportScope::Archive, ExportFormat::Bagit)
+        .await
+    {
+        Ok(estimate) => estimate,
+        Err(err) => return internal(err),
+    };
+    let estimate = match service.estimate(&scope, format).await {
+        Ok(estimate) => estimate,
+        Err(err) => return internal(err),
+    };
+    let collections = match collections::list_with_counts(&state.pool).await {
+        Ok(rows) => rows,
+        Err(err) => return internal(err),
+    };
+
+    let selected_scope = match &scope {
+        ExportScope::Archive => "archive".to_string(),
+        ExportScope::Collection { id } => {
+            let slug = collections
+                .iter()
+                .find(|collection| collection.id == *id)
+                .map(|collection| collection.slug.clone())
+                .unwrap_or_else(|| id.clone());
+            format!("collection:{slug}")
+        }
+        ExportScope::Item { id } => format!("item:{id}"),
+    };
+
+    let mut scopes = vec![ExportScopeOption {
+        value: "archive".to_string(),
+        label: "Whole archive".to_string(),
+        meta: format!(
+            "{} items · {}",
+            view::format_count(archive_estimate.items),
+            view::format_bytes(archive_estimate.bytes)
+        ),
+        selected: matches!(scope, ExportScope::Archive),
+    }];
+    for collection in &collections {
+        let value = format!("collection:{}", collection.slug);
+        scopes.push(ExportScopeOption {
+            selected: selected_scope == value,
+            value,
+            label: format!("Collection · {}", collection.name),
+            meta: format!(
+                "{} items · {}",
+                view::format_count(collection.count),
+                view::format_bytes(collection.bytes)
+            ),
+        });
+    }
+
+    let formats = [ExportFormat::Bagit, ExportFormat::Jsonl]
+        .into_iter()
+        .map(|candidate| ExportFormatOption {
+            value: candidate.as_str(),
+            name: match candidate {
+                ExportFormat::Bagit => "BagIt 1.0",
+                ExportFormat::Jsonl => "JSONL metadata",
+            },
+            hint: match candidate {
+                ExportFormat::Bagit => "Files plus manifest-sha256, bag-info with source organisation and external identifier. The safe default for handing data to another institution.",
+                ExportFormat::Jsonl => "Metadata, provenance and file references only. No payload; useful for catalogues and re-ingest elsewhere.",
+            },
+            selected: candidate == format,
+        })
+        .collect();
+
+    let preview = match format {
+        ExportFormat::Bagit => format!(
+            "bagit.txt\nbag-info.txt\nmanifest-sha256.txt        {} lines\ndata/items/<id>/<filename>  {}\ndata/manifests/provenance.jsonl  {} lines",
+            estimate.items + 1,
+            view::format_bytes(estimate.bytes),
+            estimate.items
+        ),
+        ExportFormat::Jsonl => format!(
+            "items.jsonl  {} lines · {}",
+            view::format_count(estimate.items),
+            view::format_bytes(estimate.bytes)
+        ),
+    };
+
+    let recent = recent_rows
+        .iter()
+        .map(|record| {
+            let (kind, label) = match record.state.as_str() {
+                "succeeded" => ("ok", "ready"),
+                "failed" => ("bad", "failed"),
+                "cancelled" => ("none", "cancelled"),
+                "running" => ("run", "building"),
+                _ => ("warn", "queued"),
+            };
+            ExportRunView {
+                name: format!("{} · {}", record.scope_label, record.format),
+                meta: format!(
+                    "{} items · {} · {}",
+                    view::format_count(record.item_count),
+                    view::format_bytes(record.bytes),
+                    view::format_date(record.created_at)
+                ),
+                kind,
+                label,
+                download: (record.state == "succeeded")
+                    .then(|| format!("/api/v1/exports/{}/download", record.id)),
+            }
+        })
+        .collect();
+
+    render(ExportPage {
+        theme: theme::resolve(&headers, query.theme.as_deref()),
+        nav: "browse",
+        scopes,
+        formats,
+        estimate_items: view::format_count(estimate.items),
+        estimate_bytes: view::format_bytes(estimate.bytes),
+        recent,
+        preview,
+        created: query.created.is_some(),
+    })
+}
+
+async fn create_export(
+    State(state): State<Arc<AppState>>,
+    Form(form): Form<ExportCreateForm>,
+) -> Response {
+    let Some(scope) = ui_scope(&form.scope) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            "unknown export scope; choose the archive or a collection\n",
+        )
+            .into_response();
+    };
+    let format = match form.format.as_str() {
+        "bagit" => ExportFormat::Bagit,
+        "jsonl" => ExportFormat::Jsonl,
+        _ => {
+            return (
+                StatusCode::BAD_REQUEST,
+                "unknown export format; choose bagit or jsonl\n",
+            )
+                .into_response();
+        }
+    };
+    let Some(queue) = state.jobs.clone() else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "the job queue is not running in this process\n",
+        )
+            .into_response();
+    };
+    let service = export_service(&state);
+    match service.queue(&*queue, &scope, format).await {
+        Ok(record) => Redirect::to(&format!("/export?created={}", record.id)).into_response(),
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            format!("export could not start: {err}\n"),
+        )
+            .into_response(),
+    }
 }
 
 /// HTML fallback for unmatched routes.

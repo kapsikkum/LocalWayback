@@ -1,4 +1,4 @@
-//! Fixtures for the content shard: git, torrents, export, ingest, upload.
+//! Fixtures for the content shard: git, torrents, ingest and upload.
 //!
 //! Plain `serde::Serialize` values with no I/O. Each screen's shape survives
 //! the later swap from fixtures to repository calls, so templates do not
@@ -387,36 +387,6 @@ pub struct TorrentDetail {
 }
 
 #[derive(Serialize)]
-pub struct EFormat {
-    pub name: &'static str,
-    pub hint: &'static str,
-    pub checked: bool,
-}
-
-#[derive(Serialize)]
-pub struct Kv {
-    pub key: &'static str,
-    pub value: &'static str,
-}
-
-#[derive(Serialize)]
-pub struct ExportRun {
-    pub name: &'static str,
-    pub meta: &'static str,
-    pub kind: &'static str,
-    pub label: &'static str,
-}
-
-#[derive(Serialize)]
-pub struct Export {
-    pub scopes: Vec<&'static str>,
-    pub formats: Vec<EFormat>,
-    pub manifest: &'static str,
-    pub estimates: Vec<Kv>,
-    pub recent: Vec<ExportRun>,
-}
-
-#[derive(Serialize)]
 pub struct IaRow {
     pub item: &'static str,
     pub files: &'static str,
@@ -498,7 +468,6 @@ pub struct ContentState {
     pub wiki: Wiki,
     pub index: TorrentIndex,
     pub torrents: Vec<TorrentDetail>,
-    pub export: Export,
     pub ingest: Ingest,
     pub upload: Upload,
 }
@@ -530,7 +499,6 @@ pub fn state() -> ContentState {
         wiki: wiki(),
         index: torrent_index(),
         torrents: torrent_details(),
-        export: export(),
         ingest: ingest(),
         upload: upload(),
     }
@@ -1711,85 +1679,6 @@ fn torrent_details() -> Vec<TorrentDetail> {
             seed_allowed: false,
         },
     ]
-}
-
-fn export() -> Export {
-    Export {
-        scopes: vec![
-            "Collection: small-web (1,204 items, 84.2 GiB)",
-            "Whole archive (7,300 items, 512 GiB)",
-            "Item: gratefuldead1977-05-08",
-            "Git repository: mrk-dev/zinepress",
-            "Web captures: example.org (1996–2001)",
-        ],
-        formats: vec![
-            EFormat {
-                name: "BagIt 1.0",
-                hint: "Files plus manifest-sha256, bag-info with source organisation and external identifier. The safe default for handing data to another institution.",
-                checked: true,
-            },
-            EFormat {
-                name: "WARC + index",
-                hint: "Synthesised WARC for web captures, plus a CDX file. Payload comes from the original stored records, offsets preserved.",
-                checked: false,
-            },
-            EFormat {
-                name: "JSONL metadata",
-                hint: "Metadata, provenance and file references only. No payload; useful for catalogues and re-ingest elsewhere.",
-                checked: false,
-            },
-            EFormat {
-                name: "Torrent",
-                hint: "Content-addressed pieces plus a generated .torrent and magnet with our web seed. For bulk transfer to peers.",
-                checked: false,
-            },
-        ],
-        manifest: "bagit.txt\nbag-info.txt\nmanifest-sha256.txt        1,204 lines\ndata/items/01JD4ZQ8M2/…    84.2 GiB\ndata/manifests/provenance.jsonl  1,204 lines\ndata/manifests/origins.txt       IA 803 · crawl 284 · upload 117",
-        estimates: vec![
-            Kv {
-                key: "estimated size",
-                value: "84.4 GiB",
-            },
-            Kv {
-                key: "estimated time",
-                value: "~2 h from nas-warm",
-            },
-            Kv {
-                key: "checksums",
-                value: "sha256 per file, blake3 in provenance",
-            },
-            Kv {
-                key: "origin labels",
-                value: "included in bag-info and per item",
-            },
-        ],
-        recent: vec![
-            ExportRun {
-                name: "small-web-bagit-2026-11-30",
-                meta: "84.4 GiB · verified",
-                kind: "ok",
-                label: "verified",
-            },
-            ExportRun {
-                name: "zinepress-1.4.0-bundle",
-                meta: "4.1 MiB · verified",
-                kind: "ok",
-                label: "verified",
-            },
-            ExportRun {
-                name: "example.org-warc-2026-11-24",
-                meta: "1.2 GiB · verified",
-                kind: "ok",
-                label: "verified",
-            },
-            ExportRun {
-                name: "local-history-jsonl",
-                meta: "18 MiB · expired",
-                kind: "none",
-                label: "removed",
-            },
-        ],
-    }
 }
 
 fn ingest() -> Ingest {
