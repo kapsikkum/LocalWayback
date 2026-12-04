@@ -1,0 +1,54 @@
+{% extends "base.html" %}
+{% block title %}WARC ingest · LocalWayback{% endblock %}
+{% block content %}
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/">Browse</a><span class="sep-dot"></span><a href="/ingest">Ingest</a><span class="sep-dot"></span><span>WARC</span></nav>
+<div class="page-head">
+<div>
+<h1 class="t-title">WARC file</h1>
+<p class="lede">Store a <span class="mono">.warc</span> or <span class="mono">.warc.gz</span> byte-for-byte and index its response records for the Wayback views. The upload is streamed to private temporary storage.</p>
+</div>
+</div>
+{% include "partials/ingest_tabs.html" %}
+<section class="panel">
+<div class="panel-h">
+<h2><svg class="i"><use href="#i-file"/></svg>Upload WARC</h2>
+<span class="t-xs t-3">.warc · .warc.gz</span>
+</div>
+<div class="panel-b stack">
+<form class="stack" method="post" action="/ingest/warc" enctype="multipart/form-data">
+<div class="field">
+<label class="label-t" for="warc-file">WARC file</label>
+<input class="input" id="warc-file" name="file" type="file" accept=".warc,.warc.gz,application/gzip" required>
+<span class="hint">Only <span class="mono">.warc</span> and <span class="mono">.warc.gz</span> are accepted. Gzip framing is kept; replay reads records by offset.</span>
+</div>
+<div class="grid-2">
+<div class="field"><label class="label-t" for="warc-collection">Collection (slug)</label><input class="input mono" id="warc-collection" name="collection" value="{{ collection }}" placeholder="optional collection slug"></div>
+<div class="field"><label class="label-t" for="warc-tags">Tags</label><input class="input mono" id="warc-tags" name="tags" value="{{ tags }}" placeholder="optional, comma separated"></div>
+</div>
+<div class="spread mt-3">
+<span class="hint">Origin is set to <span class="mono">warc_import</span>. A duplicate WARC reuses its item and re-indexes idempotently.{% if filename != "" %} Last upload: <span class="mono">{{ filename }}</span>.{% endif %}</span>
+<button class="btn btn-primary" type="submit">Import WARC</button>
+</div>
+</form>
+<div class="hr"></div>
+{% match error %}
+{% when Some with (error) %}
+<div class="alert s-bad-box"><svg class="i"><use href="#i-alert"/></svg><div><b class="fw-5">Import failed.</b> {{ error }}</div></div>
+{% when None %}{% endmatch %}
+{% match result %}
+{% when Some with (result) %}
+<div class="alert s-ok-box"><svg class="i"><use href="#i-check"/></svg><div><b class="fw-5">WARC imported.</b> <span class="mono">{{ result.filename }}</span></div></div>
+<dl class="kv">
+<dt>Item</dt><dd><a class="mono" href="/items/{{ result.item_id }}">{{ result.item_id }}</a></dd>
+<dt>Records</dt><dd>{{ result.records }}</dd>
+<dt>Response records</dt><dd>{{ result.responses }}</dd>
+<dt>Collection</dt><dd>{% if result.collection == "" %}<span class="t-3">none</span>{% else %}<span class="mono">{{ result.collection }}</span>{% endif %}</dd>
+<dt>Tags</dt><dd>{% if result.tags == "" %}<span class="t-3">none</span>{% else %}<span class="mono">{{ result.tags }}</span>{% endif %}</dd>
+</dl>
+<p class="t-sm t-2">Replay the indexed captures from <a href="/web">Web</a> or inspect the original file in the item.</p>
+{% when None %}
+{% endmatch %}
+</div>
+<div class="panel-f">Origin is set to <span class="mono">warc_import</span> at ingest and cannot be edited by users.</div>
+</section>
+{% endblock %}

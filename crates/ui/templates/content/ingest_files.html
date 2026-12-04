@@ -1,0 +1,70 @@
+{% extends "base.html" %}
+{% block title %}File ingest · LocalWayback{% endblock %}
+{% block content %}
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/">Browse</a><span class="sep-dot"></span><a href="/ingest">Ingest</a><span class="sep-dot"></span><span>Files</span></nav>
+<div class="page-head">
+<div>
+<h1 class="t-title">Files</h1>
+<p class="lede">Upload one file with a title, collection and tags. The bytes are hashed while they arrive and identical content is stored once.</p>
+</div>
+</div>
+{% include "partials/ingest_tabs.html" %}
+<div class="cols-aside">
+<div class="stack-lg">
+<section class="panel">
+<div class="panel-h">
+<h2><svg class="i"><use href="#i-upload"/></svg>Upload a file</h2>
+<span class="t-xs t-3">up to {{ max_bytes_label }}</span>
+</div>
+<div class="panel-b stack">
+{% match error %}
+{% when Some with (message) %}
+<div class="alert s-bad-box"><svg class="i"><use href="#i-alert"/></svg><div><b class="fw-5">Upload failed.</b> {{ message }}</div></div>
+{% when None %}{% endmatch %}
+<form method="post" action="/ingest/files" enctype="multipart/form-data" class="stack">
+<div class="field">
+<label class="label-t" for="file">File</label>
+<input class="input" id="file" name="file" type="file" required>
+<span class="hint">The server accepts a single file up to {{ max_bytes_label }}.</span>
+</div>
+<div class="field"><label class="label-t" for="title">Title</label><input class="input" id="title" name="title" value="{{ title }}" placeholder="Defaults to the filename"></div>
+<div class="field">
+<label class="label-t" for="collection">Collection</label>
+<select class="select" id="collection" name="collection">
+<option value="">No collection</option>
+{% for c in collections %}<option value="{{ c.slug }}">{{ c.name }} ({{ c.count_label }})</option>{% endfor %}
+</select>
+{% if collection != "" %}<span class="hint">Previous selection: <span class="mono">{{ collection }}</span></span>{% endif %}
+</div>
+<div class="field">
+<label class="label-t" for="tags">Tags</label>
+<input class="input" id="tags" name="tags" value="{{ tags }}" placeholder="year:1998, medium:zine">
+<span class="hint">Comma separated. Namespaced tags use <span class="mono">namespace:value</span>.</span>
+</div>
+<div class="spread mt-3">
+<dl class="kv"><dt>Origin</dt><dd><span class="origin o-upload">upload</span> <span class="t-xs t-3">set at ingest, immutable</span></dd></dl>
+<button class="btn btn-primary" type="submit">Upload and ingest</button>
+</div>
+</form>
+</div>
+</section>
+</div>
+<aside class="stack" aria-label="File ingest help">
+<section class="panel">
+<div class="panel-h"><h2><svg class="i"><use href="#i-info"/></svg>What happens</h2></div>
+<div class="panel-b stack t-sm">
+<p>The file is streamed to a private temporary file, hashed, placed in the storage tiers, and recorded as an item.</p>
+<p>Duplicates create a new item that shares the existing stored copy, so no extra bytes are written.</p>
+<p>On success this form redirects to the new item. Errors stay on this page.</p>
+</div>
+</section>
+<section class="panel">
+<div class="panel-h"><h2><svg class="i"><use href="#i-shield"/></svg>Limits</h2></div>
+<div class="panel-b stack-sm t-sm">
+<div class="spread"><span>Per file</span><span class="mono">{{ max_bytes_label }}</span></div>
+<div class="spread"><span>Authentication</span><span>upload role</span></div>
+</div>
+</section>
+</aside>
+</div>
+{% endblock %}

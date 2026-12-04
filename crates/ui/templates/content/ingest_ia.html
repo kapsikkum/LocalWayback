@@ -1,0 +1,65 @@
+{% extends "base.html" %}
+{% block title %}Internet Archive ingest · LocalWayback{% endblock %}
+{% block content %}
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/">Browse</a><span class="sep-dot"></span><a href="/ingest">Ingest</a><span class="sep-dot"></span><span>Internet Archive</span></nav>
+<div class="page-head">
+<div>
+<h1 class="t-title">Internet Archive</h1>
+<p class="lede">Import one archive.org item by identifier. Dry run fetches metadata only; enqueue writes the files, verifies IA md5/sha1/crc32 and stores the raw metadata JSON.</p>
+</div>
+</div>
+{% include "partials/ingest_tabs.html" %}
+<section class="panel">
+<div class="panel-h">
+<h2><svg class="i"><use href="#i-download"/></svg>Internet Archive · item</h2>
+<span class="t-xs t-3">requests to archive.org are rate limited</span>
+</div>
+<div class="panel-b stack">
+<form class="stack" method="post" action="/ingest/ia" id="ia-form">
+<div class="grid-3">
+<div class="field"><label class="label-t" for="ia-item">IA identifier</label><input class="input mono" id="ia-item" name="item" value="{% match panel %}{% when Some with (panel) %}{{ panel.identifier }}{% when None %}{% endmatch %}" placeholder="identifier from archive.org/details/…" required></div>
+<div class="field"><label class="label-t" for="ia-collection">Collection (slug)</label><input class="input mono" id="ia-collection" name="collection" value="{% match panel %}{% when Some with (panel) %}{{ panel.collection }}{% when None %}{% endmatch %}" placeholder="optional collection slug"></div>
+<div class="field"><label class="label-t" for="ia-files">File globs</label><input class="input mono" id="ia-files" name="files" placeholder="optional, e.g. *.txt,*.pdf (empty = all files)"></div>
+</div>
+<div class="field"><label class="label-t" for="ia-tags">Extra tags</label><input class="input mono" id="ia-tags" name="tags" placeholder="optional, comma separated"></div>
+<div class="spread mt-3">
+<span class="hint">Dry run reads <span class="mono">archive.org/metadata</span> only. Enqueue queues one <span class="mono">ia_item_ingest</span> job.</span>
+<div class="row">
+<button class="btn" type="submit" formaction="/ingest/ia" formmethod="get">Dry run</button>
+<button class="btn btn-primary" type="submit">Enqueue ingest</button>
+</div>
+</div>
+</form>
+<div class="spread mt-3">{% if torrents_enabled %}<label class="check wrap"><input type="checkbox" checked><span class="name">Also fetch the IA <span class="mono">_archive.torrent</span> and index it</span></label>{% endif %}<label class="check wrap"><input type="checkbox" checked><span class="name">Verify against IA published md5/sha1</span></label></div>
+<div class="hr"></div>
+{% match panel %}
+{% when Some with (panel) %}
+{% match panel.error %}
+{% when Some with (error) %}
+<div class="alert s-bad-box"><svg class="i"><use href="#i-alert"/></svg><div>{{ error }}</div></div>
+{% when None %}{% endmatch %}
+{% match panel.enqueued %}
+{% when Some with (job) %}
+<div class="alert s-ok-box"><svg class="i"><use href="#i-check"/></svg><div>Queued <span class="mono">ia_item_ingest</span> job <span class="mono">{{ job }}</span>.</div></div>
+{% when None %}{% endmatch %}
+{% if panel.file_count > 0 %}
+<b>Dry run · {{ panel.title }}</b>
+<div class="tbl-wrap">
+<table class="tbl">
+<thead><tr><th>File</th><th class="num">Bytes</th><th>Dedupe key</th></tr></thead>
+<tbody>
+{% for file in panel.files %}
+<tr><td class="mono">{{ file.name }}</td><td class="num">{{ file.size }}</td><td class="mono t-xs">{{ file.checksum }}</td></tr>
+{% endfor %}
+</tbody>
+</table>
+</div>
+<div class="spread"><span class="t-sm t-2">{{ panel.file_count }} file(s) · {{ panel.total_bytes }} · {{ panel.skipped }} skipped</span><span class="t-xs t-3">Origin will be <span class="mono">ia_item</span>.</span></div>
+{% endif %}
+{% when None %}
+<span class="t-sm t-2">Enter an identifier and choose Dry run to see the real file plan before anything is written.</span>
+{% endmatch %}
+</div>
+<div class="panel-f">Origin is set to <span class="mono">ia_item</span> at ingest and cannot be edited by users.</div>
+</section>
+{% endblock %}

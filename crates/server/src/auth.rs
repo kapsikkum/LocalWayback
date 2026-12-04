@@ -724,6 +724,16 @@ mod tests {
         assert_eq!(need_for("/preferences", &Method::GET), Need::Read);
         assert_eq!(need_for("/jobs", &Method::GET), Need::Admin);
         assert_eq!(need_for("/ingest", &Method::GET), Need::Write);
+        for path in [
+            "/ingest/ia",
+            "/ingest/warc",
+            "/ingest/files",
+            "/ingest/folder",
+            "/ingest/torrent",
+        ] {
+            assert_eq!(need_for(path, &Method::GET), Need::Write, "{path} GET");
+            assert_eq!(need_for(path, &Method::POST), Need::Write, "{path} POST");
+        }
     }
 
     #[test]

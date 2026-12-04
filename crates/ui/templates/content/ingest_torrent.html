@@ -1,0 +1,34 @@
+{% extends "base.html" %}
+{% block title %}Torrent ingest · LocalWayback{% endblock %}
+{% block content %}
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/">Browse</a><span class="sep-dot"></span><a href="/ingest">Ingest</a><span class="sep-dot"></span><span>Torrent</span></nav>
+<div class="page-head">
+<div>
+<h1 class="t-title">Torrent or magnet</h1>
+<p class="lede">Index torrent metadata from a magnet link, an Internet Archive identifier, or a <span class="mono">.torrent</span> file. No file bytes are fetched from a swarm.</p>
+</div>
+</div>
+{% include "partials/ingest_tabs.html" %}
+<section class="panel">
+<div class="panel-h">
+<h2><svg class="i"><use href="#i-network"/></svg>Add torrent metadata</h2>
+<span class="t-xs t-3">metadata only</span>
+</div>
+<div class="panel-b stack">
+{% match error %}
+{% when Some with (message) %}
+<div class="alert s-bad-box"><svg class="i"><use href="#i-alert"/></svg><div><b class="fw-5">Torrent not added.</b> {{ message }}</div></div>
+{% when None %}{% endmatch %}
+<form class="stack" method="post" action="/ingest/torrent" enctype="multipart/form-data">
+<div class="field"><label class="label-t" for="torrent-magnet">Magnet link</label><input class="input mono" id="torrent-magnet" name="magnet" value="{{ magnet }}" placeholder="magnet:?xt=urn:btih:…"></div>
+<div class="field"><label class="label-t" for="torrent-ia">IA identifier</label><input class="input mono" id="torrent-ia" name="identifier" value="{{ identifier }}" placeholder="identifier from archive.org/details/…"></div>
+<div class="field"><label class="label-t" for="torrent-file">.torrent file</label><input class="input" id="torrent-file" name="torrent" type="file" accept=".torrent,application/x-bittorrent"><span class="hint">Use one source: a magnet, an IA identifier, or a file. The first non-empty source wins in that order.</span></div>
+<div class="spread mt-3">
+<span class="hint">Torrent support is enabled and acknowledged on this instance. See <a href="/torrents">Torrents</a> for what is indexed.</span>
+<button class="btn btn-primary" type="submit">Add metadata</button>
+</div>
+</form>
+</div>
+<div class="panel-f">This form only records metadata. Downloading content needs a separate policy on the torrent page.</div>
+</section>
+{% endblock %}

@@ -7,6 +7,8 @@ use crate::fixtures::content as fixture_data;
 
 use std::sync::Arc;
 
+use std::path::Path as FsPath;
+
 use localwayback_app::AppState;
 use localwayback_torrent::gate;
 
@@ -15,18 +17,22 @@ use askama::filters::Safe;
 use axum::{
     Router,
     body::Body,
-    extract::{Extension, Form, Path, Query, Request, State},
+    extract::{Extension, Form, Multipart, Path, Query, Request, State},
     http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header},
     middleware::{self, Next},
     response::{Html, IntoResponse, Redirect, Response},
-    routing::{get, post},
+    routing::get,
 };
+use localwayback_auth::{Caller, Viewer};
+use localwayback_core::Access;
 use localwayback_core::domain::Origin;
 use localwayback_core::ids::new_id;
-use localwayback_core::repos::replicas;
+use localwayback_core::repos::{collections, replicas};
 use localwayback_git::{browse, store as git_store, wiki_slug};
 use localwayback_ingest::IngestRequest;
+use localwayback_torrent::{MAX_TORRENT_BYTES, SourceSpec, TorrentService};
 use rust_embed::RustEmbed;
+use tokio::io::AsyncReadExt;
 use tokio_util::io::ReaderStream;
 use tower_http::set_header::SetResponseHeaderLayer;
 
@@ -164,7 +170,14 @@ fn build(app: Option<Arc<AppState>>) -> Router {
         .route("/web", get(web))
         .route("/web/timemap/{*url}", get(timemap))
         .route("/ingest", get(ingest))
-        .route("/ingest/ia", post(ingest_enqueue))
+        .route("/ingest/ia", get(ingest_ia).post(ingest_enqueue))
+        .route("/ingest/warc", get(ingest_warc_page).post(ingest_warc_upload))
+        .route("/ingest/files", get(ingest_files_page).post(ingest_files_upload))
+        .route("/ingest/folder", get(ingest_folder))
+        .route(
+            "/ingest/torrent",
+            get(ingest_torrent_page).post(ingest_torrent_upload),
+        )
         .layer(SetResponseHeaderLayer::overriding(
             header::CONTENT_SECURITY_POLICY,
             HeaderValue::from_static(CSP),
@@ -3179,11 +3192,101 @@ struct IngestQuery {
 struct IngestTmpl {
     theme: &'static str,
     nav: &'static str,
+    active: &'static str,
+    torrents_enabled: bool,
+}
+
+#[derive(Template)]
+#[template(path = "content/ingest_ia.html")]
+struct IngestIaTmpl {
+    theme: &'static str,
+    nav: &'static str,
+    active: &'static str,
     panel: Option<IaPanel>,
     torrents_enabled: bool,
 }
 
+#[derive(Debug, Clone, Default)]
+struct WarcResultView {
+    filename: String,
+    item_id: String,
+    records: usize,
+    responses: usize,
+    collection: String,
+    tags: String,
+}
+
+#[derive(Template)]
+#[template(path = "content/ingest_warc.html")]
+struct IngestWarcTmpl {
+    theme: &'static str,
+    nav: &'static str,
+    active: &'static str,
+    torrents_enabled: bool,
+    filename: String,
+    collection: String,
+    tags: String,
+    result: Option<WarcResultView>,
+    error: Option<String>,
+}
+
+#[derive(Template)]
+#[template(path = "content/ingest_files.html")]
+struct IngestFilesTmpl {
+    theme: &'static str,
+    nav: &'static str,
+    active: &'static str,
+    torrents_enabled: bool,
+    collections: Vec<crate::view::CollectionView>,
+    max_bytes_label: String,
+    title: String,
+    collection: String,
+    tags: String,
+    error: Option<String>,
+}
+
+#[derive(Template)]
+#[template(path = "content/ingest_folder.html")]
+struct IngestFolderTmpl {
+    theme: &'static str,
+    nav: &'static str,
+    active: &'static str,
+    torrents_enabled: bool,
+}
+
+#[derive(Template)]
+#[template(path = "content/ingest_torrent.html")]
+struct IngestTorrentTmpl {
+    theme: &'static str,
+    nav: &'static str,
+    active: &'static str,
+    torrents_enabled: bool,
+    magnet: String,
+    identifier: String,
+    error: Option<String>,
+}
+
+async fn torrents_enabled(app: Option<&Arc<AppState>>) -> bool {
+    match app {
+        Some(app) => gate::effective_torrents(&app.pool, &app.config).await,
+        None => false,
+    }
+}
+
 async fn ingest(
+    Extension(Theme(theme)): Extension<Theme>,
+    app: Option<Extension<Arc<AppState>>>,
+) -> Response {
+    let app = app.as_ref().map(|Extension(app)| app);
+    render(IngestTmpl {
+        theme,
+        nav: "ingest",
+        active: "overview",
+        torrents_enabled: torrents_enabled(app).await,
+    })
+}
+
+async fn ingest_ia(
     Extension(Theme(theme)): Extension<Theme>,
     app: Option<Extension<Arc<AppState>>>,
     Query(query): Query<IngestQuery>,
@@ -3244,15 +3347,13 @@ async fn ingest(
         }
         panel = Some(view);
     }
-    let torrents_enabled = match app.as_ref() {
-        Some(Extension(app)) => gate::effective_torrents(&app.pool, &app.config).await,
-        None => false,
-    };
-    render(IngestTmpl {
+    let enabled = torrents_enabled(app.as_ref().map(|Extension(app)| app)).await;
+    render(IngestIaTmpl {
         theme,
         nav: "ingest",
+        active: "ia",
         panel,
-        torrents_enabled,
+        torrents_enabled: enabled,
     })
 }
 
@@ -3273,13 +3374,13 @@ async fn ingest_enqueue(
 ) -> Response {
     let identifier = form.item.trim().to_string();
     if identifier.is_empty() {
-        return Redirect::to("/ingest?error=An+identifier+is+required").into_response();
+        return Redirect::to("/ingest/ia?error=An+identifier+is+required").into_response();
     }
     let Some(app) = app.map(|Extension(app)| app) else {
-        return Redirect::to("/ingest?error=The+job+queue+is+not+attached").into_response();
+        return Redirect::to("/ingest/ia?error=The+job+queue+is+not+attached").into_response();
     };
     let Some(queue) = &app.jobs else {
-        return Redirect::to("/ingest?error=The+job+queue+is+not+running").into_response();
+        return Redirect::to("/ingest/ia?error=The+job+queue+is+not+running").into_response();
     };
     let request = ItemRequest {
         identifier: identifier.clone(),
@@ -3302,7 +3403,7 @@ async fn ingest_enqueue(
     let payload = match serde_json::to_value(&request) {
         Ok(payload) => payload,
         Err(err) => {
-            return Redirect::to(&format!("/ingest?error={}", urlencode(&err.to_string())))
+            return Redirect::to(&format!("/ingest/ia?error={}", urlencode(&err.to_string())))
                 .into_response();
         }
     };
@@ -3311,7 +3412,7 @@ async fn ingest_enqueue(
         .await
     {
         Ok(job) => Redirect::to(&format!(
-            "/ingest?item={}&collection={}&files={}&enqueued={}",
+            "/ingest/ia?item={}&collection={}&files={}&enqueued={}",
             urlencode(&identifier),
             urlencode(&form.collection),
             urlencode(&form.files),
@@ -3319,8 +3420,517 @@ async fn ingest_enqueue(
         ))
         .into_response(),
         Err(err) => {
-            Redirect::to(&format!("/ingest?error={}", urlencode(&err.to_string()))).into_response()
+            Redirect::to(&format!("/ingest/ia?error={}", urlencode(&err.to_string())))
+                .into_response()
         }
+    }
+}
+
+/// A WARC is capped at the smaller of the configured upload limit and 8 GiB.
+const WARC_UPLOAD_CAP: u64 = 8 * 1024 * 1024 * 1024;
+
+#[allow(clippy::too_many_arguments)]
+fn warc_page(
+    theme: &'static str,
+    enabled: bool,
+    status: StatusCode,
+    filename: String,
+    collection: String,
+    tags: String,
+    result: Option<WarcResultView>,
+    error: Option<String>,
+) -> Response {
+    let mut response = render(IngestWarcTmpl {
+        theme,
+        nav: "ingest",
+        active: "warc",
+        torrents_enabled: enabled,
+        filename,
+        collection,
+        tags,
+        result,
+        error,
+    });
+    *response.status_mut() = status;
+    response
+}
+
+async fn ingest_warc_page(
+    Extension(Theme(theme)): Extension<Theme>,
+    app: Option<Extension<Arc<AppState>>>,
+) -> Response {
+    let enabled = torrents_enabled(app.as_ref().map(|Extension(app)| app)).await;
+    warc_page(
+        theme,
+        enabled,
+        StatusCode::OK,
+        String::new(),
+        String::new(),
+        String::new(),
+        None,
+        None,
+    )
+}
+
+async fn read_head(path: &FsPath, bytes: usize) -> std::io::Result<Vec<u8>> {
+    let mut file = tokio::fs::File::open(path).await?;
+    let mut buffer = vec![0u8; bytes];
+    let read = file.read(&mut buffer).await?;
+    buffer.truncate(read);
+    Ok(buffer)
+}
+
+async fn import_staged_warc(
+    app: &AppState,
+    path: &FsPath,
+    filename: &str,
+    collection: &str,
+    tags: &[String],
+) -> Result<localwayback_ia::WarcReport, crate::upload::UploadFailure> {
+    let lower = filename.to_ascii_lowercase();
+    let gz_name = lower.ends_with(".warc.gz");
+    let plain_name = lower.ends_with(".warc");
+    if !gz_name && !plain_name {
+        return Err(crate::upload::UploadFailure::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            format!("{filename:?} is not a .warc or .warc.gz file"),
+        ));
+    }
+    let head = read_head(path, 8).await.map_err(|err| {
+        tracing::error!(error = %err, "could not read the staged WARC head");
+        crate::upload::UploadFailure::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "could not read the uploaded WARC",
+        )
+    })?;
+    let gzip = head.starts_with(&[0x1f, 0x8b]);
+    if gz_name && !gzip {
+        return Err(crate::upload::UploadFailure::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "the filename ends in .warc.gz but the file is not gzip-compressed",
+        ));
+    }
+    if !gzip && !head.starts_with(b"WARC/") {
+        return Err(crate::upload::UploadFailure::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "the file does not start with a WARC/ record header",
+        ));
+    }
+    let service = IaService::from_ingest(app.ingest.clone()).map_err(|err| {
+        tracing::error!(error = %err, "could not build the IA service for WARC import");
+        crate::upload::UploadFailure::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "could not prepare the WARC importer",
+        )
+    })?;
+    let collection = Some(collection.trim()).filter(|value| !value.is_empty());
+    service
+        .import_warc(path, filename, collection, tags)
+        .await
+        .map_err(|err| {
+            crate::upload::UploadFailure::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                format!("the WARC could not be imported: {err}"),
+            )
+        })
+}
+
+async fn ingest_warc_upload(
+    Extension(Theme(theme)): Extension<Theme>,
+    app: Option<Extension<Arc<AppState>>>,
+    mut multipart: Multipart,
+) -> Response {
+    let Some(Extension(app)) = app else {
+        return warc_page(
+            theme,
+            false,
+            StatusCode::SERVICE_UNAVAILABLE,
+            String::new(),
+            String::new(),
+            String::new(),
+            None,
+            Some("No archive service is attached to this UI shard.".to_string()),
+        );
+    };
+    let enabled = torrents_enabled(Some(&app)).await;
+    let directory = app.data_dir.join("tmp").join("warc");
+    let limit = app
+        .ingest
+        .uploads_config()
+        .max_upload_bytes
+        .min(WARC_UPLOAD_CAP);
+    let mut staged: Option<crate::upload::StagedUpload> = None;
+    let mut collection = String::new();
+    let mut tags_input = String::new();
+
+    loop {
+        let mut field = match multipart.next_field().await {
+            Ok(Some(field)) => field,
+            Ok(None) => break,
+            Err(err) => {
+                let filename = staged
+                    .as_ref()
+                    .map(|staged| staged.filename.clone())
+                    .unwrap_or_default();
+                if let Some(staged) = staged.as_ref() {
+                    let _ = tokio::fs::remove_file(&staged.path).await;
+                }
+                return warc_page(
+                    theme,
+                    enabled,
+                    StatusCode::BAD_REQUEST,
+                    filename,
+                    collection,
+                    tags_input,
+                    None,
+                    Some(format!("malformed multipart body: {err}")),
+                );
+            }
+        };
+        let name = field.name().unwrap_or_default().to_string();
+        match name.as_str() {
+            "file" => {
+                let next = match crate::upload::stage_file_field(&mut field, &directory, limit).await
+                {
+                    Ok(staged) => staged,
+                    Err(err) => {
+                        if let Some(staged) = staged.as_ref() {
+                            let _ = tokio::fs::remove_file(&staged.path).await;
+                        }
+                        return warc_page(
+                            theme,
+                            enabled,
+                            err.status,
+                            String::new(),
+                            collection,
+                            tags_input,
+                            None,
+                            Some(err.message),
+                        );
+                    }
+                };
+                if let Some(old) = staged.replace(next) {
+                    let _ = tokio::fs::remove_file(&old.path).await;
+                }
+            }
+            "collection" => collection = field.text().await.unwrap_or_default(),
+            "tags" => tags_input = field.text().await.unwrap_or_default(),
+            _ => {
+                let _ = field.bytes().await;
+            }
+        }
+    }
+
+    let Some(staged) = staged else {
+        return warc_page(
+            theme,
+            enabled,
+            StatusCode::BAD_REQUEST,
+            String::new(),
+            collection,
+            tags_input,
+            None,
+            Some("choose a .warc or .warc.gz file to upload".to_string()),
+        );
+    };
+    let tags: Vec<String> = tags_input
+        .split(',')
+        .map(str::trim)
+        .filter(|tag| !tag.is_empty())
+        .map(str::to_string)
+        .collect();
+    let outcome = import_staged_warc(
+        &app,
+        &staged.path,
+        &staged.filename,
+        &collection,
+        &tags,
+    )
+    .await;
+    let _ = tokio::fs::remove_file(&staged.path).await;
+
+    match outcome {
+        Ok(report) => warc_page(
+            theme,
+            enabled,
+            StatusCode::OK,
+            staged.filename.clone(),
+            collection.clone(),
+            tags_input.clone(),
+            Some(WarcResultView {
+                filename: report.filename,
+                item_id: report.item_id,
+                records: report.records,
+                responses: report.responses,
+                collection,
+                tags: tags_input,
+            }),
+            None,
+        ),
+        Err(err) => warc_page(
+            theme,
+            enabled,
+            err.status,
+            staged.filename,
+            collection,
+            tags_input,
+            None,
+            Some(err.message),
+        ),
+    }
+}
+
+async fn files_collections(
+    app: Option<&Arc<AppState>>,
+    access: Access,
+) -> Vec<crate::view::CollectionView> {
+    let Some(app) = app else {
+        return Vec::new();
+    };
+    match collections::list_with_counts(&app.pool, access).await {
+        Ok(rows) => rows
+            .iter()
+            .map(crate::view::CollectionView::from_summary)
+            .collect(),
+        Err(err) => {
+            tracing::error!(error = %err, "could not list collections for ingest files page");
+            Vec::new()
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn files_page(
+    theme: &'static str,
+    app: Option<&Arc<AppState>>,
+    access: Access,
+    status: StatusCode,
+    title: String,
+    collection: String,
+    tags: String,
+    error: Option<String>,
+) -> Response {
+    let enabled = torrents_enabled(app).await;
+    let max_bytes = app
+        .map(|app| app.config.uploads.max_direct_bytes)
+        .unwrap_or(8 * 1024 * 1024);
+    let mut response = render(IngestFilesTmpl {
+        theme,
+        nav: "ingest",
+        active: "files",
+        torrents_enabled: enabled,
+        collections: files_collections(app, access).await,
+        max_bytes_label: crate::view::format_bytes(i64::try_from(max_bytes).unwrap_or(i64::MAX)),
+        title,
+        collection,
+        tags,
+        error,
+    });
+    *response.status_mut() = status;
+    response
+}
+
+async fn ingest_files_page(
+    Extension(Theme(theme)): Extension<Theme>,
+    app: Option<Extension<Arc<AppState>>>,
+    Viewer(access): Viewer,
+) -> Response {
+    let app = app.as_ref().map(|Extension(app)| app);
+    files_page(
+        theme,
+        app,
+        access,
+        StatusCode::OK,
+        String::new(),
+        String::new(),
+        String::new(),
+        None,
+    )
+    .await
+}
+
+async fn ingest_files_upload(
+    Extension(Theme(theme)): Extension<Theme>,
+    app: Option<Extension<Arc<AppState>>>,
+    Viewer(access): Viewer,
+    Caller(principal): Caller,
+    multipart: Multipart,
+) -> Response {
+    let Some(Extension(app)) = app else {
+        return files_page(
+            theme,
+            None,
+            access,
+            StatusCode::SERVICE_UNAVAILABLE,
+            String::new(),
+            String::new(),
+            String::new(),
+            Some("No archive service is attached to this UI shard.".to_string()),
+        )
+        .await;
+    };
+    match crate::upload::ingest_multipart(&app, access, &principal, multipart).await {
+        Ok(item_id) => Redirect::to(&format!("/items/{item_id}")).into_response(),
+        Err(err) => {
+            files_page(
+                theme,
+                Some(&app),
+                access,
+                err.status,
+                String::new(),
+                String::new(),
+                String::new(),
+                Some(err.message),
+            )
+            .await
+        }
+    }
+}
+
+async fn ingest_folder(
+    Extension(Theme(theme)): Extension<Theme>,
+    app: Option<Extension<Arc<AppState>>>,
+) -> Response {
+    let enabled = torrents_enabled(app.as_ref().map(|Extension(app)| app)).await;
+    render(IngestFolderTmpl {
+        theme,
+        nav: "ingest",
+        active: "folder",
+        torrents_enabled: enabled,
+    })
+}
+
+fn torrent_page(
+    theme: &'static str,
+    status: StatusCode,
+    magnet: String,
+    identifier: String,
+    error: Option<String>,
+) -> Response {
+    let mut response = render(IngestTorrentTmpl {
+        theme,
+        nav: "ingest",
+        active: "torrent",
+        torrents_enabled: true,
+        magnet,
+        identifier,
+        error,
+    });
+    *response.status_mut() = status;
+    response
+}
+
+async fn ingest_torrent_page(
+    Extension(Theme(theme)): Extension<Theme>,
+    app: Option<Extension<Arc<AppState>>>,
+) -> Response {
+    let Some(Extension(app)) = app else {
+        return Redirect::to("/setup/torrents").into_response();
+    };
+    if !torrents_enabled(Some(&app)).await {
+        return Redirect::to("/setup/torrents").into_response();
+    }
+    torrent_page(theme, StatusCode::OK, String::new(), String::new(), None)
+}
+
+async fn ingest_torrent_upload(
+    Extension(Theme(theme)): Extension<Theme>,
+    app: Option<Extension<Arc<AppState>>>,
+    mut multipart: Multipart,
+) -> Response {
+    let Some(Extension(app)) = app else {
+        return Redirect::to("/setup/torrents").into_response();
+    };
+    if !torrents_enabled(Some(&app)).await {
+        return Redirect::to("/setup/torrents").into_response();
+    }
+    let mut magnet = String::new();
+    let mut identifier = String::new();
+    let mut torrent: Option<(String, Vec<u8>)> = None;
+
+    while let Some(mut field) = match multipart.next_field().await {
+        Ok(field) => field,
+        Err(err) => {
+            return torrent_page(
+                theme,
+                StatusCode::BAD_REQUEST,
+                magnet,
+                identifier,
+                Some(format!("malformed multipart body: {err}")),
+            );
+        }
+    } {
+        let name = field.name().unwrap_or_default().to_string();
+        match name.as_str() {
+            "magnet" => magnet = field.text().await.unwrap_or_default(),
+            "identifier" => identifier = field.text().await.unwrap_or_default(),
+            "torrent" => {
+                let filename = field.file_name().unwrap_or("upload.torrent").to_string();
+                match field.bytes().await {
+                    Ok(bytes) if bytes.len() > MAX_TORRENT_BYTES => {
+                        return torrent_page(
+                            theme,
+                            StatusCode::PAYLOAD_TOO_LARGE,
+                            magnet,
+                            identifier,
+                            Some(format!(
+                                ".torrent metadata must be at most {} bytes",
+                                MAX_TORRENT_BYTES
+                            )),
+                        );
+                    }
+                    Ok(bytes) if bytes.is_empty() => {}
+                    Ok(bytes) => torrent = Some((filename, bytes.to_vec())),
+                    Err(err) => {
+                        return torrent_page(
+                            theme,
+                            StatusCode::BAD_REQUEST,
+                            magnet,
+                            identifier,
+                            Some(format!("could not read the .torrent file: {err}")),
+                        );
+                    }
+                }
+            }
+            _ => {
+                let _ = field.bytes().await;
+            }
+        }
+    }
+
+    let service = TorrentService::new(app.pool.clone(), app.ingest.clone());
+    let result = if let Some((filename, bytes)) = torrent {
+        service
+            .add_bytes(
+                bytes,
+                &filename,
+                SourceSpec::upload(filename.clone()),
+                "ui",
+            )
+            .await
+    } else if !magnet.trim().is_empty() {
+        service.add_magnet(magnet.trim()).await
+    } else if !identifier.trim().is_empty() {
+        service.add_ia(identifier.trim()).await
+    } else {
+        return torrent_page(
+            theme,
+            StatusCode::BAD_REQUEST,
+            magnet,
+            identifier,
+            Some("enter a magnet link, an IA identifier, or choose a .torrent file".to_string()),
+        );
+    };
+
+    match result {
+        Ok(result) => Redirect::to(&format!("/torrents/{}", result.info_hash)).into_response(),
+        Err(err) => torrent_page(
+            theme,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            magnet,
+            identifier,
+            Some(err.to_string()),
+        ),
     }
 }
 

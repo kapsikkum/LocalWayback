@@ -1,112 +1,46 @@
 {% extends "base.html" %}
-{% import "partials/ui.html" as ui %}
 {% block title %}Ingest · LocalWayback{% endblock %}
 {% block content %}
 <nav class="crumbs" aria-label="Breadcrumb"><a href="/">Browse</a><span class="sep-dot"></span><span>Ingest</span></nav>
 <div class="page-head">
 <div>
 <h1 class="t-title">Ingest</h1>
-<p class="lede">Bring material in from the Internet Archive here. WARC files, local folders and CDX ranges are imported with the command line; each command is shown below. Uploads of single files have their own page.</p>
+<p class="lede">Choose where the material comes from. Each route has its own form; nothing is fetched or written until you submit that form.</p>
 </div>
-<div class="row"><a class="btn" href="/upload"><svg class="i"><use href="#i-upload"/></svg>Upload files</a></div>
 </div>
-<div class="tabs mb-5"><a href="#ia" aria-current="page">Internet Archive</a><a href="#warc">WARC</a>{% if torrents_enabled %}<a href="#torrent">Torrent</a>{% endif %}<a href="#folder">Folder</a></div>
-<div class="stack-lg">
-<section class="panel" id="ia">
-<div class="panel-h">
-<h2><svg class="i"><use href="#i-download"/></svg>Internet Archive · item</h2>
-<span class="t-xs t-3">requests to archive.org are rate limited</span></div>
-<div class="panel-b stack">
-<form class="stack" method="post" action="/ingest/ia" id="ia-form">
+{% include "partials/ingest_tabs.html" %}
 <div class="grid-3">
-<div class="field"><label class="label-t" for="ia-item">IA identifier</label><input class="input mono" id="ia-item" name="item" value="{% match panel %}{% when Some with (panel) %}{{ panel.identifier }}{% when None %}{% endmatch %}" placeholder="identifier from archive.org/details/…" required></div>
-<div class="field"><label class="label-t" for="ia-collection">Collection (slug)</label><input class="input mono" id="ia-collection" name="collection" value="{% match panel %}{% when Some with (panel) %}{{ panel.collection }}{% when None %}{% endmatch %}" placeholder="optional collection slug"></div>
-<div class="field"><label class="label-t" for="ia-files">File globs</label><input class="input mono" id="ia-files" name="files" placeholder="optional, e.g. *.txt,*.pdf (empty = all files)"></div>
-</div>
-<div class="field"><label class="label-t" for="ia-tags">Extra tags</label><input class="input mono" id="ia-tags" name="tags" placeholder="optional, comma separated"></div>
-<div class="spread mt-3">
-<span class="hint">Dry run fetches metadata only. Enqueue writes the files, verifies IA md5/sha1/crc32 and stores the raw metadata JSON.</span>
-<div class="row">
-<button class="btn" type="submit" formaction="/ingest" formmethod="get">Dry run</button>
-<button class="btn btn-primary" type="submit">Enqueue ingest</button>
-</div>
-</div>
-</form>
-<div class="spread mt-3">{% if torrents_enabled %}<label class="check wrap"><input type="checkbox" checked><span class="name">Also fetch the IA <span class="mono">_archive.torrent</span> and index it</span></label>{% endif %}<label class="check wrap"><input type="checkbox" checked><span class="name">Verify against IA published md5/sha1</span></label></div>
-<div class="hr"></div>
-{% match panel %}
-{% when Some with (panel) %}
-{% match panel.error %}
-{% when Some with (error) %}
-<div class="alert s-bad-box"><svg class="i"><use href="#i-alert"/></svg><div>{{ error }}</div></div>
-{% when None %}{% endmatch %}
-{% match panel.enqueued %}
-{% when Some with (job) %}
-<div class="alert s-ok-box"><svg class="i"><use href="#i-check"/></svg><div>Queued <span class="mono">ia_item_ingest</span> job <span class="mono">{{ job }}</span>.</div></div>
-{% when None %}{% endmatch %}
-{% if panel.file_count > 0 %}
-<b>Dry run · {{ panel.title }}</b>
-<div class="tbl-wrap">
-<table class="tbl">
-<thead><tr><th>File</th><th class="num">Bytes</th><th>Dedupe key</th></tr></thead>
-<tbody>
-{% for file in panel.files %}
-<tr><td class="mono">{{ file.name }}</td><td class="num">{{ file.size }}</td><td class="mono t-xs">{{ file.checksum }}</td></tr>
-{% endfor %}
-</tbody>
-</table>
-</div>
-<div class="spread"><span class="t-sm t-2">{{ panel.file_count }} file(s) · {{ panel.total_bytes }} · {{ panel.skipped }} skipped</span><span class="t-xs t-3">Origin will be <span class="mono">ia_item</span>.</span></div>
-{% endif %}
-{% when None %}
-<span class="t-sm t-2">Enter an identifier and choose Dry run to see the real file plan before anything is written.</span>
-{% endmatch %}
-</div>
-<div class="panel-f">Origin is set to <span class="mono">ia_item</span> at ingest and cannot be edited by users.</div>
-</section>
-<section class="panel" id="warc">
-<div class="panel-h">
-<h2><svg class="i"><use href="#i-file"/></svg>WARC file</h2>
-<span class="t-xs t-3">command line</span>
-</div>
-<div class="panel-b stack">
-<p>Store a <span class="mono">.warc</span> or <span class="mono">.warc.gz</span> byte-for-byte and index its response records for the Wayback views.</p>
-<pre class="code">localwayback warc import ./crawl.warc.gz --collection &lt;slug&gt; --tags project:name</pre>
-<p class="hint">Origin is set to <span class="mono">warc_import</span>. Existing gzip framing is kept; replay reads records by offset.</p>
-</div>
-</section>
-<section class="panel" id="folder">
-<div class="panel-h">
-<h2><svg class="i"><use href="#i-folder"/></svg>Folder on disk</h2>
-<span class="t-xs t-3">command line</span>
-</div>
-<div class="panel-b stack">
-<p>Walk a directory on the server. Ignore files are honoured, symlinks are skipped, and identical content is stored once.</p>
-<pre class="code">localwayback import dir /path/to/folder --collection &lt;slug&gt; --tags year:1998,medium:zine</pre>
-<p class="hint">Origin is set to <span class="mono">folder_import</span>.</p>
-</div>
-</section>
-<section class="panel" id="cdx">
-<div class="panel-h">
-<h2><svg class="i"><use href="#i-globe"/></svg>Wayback CDX range</h2>
-<span class="t-xs t-3">command line</span>
-</div>
-<div class="panel-b stack">
-<p>Index captures for a URL pattern from the Internet Archive's CDX server.</p>
-<pre class="code">localwayback ia cdx "example.org/docs/*" --limit 100</pre>
-<p class="hint">Captures are indexed first; payloads are fetched on demand. Origin is set to <span class="mono">ia_cdx</span>.</p>
-</div>
-</section>
+<a class="card-item o-ia-wayback" href="/ingest/ia">
+<svg class="i i-lg"><use href="#i-download"/></svg>
+<h3>Internet Archive</h3>
+<p class="meta">Import one archive.org item by identifier. A dry run lists the files before anything is written.</p>
+<span class="foot"><span class="t-xs t-3">origin · ia_item</span><span class="t-xs">Open</span></span>
+</a>
+<a class="card-item o-warc" href="/ingest/warc">
+<svg class="i i-lg"><use href="#i-file"/></svg>
+<h3>WARC file</h3>
+<p class="meta">Upload a <span class="mono">.warc</span> or <span class="mono">.warc.gz</span>. The bytes are stored once and response records are indexed for replay.</p>
+<span class="foot"><span class="t-xs t-3">origin · warc_import</span><span class="t-xs">Open</span></span>
+</a>
+<a class="card-item o-upload" href="/ingest/files">
+<svg class="i i-lg"><use href="#i-upload"/></svg>
+<h3>Files</h3>
+<p class="meta">Upload one file with a title, collection and tags. Identical content is stored once, whoever uploads it.</p>
+<span class="foot"><span class="t-xs t-3">origin · upload</span><span class="t-xs">Open</span></span>
+</a>
 {% if torrents_enabled %}
-<section class="panel" id="torrent">
-<div class="panel-h">
-<h2><svg class="i"><use href="#i-network"/></svg>Torrent or magnet</h2>
-<span class="t-xs t-3">command line</span>
-</div>
-<div class="panel-b stack">
-<p class="t-2">There is no web form for torrent or magnet ingest in this build. Add metadata with <span class="mono">localwayback torrent</span>; see <a href="/torrents">Torrents</a> for what is indexed. Nothing is fetched from a swarm.</p>
-</div>
-</section>
+<a class="card-item o-torrent" href="/ingest/torrent">
+<svg class="i i-lg"><use href="#i-network"/></svg>
+<h3>Torrent or magnet</h3>
+<p class="meta">Index metadata from a magnet link, an IA identifier, or an uploaded <span class="mono">.torrent</span>. Nothing is fetched from a swarm.</p>
+<span class="foot"><span class="t-xs t-3">origin · torrent</span><span class="t-xs">Open</span></span>
+</a>
 {% endif %}
+<a class="card-item o-crawl" href="/ingest/folder">
+<svg class="i i-lg"><use href="#i-folder"/></svg>
+<h3>Folder on disk</h3>
+<p class="meta">Walk a directory on the server. This is a command-line import with no browser upload.</p>
+<span class="foot"><span class="t-xs t-3">origin · folder_import</span><span class="t-xs">Open</span></span>
+</a>
 </div>
 {% endblock %}

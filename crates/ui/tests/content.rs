@@ -19,7 +19,10 @@ static APP: tokio::sync::OnceCell<(tempfile::TempDir, Arc<AppState>)> =
 
 async fn app() -> Arc<AppState> {
     APP.get_or_init(|| async {
-        let env = test_env().await;
+        let mut env = test_env().await;
+        // Keep the multipart fallback tests small; the production default is
+        // `uploads.max_direct_bytes`.
+        env.config.uploads.max_direct_bytes = 64 * 1024;
         let ingest = IngestService::new(
             env.pool.clone(),
             env.router.clone(),
@@ -53,6 +56,84 @@ async fn get(path: &str) -> (StatusCode, String, axum::http::HeaderMap) {
     let headers = res.headers().clone();
     let body = res.into_body().collect().await.unwrap().to_bytes();
     (status, String::from_utf8(body.to_vec()).unwrap(), headers)
+}
+
+async fn post_multipart(
+    path: &str,
+    fields: &[(&str, Option<&str>, &[u8])],
+) -> (StatusCode, String, axum::http::HeaderMap) {
+    let boundary = "lw-test-boundary";
+    let mut body = Vec::new();
+    for (name, filename, bytes) in fields {
+        body.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
+        match filename {
+            Some(filename) => body.extend_from_slice(
+                format!(
+                    "Content-Disposition: form-data; name=\"{name}\"; filename=\"{filename}\"\r\n\
+                     Content-Type: application/octet-stream\r\n\r\n"
+                )
+                .as_bytes(),
+            ),
+            None => body.extend_from_slice(
+                format!("Content-Disposition: form-data; name=\"{name}\"\r\n\r\n").as_bytes(),
+            ),
+        }
+        body.extend_from_slice(bytes);
+        body.extend_from_slice(b"\r\n");
+    }
+    body.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
+    let res = router_with_state(app().await)
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(path)
+                .header(
+                    header::CONTENT_TYPE,
+                    format!("multipart/form-data; boundary={boundary}"),
+                )
+                .body(Body::from(body))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = res.status();
+    let headers = res.headers().clone();
+    let body = res.into_body().collect().await.unwrap().to_bytes();
+    (status, String::from_utf8(body.to_vec()).unwrap(), headers)
+}
+
+fn warc_record(uri: &str, body: &str) -> String {
+    let content = format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n{body}");
+    format!(
+        "WARC/1.0\r\nWARC-Type: response\r\nWARC-Target-URI: {uri}\r\n\
+         WARC-Date: 1998-11-14T11:47:02Z\r\n\
+         Content-Type: application/http; msgtype=response\r\n\
+         Content-Length: {}\r\n\r\n{content}\r\n\r\n",
+        content.len()
+    )
+}
+
+fn temp_entries(dir: &std::path::Path) -> usize {
+    match std::fs::read_dir(dir) {
+        Ok(entries) => entries.count(),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => 0,
+        Err(err) => panic!("could not read {}: {err}", dir.display()),
+    }
+}
+
+fn assert_no_fixture_markers(html: &str, path: &str) {
+    for marker in [
+        "gratefuldead1977-05-08",
+        "nightowl-bbs-1997",
+        "e771…41fe",
+        "18.4 GiB",
+        "412 new",
+    ] {
+        assert!(
+            !html.contains(marker),
+            "{path}: fixture marker {marker:?} leaked into the page"
+        );
+    }
 }
 
 fn assert_chrome(html: &str, path: &str) {
@@ -162,7 +243,14 @@ async fn assert_links_resolve(html: &str, path: &str) {
     }
 }
 
-const ROUTES: &[&str] = &["/git", "/ingest"];
+const ROUTES: &[&str] = &[
+    "/git",
+    "/ingest",
+    "/ingest/ia",
+    "/ingest/warc",
+    "/ingest/files",
+    "/ingest/folder",
+];
 
 #[tokio::test]
 async fn every_route_renders_with_chrome() {
@@ -172,6 +260,7 @@ async fn every_route_renders_with_chrome() {
         assert!(!html.is_empty(), "{path}: empty body");
         assert_chrome(&html, path);
         assert_no_inline_script(&html, path);
+        assert_no_fixture_markers(&html, path);
         assert_eq!(
             headers.get(header::CONTENT_SECURITY_POLICY).unwrap(),
             "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; frame-ancestors 'self'",
@@ -179,6 +268,186 @@ async fn every_route_renders_with_chrome() {
         );
         assert_links_resolve(&html, path).await;
     }
+}
+
+#[tokio::test]
+async fn ingest_overview_has_cards_but_no_ingest_form() {
+    let (status, html, _) = get("/ingest").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        !html.contains("action=\"/ingest"),
+        "the overview must not post an ingest form: {html}"
+    );
+    assert!(
+        !html.contains("enctype=\"multipart/form-data\""),
+        "the overview must not contain an upload form"
+    );
+    for href in [
+        "/ingest/ia",
+        "/ingest/warc",
+        "/ingest/files",
+        "/ingest/folder",
+    ] {
+        assert!(html.contains(&format!("href=\"{href}\"")), "missing {href}");
+    }
+    assert!(
+        !html.contains("/ingest/torrent"),
+        "a disabled torrent tab must not be advertised"
+    );
+    assert!(html.contains("Internet Archive"));
+    assert!(html.contains("WARC file"));
+    assert!(html.contains("Folder on disk"));
+}
+
+#[tokio::test]
+async fn each_ingest_tab_has_its_own_form() {
+    let cases = [
+        ("/ingest/ia", "action=\"/ingest/ia\""),
+        ("/ingest/warc", "action=\"/ingest/warc\""),
+        ("/ingest/files", "action=\"/ingest/files\""),
+    ];
+    for (path, needle) in cases {
+        let (status, html, _) = get(path).await;
+        assert_eq!(status, StatusCode::OK, "{path}");
+        assert!(html.contains(needle), "{path}: missing own form");
+    }
+
+    let (status, html, _) = get("/ingest/warc").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        html.contains("enctype=\"multipart/form-data\""),
+        "WARC form must be multipart"
+    );
+    assert!(
+        html.contains("type=\"file\""),
+        "WARC form needs a file input"
+    );
+
+    let (status, html, _) = get("/ingest/folder").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(!html.contains("action=\"/ingest"), "folder is CLI-only");
+    assert!(html.contains("localwayback import dir"));
+}
+
+#[tokio::test]
+async fn torrent_tab_is_hidden_when_torrents_are_disabled() {
+    let (status, html, _) = get("/ingest").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(!html.contains("/ingest/torrent"));
+
+    let (status, _, headers) = get("/ingest/torrent").await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert_eq!(
+        headers.get(header::LOCATION).unwrap(),
+        "/setup/torrents",
+        "disabled torrents should send the operator to consent"
+    );
+}
+
+#[tokio::test]
+async fn warc_upload_rejects_a_non_warc_file() {
+    let state = app().await;
+    let (status, html, _) = post_multipart(
+        "/ingest/warc",
+        &[("file", Some("notes.txt"), b"not a warc at all")],
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{html}");
+    assert_chrome(&html, "/ingest/warc");
+    assert!(html.contains("Import failed"));
+    assert!(html.contains("not a .warc or .warc.gz"));
+    assert_eq!(
+        temp_entries(&state.data_dir.join("tmp").join("warc")),
+        0,
+        "rejected WARC must not leave a temp file"
+    );
+
+    let (status, html, _) = post_multipart(
+        "/ingest/warc",
+        &[("file", Some("broken.warc"), b"definitely not a record")],
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{html}");
+    assert!(html.contains("does not start with a WARC"));
+}
+
+#[tokio::test]
+async fn warc_upload_creates_an_item_and_indexes_records() {
+    let state = app().await;
+    let data = format!(
+        "{}{}",
+        warc_record("http://example.org/one", "first"),
+        warc_record("http://example.org/two", "second")
+    );
+    let (status, html, _) = post_multipart(
+        "/ingest/warc",
+        &[
+            ("file", Some("fixture.warc"), data.as_bytes()),
+            ("tags", None, b"project:test"),
+        ],
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{html}");
+    assert_chrome(&html, "/ingest/warc");
+    assert!(html.contains("WARC imported"), "{html}");
+    assert!(html.contains("fixture.warc"));
+    assert!(html.contains("/items/"), "result should link the item");
+    assert!(html.contains("project:test"));
+
+    let items: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM items")
+        .fetch_one(&state.pool)
+        .await
+        .expect("count items");
+    assert!(items >= 1, "the WARC should create an item");
+    let captures: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM web_captures WHERE source_type = 'local_warc'",
+    )
+    .fetch_one(&state.pool)
+    .await
+    .expect("count captures");
+    assert_eq!(captures, 2, "both response records should be indexed");
+    assert_eq!(
+        temp_entries(&state.data_dir.join("tmp").join("warc")),
+        0,
+        "the imported WARC must be removed from temp storage"
+    );
+}
+
+#[tokio::test]
+async fn files_upload_creates_an_item_and_redirects() {
+    let (status, _, headers) = post_multipart(
+        "/ingest/files",
+        &[
+            ("file", Some("note.txt"), b"hello from the ingest files tab"),
+            ("title", None, b"Ingest files upload"),
+            ("tags", None, b"kind:test"),
+        ],
+    )
+    .await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    let location = headers
+        .get(header::LOCATION)
+        .expect("location header")
+        .to_str()
+        .expect("ascii location");
+    assert!(
+        location.starts_with("/items/"),
+        "expected an item redirect, got {location}"
+    );
+}
+
+#[tokio::test]
+async fn files_upload_rejects_an_oversized_file() {
+    let big = vec![b'x'; 70 * 1024];
+    let (status, html, _) = post_multipart(
+        "/ingest/files",
+        &[("file", Some("big.bin"), big.as_slice())],
+    )
+    .await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{html}");
+    assert_chrome(&html, "/ingest/files");
+    assert!(html.contains("Upload failed"));
+    assert!(html.contains("exceeds"));
 }
 
 #[tokio::test]

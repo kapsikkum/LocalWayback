@@ -1,0 +1,8 @@
+<div class="tabs mb-5" aria-label="Ingest sections">
+<a href="/ingest"{% if active == "overview" %} aria-current="page"{% endif %}>Overview</a>
+<a href="/ingest/ia"{% if active == "ia" %} aria-current="page"{% endif %}>Internet Archive</a>
+<a href="/ingest/warc"{% if active == "warc" %} aria-current="page"{% endif %}>WARC</a>
+<a href="/ingest/files"{% if active == "files" %} aria-current="page"{% endif %}>Files</a>
+{% if torrents_enabled %}<a href="/ingest/torrent"{% if active == "torrent" %} aria-current="page"{% endif %}>Torrent</a>{% endif %}
+<a href="/ingest/folder"{% if active == "folder" %} aria-current="page"{% endif %}>Folder</a>
+</div>

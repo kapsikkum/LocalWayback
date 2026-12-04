@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{% block title %}Folder ingest · LocalWayback{% endblock %}
+{% block content %}
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/">Browse</a><span class="sep-dot"></span><a href="/ingest">Ingest</a><span class="sep-dot"></span><span>Folder</span></nav>
+<div class="page-head">
+<div>
+<h1 class="t-title">Folder on disk</h1>
+<p class="lede">Walk a directory on the server. Ignore files are honoured, symlinks are skipped, and identical content is stored once.</p>
+</div>
+</div>
+{% include "partials/ingest_tabs.html" %}
+<section class="panel">
+<div class="panel-h">
+<h2><svg class="i"><use href="#i-folder"/></svg>Command-line import</h2>
+<span class="t-xs t-3">no browser upload</span>
+</div>
+<div class="panel-b stack">
+<p>This build has no browser form for importing a server directory. Run the command below on the host that runs LocalWayback.</p>
+<pre class="code">localwayback import dir /path/to/folder --collection &lt;slug&gt; --tags year:1998,medium:zine</pre>
+<p class="hint">The import walks the tree, skips symlinks, skips blobs that already exist, and records each relative path as item metadata. Origin is set to <span class="mono">folder_import</span>.</p>
+</div>
+<div class="panel-f">A browser drop zone would need a mounted path and a preview step; neither exists in this build, so this page does not pretend to offer one.</div>
+</section>
+{% endblock %}
