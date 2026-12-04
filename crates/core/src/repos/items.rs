@@ -468,6 +468,41 @@ pub async fn find_by_blob_visible(
     Ok(rows)
 }
 
+/// Related items: same content hash, same SHA-256, or same lowercased title
+/// and size. Only rows the caller may list are returned.
+pub async fn find_related_visible(
+    pool: &SqlitePool,
+    item_id: &str,
+    title: &str,
+    size_bytes: Option<i64>,
+    blake3_hex: Option<&str>,
+    sha256_hex: Option<&str>,
+    access: Access,
+) -> Result<Vec<ItemRecord>> {
+    let sql = format!(
+        "SELECT {ITEM_COLUMNS_I} FROM items i
+         LEFT JOIN blobs b ON b.blake3_hex = i.primary_blob_hash
+         WHERE i.deleted_at IS NULL AND i.id <> ?
+           AND (
+                i.primary_blob_hash = ?
+                OR (i.size_bytes = ? AND lower(i.title) = lower(?))
+                OR (b.sha256_hex IS NOT NULL AND b.sha256_hex = ?)
+           )
+           AND {}
+         ORDER BY i.created_at DESC, i.id DESC LIMIT 24",
+        access.item_clause("i", true)
+    );
+    let rows = sqlx::query_as::<_, ItemRecord>(&sql)
+        .bind(item_id)
+        .bind(blake3_hex)
+        .bind(size_bytes)
+        .bind(title)
+        .bind(sha256_hex)
+        .fetch_all(pool)
+        .await?;
+    Ok(rows)
+}
+
 pub async fn find_by_blob(pool: &SqlitePool, blake3_hex: &str) -> Result<Vec<ItemRecord>> {
     let sql = format!(
         "SELECT {ITEM_COLUMNS} FROM items

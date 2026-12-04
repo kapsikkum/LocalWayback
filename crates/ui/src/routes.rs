@@ -674,12 +674,25 @@ async fn item(
         let mut related = Vec::new();
         let mut replica_rows = Vec::new();
         let mut sha256 = None;
-        if !deleted && let Some(hash) = &blob_hash {
-            if let Some(blob) = blobs::get(&state.pool, hash).await? {
+        if !deleted {
+            if let Some(hash) = &blob_hash
+                && let Some(blob) = blobs::get(&state.pool, hash).await?
+            {
                 sha256 = Some(blob.sha256_hex);
             }
-            related = items::find_by_blob_visible(&state.pool, hash, access).await?;
-            replica_rows = replicas::list_for_blob(&state.pool, hash).await?;
+            related = items::find_related_visible(
+                &state.pool,
+                &record.id,
+                &record.title,
+                record.size_bytes,
+                blob_hash.as_deref(),
+                sha256.as_deref(),
+                access,
+            )
+            .await?;
+            if let Some(hash) = &blob_hash {
+                replica_rows = replicas::list_for_blob(&state.pool, hash).await?;
+            }
         }
         related.retain(|candidate| candidate.id != id);
         Ok(Some((

@@ -388,3 +388,33 @@ async fn private_collection_is_hidden_from_public_lists() {
             .is_some()
     );
 }
+
+#[tokio::test]
+async fn related_items_use_title_and_size_and_respect_visibility() {
+    let (_dir, pool) = pool().await;
+    let mut first = NewItem::new("Same Title", "upload", "upload");
+    first.size_bytes = Some(42);
+    let first_id = items::insert(&pool, &first).await.expect("first");
+    let mut second = NewItem::new("same title", "upload", "upload");
+    second.size_bytes = Some(42);
+    let second_id = items::insert(&pool, &second).await.expect("second");
+    let mut private = NewItem::new("same title", "upload", "upload");
+    private.size_bytes = Some(42);
+    private.visibility = "private".to_string();
+    let private_id = items::insert(&pool, &private).await.expect("private");
+
+    let related = items::find_related_visible(
+        &pool,
+        &first_id,
+        "Same Title",
+        Some(42),
+        None,
+        None,
+        localwayback_core::Access::PUBLIC,
+    )
+    .await
+    .expect("related");
+    let ids: Vec<&str> = related.iter().map(|row| row.id.as_str()).collect();
+    assert!(ids.contains(&second_id.as_str()));
+    assert!(!ids.contains(&private_id.as_str()));
+}
