@@ -13,8 +13,8 @@ use tracing::{info, warn};
 
 use crate::error::{GitError, Result};
 use crate::github::{
-    AttachmentFetch, DiscussionPage, GitHubClient, JsonResponse, is_github_upstream,
-    parse_comment, parse_discussion, parse_issue, parse_release,
+    AttachmentFetch, DiscussionPage, GitHubClient, JsonResponse, is_github_upstream, parse_comment,
+    parse_discussion, parse_issue, parse_release,
 };
 use crate::mirror::Mirror;
 use crate::model::{

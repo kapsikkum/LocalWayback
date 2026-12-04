@@ -866,7 +866,6 @@ async fn git_allow_protocol_blocks_local_clone_even_when_called_directly() {
 
 #[allow(dead_code)]
 // ------------------------------------------------------------ discussions
-
 #[derive(Clone)]
 struct GraphqlMock {
     nodes: Arc<Mutex<Vec<Value>>>,
@@ -1097,7 +1096,11 @@ async fn discussions_update_in_place_and_vanished_ones_are_kept_and_flagged() {
         ));
         nodes.push(discussion_node(1, "First", "a", &[("DC_1a", "only")]));
     }
-    let outcome = env.service.sync_discussions(&repo_id).await.expect("second");
+    let outcome = env
+        .service
+        .sync_discussions(&repo_id)
+        .await
+        .expect("second");
     assert_eq!(outcome.fetched, 2);
     assert_eq!(outcome.vanished, 1);
     let all = store::threads(&env.pool, &repo_id, "discussion")

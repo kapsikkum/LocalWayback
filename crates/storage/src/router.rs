@@ -856,7 +856,9 @@ impl StorageRouter {
         // Callers send `Content-Length` and headers as soon as this returns, so
         // prove now that some replica exists at the right size and opens.
         let range = ByteRange::new(start, end)?;
-        let plans = self.preflight(blob_hash, size, range, open_stream, plans).await?;
+        let plans = self
+            .preflight(blob_hash, size, range, open_stream, plans)
+            .await?;
         Ok(Some((plans, start, end)))
     }
 

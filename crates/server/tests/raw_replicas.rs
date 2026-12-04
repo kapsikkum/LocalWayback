@@ -242,13 +242,8 @@ async fn a_truncated_replica_is_skipped_for_a_complete_one() {
         &[("hot", &PAYLOAD[..10]), ("warm", PAYLOAD)],
     )
     .await;
-    let (status, headers, body) = send(
-        &env,
-        "GET",
-        &format!("/api/v1/items/{item}/download"),
-        None,
-    )
-    .await;
+    let (status, headers, body) =
+        send(&env, "GET", &format!("/api/v1/items/{item}/download"), None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body, PAYLOAD, "the short copy must never be served");
     assert_eq!(

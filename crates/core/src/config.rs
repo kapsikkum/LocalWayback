@@ -1665,7 +1665,11 @@ impl OaiConfig {
     /// The `baseURL` to advertise: `oai.base_url`, else `<server.base_url>/oai`.
     pub fn endpoint_url(&self, server_base_url: &str) -> String {
         let base = self.base_url.trim();
-        let base = if base.is_empty() { server_base_url } else { base };
+        let base = if base.is_empty() {
+            server_base_url
+        } else {
+            base
+        };
         format!("{}/oai", base.trim_end_matches('/'))
     }
 }
@@ -1996,7 +2000,14 @@ default = { write = ["hot"], replicate = [], mode = "hot_then_replicate" }
             "https://wayback.example.org/oai"
         );
 
-        for bad in ["no-at-sign", "a b@example.org", "a@b@c", "@example.org", "ops@", "a@b\n.org"] {
+        for bad in [
+            "no-at-sign",
+            "a b@example.org",
+            "a@b@c",
+            "@example.org",
+            "ops@",
+            "a@b\n.org",
+        ] {
             let config = OaiConfig {
                 admin_email: bad.to_string(),
                 base_url: String::new(),

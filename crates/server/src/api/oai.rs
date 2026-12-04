@@ -333,9 +333,7 @@ async fn list_records(
                 .transpose()?;
             if let (Some(from), Some(until)) = (&from, &until) {
                 if from.day_only != until.day_only {
-                    return Err(bad_argument(
-                        "from and until must use the same granularity",
-                    ));
+                    return Err(bad_argument("from and until must use the same granularity"));
                 }
                 if from.ms > until.ms {
                     return Err(bad_argument("from is later than until"));

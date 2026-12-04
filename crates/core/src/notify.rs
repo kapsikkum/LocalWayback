@@ -419,7 +419,9 @@ mod tests {
             let mut buffer = [0u8; 1024];
             let _ = stream.read(&mut buffer).await;
             let _ = stream
-                .write_all(b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                .write_all(
+                    b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                )
                 .await;
         }
     }

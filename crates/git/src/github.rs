@@ -43,7 +43,9 @@ pub enum DiscussionPage {
     Disabled,
     NotFound,
     /// GraphQL is unusable for this token/host (no token, 401, 403, no endpoint).
-    Skipped { reason: String },
+    Skipped {
+        reason: String,
+    },
 }
 
 /// One GraphQL request per page of up to 100 discussions, each with its first
@@ -459,7 +461,11 @@ pub fn parse_discussion_page(body: &Value, rate: RateLimit) -> Result<Discussion
             )));
         }
     };
-    if repository.get("hasDiscussionsEnabled").and_then(Value::as_bool) == Some(false) {
+    if repository
+        .get("hasDiscussionsEnabled")
+        .and_then(Value::as_bool)
+        == Some(false)
+    {
         return Ok(DiscussionPage::Disabled);
     }
     let connection = repository

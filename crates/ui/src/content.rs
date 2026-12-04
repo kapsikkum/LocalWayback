@@ -1425,9 +1425,7 @@ async fn git_releases_live(
 
 fn discussions_note(state: &localwayback_git::model::GitSyncState, rows: usize) -> String {
     match state.last_status.as_deref() {
-        None if rows == 0 => {
-            "Discussions have not been synced for this repository.".to_string()
-        }
+        None if rows == 0 => "Discussions have not been synced for this repository.".to_string(),
         Some("disabled") => {
             "Discussion archival is off for this source. Set include_discussions in the \
              source options, or run localwayback git sync --discussions."
@@ -1556,7 +1554,10 @@ async fn git_discussion_live(
     let events = git_store::thread_events(&app.pool, &thread.id)
         .await
         .unwrap_or_default();
-    let stored_comments = events.iter().filter(|event| event.kind == "comment").count();
+    let stored_comments = events
+        .iter()
+        .filter(|event| event.kind == "comment")
+        .count();
     let view_events = events
         .iter()
         .map(|event| LiveDiscussionComment {
