@@ -1,0 +1,144 @@
+# LocalWayback
+
+Self-hosted archive and Wayback Machine in Rust. This tree implements **Phase 0
+and Phase 1** of [`PLAN.md`](PLAN.md): workspace, schema, storage engine, job
+queue, health server and CLI. Archive ingest, replay, search and UI are later
+phases.
+
+## Toolchain
+
+Everything runs through the pinned Nix dev shell. Do **not** use a system
+`cargo`; `nix develop` puts the project's cargo 1.99.0, rustc 1.99.1, gcc,
+rustfmt, clippy and sqlite on `PATH`:
+
+```sh
+nix develop -c cargo --version
+nix develop -c cargo build --workspace
+```
+
+The flake generates the store paths at evaluation time, so nothing here
+hardcodes `/nix/store` paths. Prepend the shell once (`nix develop`) and run the
+commands directly if you prefer.
+
+## Quick start
+
+```sh
+# build
+nix develop -c cargo build -p localwayback-cli
+
+# run with built-in defaults (SQLite + one local tier under ./data)
+nix develop -c cargo run -p localwayback-cli -- serve
+
+# in another shell
+curl -fsS http://127.0.0.1:8420/healthz
+curl -fsS http://127.0.0.1:8420/readyz
+curl -fsS http://127.0.0.1:8420/metrics | head
+```
+
+`serve` binds `127.0.0.1:8420` by default. Override with `--bind` or `LW_BIND`.
+
+### Configuration
+
+```sh
+cp config.example.toml config.toml       # config.toml is gitignored
+nix develop -c cargo run -p localwayback-cli -- config check --config config.example.toml
+nix develop -c cargo run -p localwayback-cli -- serve --config config.toml
+```
+
+Without a config file the built-in single-tier defaults are used. An explicitly
+requested file that is missing is an error. Environment overrides: `LW_CONFIG`,
+`LW_BIND`, `LW_DB_URL`, `LW_DATA`, `LW_LOG`. S3 credentials should be provided
+as `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY`.
+
+### CLI
+
+| Command | Purpose |
+|---|---|
+| `localwayback serve [--bind IP:PORT]` | HTTP server, job runner, startup tier probe |
+| `localwayback migrate` | apply embedded migrations |
+| `localwayback doctor` | config, DB, migration and tier health report |
+| `localwayback blob verify [--tier T] [--hash H] [--limit N]` | recompute BLAKE3 and update replica state |
+| `localwayback tier probe [--tier T]` | canary write/read/delete per tier |
+| `localwayback config check` | parse and validate configuration |
+
+## What Phase 1 provides
+
+- **Schema** (`migrations/0001_init.sql`): blobs, tiers, replicas, items,
+  origin checks, derivatives, collections, tags, jobs, audit, users, API tokens,
+  sessions, notifications, secrets and `schema_meta`. Timestamps are integer
+  epoch milliseconds; IDs are ULIDs as `TEXT`; no `AUTOINCREMENT`. SQLite runs
+  with WAL, `foreign_keys=ON`, `busy_timeout=5000`, `synchronous=NORMAL`.
+- **Storage**: content-addressed sharded keys `blobs/aa/bb/<blake3>`; one-pass
+  BLAKE3 + SHA-256; temp file → fsync → atomic rename → directory fsync;
+  streaming reads and ranges; symlink and traversal protection; S3 multipart
+  backend; tier placement and failover.
+- **Jobs**: durable SQLite queue with leases, heartbeat, reclaim, backoff with
+  jitter, max attempts, cancellation, concurrency limits and throttled progress.
+- **Operations**: `/healthz`, `/readyz`, `/metrics`, request limits, header
+  timeout, graceful draining, `doctor`, `tier probe`, `blob verify`.
+
+### Storage layout
+
+```
+<tier root>/blobs/aa/bb/<blake3>   # final content-addressed objects
+<tier root>/tmp/<ulid>.part        # staging, same filesystem as target
+<tier root>/trash/                 # reserved; GC lands in Phase 2
+```
+
+Keys are tier-root-relative and include `blobs/`. Placement modes:
+`hot_then_replicate` (default), `simultaneous_fanout` (optional quorum) and
+`direct_to_tier`. Watermark eviction only removes unpinned blobs that still have
+another `present` replica.
+
+## Tests
+
+```sh
+nix develop -c cargo fmt --all -- --check
+nix develop -c cargo clippy --all-targets -- -D warnings
+nix develop -c cargo test --workspace
+```
+
+Coverage includes the backend conformance suite (LocalFs, in-memory fake, S3
+when `S3_TEST_ENDPOINT` is set), a concurrent 64 MiB write to two tiers with
+bounded-chunk assertions, mid-read failover, interrupted uploads, path traversal
+and symlink escapes, job crash/lease recovery, replication ordering and
+watermark eviction.
+
+S3 conformance (optional):
+
+```sh
+S3_TEST_ENDPOINT=http://127.0.0.1:9000 \
+S3_TEST_BUCKET=localwayback-test \
+S3_TEST_ACCESS_KEY=minioadmin S3_TEST_SECRET_KEY=minioadmin \
+nix develop -c cargo test -p localwayback-testing s3_conformance_when_configured
+```
+
+## Repository layout
+
+```
+crates/core       errors, config, domain, DB, repositories, jobs, policy
+crates/storage    StorageBackend, LocalFs, S3, factory, router, integrity, jobs
+crates/server     axum health/readiness/metrics, graceful serving
+crates/cli        localwayback binary
+crates/testing    conformance suite, in-memory fake, fault injection, harness
+migrations/       sqlx migrations
+docs/             DECISIONS.md (ADR-lite choices and stubs)
+```
+
+Dependency direction: `cli → server → storage → core`; `testing → storage →
+core`. Nothing depends on `server`.
+
+## Security notes
+
+- No `unwrap`/`expect` in library or request paths; typed errors throughout.
+- Streaming everywhere: 64 KiB buffers for files and failover, 8 MiB multipart
+  parts for S3. The in-memory backend is test-only.
+- All keys are validated before filesystem/network use; symlink escapes and
+  paths outside a tier root are rejected; reads use `O_NOFOLLOW`.
+- Secrets are redacted from `Debug`/`Display`/serde and never persisted in
+  `storage_tiers.config_json`; credentialed endpoints are rejected.
+- Request body limits, request timeouts, HTTP/1 header-read timeout and graceful
+  shutdown draining are enabled in `serve`.
+
+See [`docs/DECISIONS.md`](docs/DECISIONS.md) for the choices made where the plan
+allowed more than one option, and for the deliberate Phase 2 stubs.

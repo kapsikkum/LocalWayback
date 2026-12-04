@@ -1,0 +1,91 @@
+//! Content-addressed blob metadata.
+
+use sqlx::SqlitePool;
+
+use crate::error::Result;
+
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct BlobRecord {
+    pub blake3_hex: String,
+    pub sha256_hex: String,
+    pub size_bytes: i64,
+    pub mime: Option<String>,
+    pub media_kind: String,
+    pub format_id: Option<String>,
+    pub created_at: i64,
+    pub last_accessed_at: Option<i64>,
+    pub refcount_derived: i64,
+}
+
+#[derive(Debug, Clone)]
+pub struct NewBlob {
+    pub blake3_hex: String,
+    pub sha256_hex: String,
+    pub size_bytes: u64,
+    pub mime: Option<String>,
+    pub media_kind: String,
+    pub format_id: Option<String>,
+}
+
+/// Insert or refresh blob metadata.
+pub async fn upsert(pool: &SqlitePool, blob: &NewBlob, now: i64) -> Result<()> {
+    let size = i64::try_from(blob.size_bytes).unwrap_or(i64::MAX);
+    sqlx::query(
+        "INSERT INTO blobs
+             (blake3_hex, sha256_hex, size_bytes, mime, media_kind, format_id,
+              created_at, refcount_derived)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 0)
+         ON CONFLICT (blake3_hex) DO UPDATE SET
+             sha256_hex = excluded.sha256_hex,
+             size_bytes = excluded.size_bytes,
+             mime = COALESCE(excluded.mime, blobs.mime),
+             media_kind = excluded.media_kind,
+             format_id = COALESCE(excluded.format_id, blobs.format_id)",
+    )
+    .bind(&blob.blake3_hex)
+    .bind(&blob.sha256_hex)
+    .bind(size)
+    .bind(blob.mime.as_deref())
+    .bind(&blob.media_kind)
+    .bind(blob.format_id.as_deref())
+    .bind(now)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+pub async fn get(pool: &SqlitePool, blake3_hex: &str) -> Result<Option<BlobRecord>> {
+    let row = sqlx::query_as::<_, BlobRecord>(
+        "SELECT blake3_hex, sha256_hex, size_bytes, mime, media_kind, format_id,
+                created_at, last_accessed_at, refcount_derived
+         FROM blobs WHERE blake3_hex = ?",
+    )
+    .bind(blake3_hex)
+    .fetch_optional(pool)
+    .await?;
+    Ok(row)
+}
+
+/// Record a read access (best effort; does not fail the read path).
+pub async fn touch(pool: &SqlitePool, blake3_hex: &str, now: i64) -> Result<()> {
+    sqlx::query("UPDATE blobs SET last_accessed_at = ? WHERE blake3_hex = ?")
+        .bind(now)
+        .bind(blake3_hex)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+pub async fn total_bytes(pool: &SqlitePool) -> Result<i64> {
+    let total: Option<i64> = sqlx::query_scalar("SELECT SUM(size_bytes) FROM blobs")
+        .fetch_one(pool)
+        .await?;
+    Ok(total.unwrap_or(0))
+}
+
+pub async fn count(pool: &SqlitePool) -> Result<i64> {
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM blobs")
+        .fetch_one(pool)
+        .await?;
+    Ok(count)
+}

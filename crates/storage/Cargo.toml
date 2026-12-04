@@ -1,0 +1,38 @@
+[package]
+name = "localwayback-storage"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lib]
+name = "localwayback_storage"
+path = "src/lib.rs"
+
+[features]
+default = ["s3"]
+s3 = ["dep:object_store"]
+
+[dependencies]
+async-trait.workspace = true
+blake3.workspace = true
+bytes.workspace = true
+futures.workspace = true
+hex.workspace = true
+libc.workspace = true
+localwayback-core = { path = "../core" }
+object_store = { workspace = true, optional = true }
+parking_lot.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+sqlx.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-stream.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+ulid.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

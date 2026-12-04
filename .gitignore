@@ -15,6 +15,11 @@
 /backups/
 /logs/
 
+# nix build outputs / direnv
+/result
+/result-*
+.direnv/
+
 # config & secrets
 .env
 .env.*

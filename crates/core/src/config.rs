@@ -1,0 +1,840 @@
+//! Configuration loading, environment overrides and startup validation.
+//!
+//! Secrets are wrapped in [`SecretString`], whose `Debug` and `Display`
+//! implementations never reveal the value. Tier configuration persisted to the
+//! database deliberately omits credentials.
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::str::FromStr;
+use std::time::Duration;
+
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+use crate::domain::{PlacementMode, TierRole};
+use crate::error::{CoreError, Result};
+
+/// A string that is redacted from `Debug`/`Display` output.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct SecretString(String);
+
+impl SecretString {
+    pub fn new(value: impl Into<String>) -> Self {
+        Self(value.into())
+    }
+
+    /// Reveal the secret. Callers must not log or persist the result.
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+impl fmt::Debug for SecretString {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.0.is_empty() {
+            f.write_str("<unset>")
+        } else {
+            f.write_str("<redacted>")
+        }
+    }
+}
+
+impl fmt::Display for SecretString {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("<redacted>")
+    }
+}
+
+impl<'de> Deserialize<'de> for SecretString {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        String::deserialize(deserializer).map(Self)
+    }
+}
+
+impl Serialize for SecretString {
+    fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+        // Refuse to serialize secret material; this is only reached if a caller
+        // tries to persist a full TierConfig, which is a bug.
+        serializer.serialize_str("<redacted>")
+    }
+}
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Config {
+    #[serde(default)]
+    pub server: ServerConfig,
+    #[serde(default)]
+    pub database: DatabaseConfig,
+    #[serde(default)]
+    pub storage: StorageConfig,
+    #[serde(default)]
+    pub logging: LoggingConfig,
+}
+
+impl Config {
+    /// Parse and validate a TOML document.
+    pub fn from_toml_str(text: &str) -> Result<Self> {
+        let config: Config = toml::from_str(text)
+            .map_err(|err| CoreError::Config(format!("invalid TOML: {err}")))?;
+        config.validate()?;
+        Ok(config)
+    }
+
+    /// Load from an explicit path, `LW_CONFIG`, the system path, or defaults.
+    pub fn load(explicit: Option<&Path>) -> Result<Self> {
+        let path = explicit
+            .map(Path::to_path_buf)
+            .or_else(|| std::env::var_os("LW_CONFIG").map(PathBuf::from));
+
+        let mut config = match path {
+            Some(path) => {
+                let text = std::fs::read_to_string(&path).map_err(|err| {
+                    CoreError::Config(format!("cannot read config file {}: {err}", path.display()))
+                })?;
+                Self::from_toml_str(&text)
+                    .map_err(|err| CoreError::Config(format!("{}: {err}", path.display())))?
+            }
+            None => {
+                let system = Path::new("/etc/localwayback/config.toml");
+                if system.exists() {
+                    let text = std::fs::read_to_string(system).map_err(|err| {
+                        CoreError::Config(format!(
+                            "cannot read config file {}: {err}",
+                            system.display()
+                        ))
+                    })?;
+                    Self::from_toml_str(&text)?
+                } else {
+                    tracing::warn!(
+                        "no config file found (looked for $LW_CONFIG and \
+                         /etc/localwayback/config.toml); using built-in single-tier defaults"
+                    );
+                    Self::default()
+                }
+            }
+        };
+
+        config.apply_env()?;
+        config.validate()?;
+        Ok(config)
+    }
+
+    /// Apply `LW_*` environment overrides.
+    pub fn apply_env(&mut self) -> Result<()> {
+        if let Ok(bind) = std::env::var("LW_BIND") {
+            self.server.bind = bind;
+        }
+        if let Ok(url) = std::env::var("LW_DB_URL") {
+            self.database.url = url;
+        }
+        if let Ok(data) = std::env::var("LW_DATA") {
+            self.storage.data_dir = PathBuf::from(data);
+        }
+        if let Ok(level) = std::env::var("LW_LOG") {
+            self.logging.level = level;
+        }
+        Ok(())
+    }
+
+    /// Reject configurations that would fail or behave dangerously at runtime.
+    pub fn validate(&self) -> Result<()> {
+        self.server.validate()?;
+        self.database.validate()?;
+        self.storage.validate()?;
+        Ok(())
+    }
+
+    /// Bound socket address for the HTTP server.
+    pub fn bind_addr(&self) -> Result<SocketAddr> {
+        self.server.bind.parse().map_err(|_| {
+            CoreError::Config(format!(
+                "server.bind {:?} is not a valid socket address (expected IP:PORT)",
+                self.server.bind
+            ))
+        })
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ServerConfig {
+    pub bind: String,
+    /// Number of concurrent job handlers.
+    pub workers: usize,
+    pub request_body_limit_bytes: u64,
+    pub header_read_timeout_secs: u64,
+    pub request_timeout_secs: u64,
+    pub graceful_shutdown_secs: u64,
+}
+
+impl Default for ServerConfig {
+    fn default() -> Self {
+        Self {
+            bind: "127.0.0.1:8420".to_string(),
+            workers: 4,
+            request_body_limit_bytes: 16 * 1024 * 1024,
+            header_read_timeout_secs: 15,
+            request_timeout_secs: 300,
+            graceful_shutdown_secs: 30,
+        }
+    }
+}
+
+impl ServerConfig {
+    fn validate(&self) -> Result<()> {
+        self.bind.parse::<SocketAddr>().map_err(|_| {
+            CoreError::Config(format!(
+                "server.bind {:?} is not a valid socket address (expected IP:PORT)",
+                self.bind
+            ))
+        })?;
+        if !(1..=1024).contains(&self.workers) {
+            return Err(CoreError::Config(format!(
+                "server.workers must be between 1 and 1024, got {}",
+                self.workers
+            )));
+        }
+        if self.request_body_limit_bytes == 0 {
+            return Err(CoreError::Config(
+                "server.request_body_limit_bytes must be greater than zero".to_string(),
+            ));
+        }
+        if self.header_read_timeout_secs == 0 {
+            return Err(CoreError::Config(
+                "server.header_read_timeout_secs must be greater than zero".to_string(),
+            ));
+        }
+        if self.request_timeout_secs == 0 {
+            return Err(CoreError::Config(
+                "server.request_timeout_secs must be greater than zero".to_string(),
+            ));
+        }
+        if self.graceful_shutdown_secs == 0 {
+            return Err(CoreError::Config(
+                "server.graceful_shutdown_secs must be greater than zero".to_string(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct DatabaseConfig {
+    pub url: String,
+    pub max_connections: u32,
+}
+
+impl Default for DatabaseConfig {
+    fn default() -> Self {
+        Self {
+            url: "sqlite://./data/localwayback.db".to_string(),
+            max_connections: 8,
+        }
+    }
+}
+
+impl DatabaseConfig {
+    fn validate(&self) -> Result<()> {
+        if self.url.trim().is_empty() {
+            return Err(CoreError::Config(
+                "database.url must not be empty".to_string(),
+            ));
+        }
+        if !self.url.starts_with("sqlite:") {
+            return Err(CoreError::Config(format!(
+                "database.url {:?} is unsupported in this build; only sqlite: URLs are \
+                 available (Postgres is a planned feature)",
+                redact_url(&self.url)
+            )));
+        }
+        if !(1..=512).contains(&self.max_connections) {
+            return Err(CoreError::Config(format!(
+                "database.max_connections must be between 1 and 512, got {}",
+                self.max_connections
+            )));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct StorageConfig {
+    pub data_dir: PathBuf,
+    pub trash_retention_days: u32,
+    pub verify_sample_pct_per_day: u8,
+    pub tiers: Vec<TierConfig>,
+    pub placement: PlacementConfig,
+}
+
+impl Default for StorageConfig {
+    fn default() -> Self {
+        Self {
+            data_dir: PathBuf::from("./data"),
+            trash_retention_days: 14,
+            verify_sample_pct_per_day: 2,
+            tiers: vec![TierConfig {
+                name: "hot".to_string(),
+                backend: "local".to_string(),
+                role: "hot".to_string(),
+                priority: 10,
+                writable: true,
+                readable: true,
+                high_watermark_pct: Some(85),
+                low_watermark_pct: Some(70),
+                max_bytes: None,
+                root: Some(PathBuf::from("./data/hot")),
+                ..TierConfig::default()
+            }],
+            placement: PlacementConfig {
+                default: PlacementRule {
+                    write: vec!["hot".to_string()],
+                    replicate: Vec::new(),
+                    mode: PlacementMode::HotThenReplicate,
+                    min_bytes: 0,
+                    quorum: None,
+                },
+                rules: BTreeMap::new(),
+            },
+        }
+    }
+}
+
+impl StorageConfig {
+    fn validate(&self) -> Result<()> {
+        if self.data_dir.as_os_str().is_empty() {
+            return Err(CoreError::Config(
+                "storage.data_dir must not be empty".to_string(),
+            ));
+        }
+        if self.verify_sample_pct_per_day > 100 {
+            return Err(CoreError::Config(format!(
+                "storage.verify_sample_pct_per_day must be 0..=100, got {}",
+                self.verify_sample_pct_per_day
+            )));
+        }
+        if self.tiers.is_empty() {
+            return Err(CoreError::Config(
+                "storage.tiers must define at least one tier".to_string(),
+            ));
+        }
+
+        let mut names = std::collections::BTreeSet::new();
+        for tier in &self.tiers {
+            tier.validate()?;
+            if !names.insert(tier.name.as_str()) {
+                return Err(CoreError::Config(format!(
+                    "storage.tiers contains duplicate tier name {:?}",
+                    tier.name
+                )));
+            }
+        }
+
+        self.placement.validate(&names)?;
+
+        let default = &self.placement.default;
+        let writable = default.write.iter().any(|name| {
+            self.tiers
+                .iter()
+                .any(|tier| &tier.name == name && tier.writable)
+        });
+        if !writable {
+            return Err(CoreError::Config(
+                "storage.placement.default.write must reference at least one writable tier"
+                    .to_string(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Look up a tier by name.
+    pub fn tier(&self, name: &str) -> Option<&TierConfig> {
+        self.tiers.iter().find(|tier| tier.name == name)
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TierConfig {
+    pub name: String,
+    /// Backend kind: `local` or `s3`.
+    pub backend: String,
+    /// `hot`, `warm`, `cold` or `archive`.
+    pub role: String,
+    /// Read preference; lower is preferred.
+    pub priority: i64,
+    #[serde(default = "default_true")]
+    pub writable: bool,
+    #[serde(default = "default_true")]
+    pub readable: bool,
+    pub high_watermark_pct: Option<u8>,
+    pub low_watermark_pct: Option<u8>,
+    pub max_bytes: Option<u64>,
+
+    // local backend
+    pub root: Option<PathBuf>,
+
+    // s3 backend
+    pub bucket: Option<String>,
+    pub endpoint: Option<String>,
+    pub region: Option<String>,
+    #[serde(default)]
+    pub access_key: Option<SecretString>,
+    #[serde(default)]
+    pub secret_key: Option<SecretString>,
+    #[serde(default)]
+    pub path_style: bool,
+    #[serde(default)]
+    pub allow_http: bool,
+    pub request_timeout_secs: Option<u64>,
+    pub max_retries: Option<u32>,
+}
+
+impl Default for TierConfig {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            backend: "local".to_string(),
+            role: "hot".to_string(),
+            priority: 100,
+            writable: true,
+            readable: true,
+            high_watermark_pct: None,
+            low_watermark_pct: None,
+            max_bytes: None,
+            root: None,
+            bucket: None,
+            endpoint: None,
+            region: None,
+            access_key: None,
+            secret_key: None,
+            path_style: false,
+            allow_http: false,
+            request_timeout_secs: None,
+            max_retries: None,
+        }
+    }
+}
+
+impl TierConfig {
+    fn validate(&self) -> Result<()> {
+        if self.name.is_empty()
+            || !self
+                .name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        {
+            return Err(CoreError::Config(format!(
+                "storage tier name {:?} must be non-empty and contain only letters, digits, '-' or '_'",
+                self.name
+            )));
+        }
+        TierRole::from_str(&self.role).map_err(|_| {
+            CoreError::Config(format!(
+                "storage tier {:?} has invalid role {:?}; expected hot, warm, cold or archive",
+                self.name, self.role
+            ))
+        })?;
+
+        match self.backend.as_str() {
+            "local" => {
+                let root = self.root.as_ref().ok_or_else(|| {
+                    CoreError::Config(format!(
+                        "storage tier {:?} uses the local backend but has no root path",
+                        self.name
+                    ))
+                })?;
+                if root.as_os_str().is_empty() {
+                    return Err(CoreError::Config(format!(
+                        "storage tier {:?} root must not be empty",
+                        self.name
+                    )));
+                }
+            }
+            "s3" => {
+                if self.bucket.as_deref().unwrap_or_default().is_empty() {
+                    return Err(CoreError::Config(format!(
+                        "storage tier {:?} uses the s3 backend but has no bucket",
+                        self.name
+                    )));
+                }
+                if let Some(endpoint) = self.endpoint.as_deref() {
+                    let scheme_ok =
+                        endpoint.starts_with("http://") || endpoint.starts_with("https://");
+                    if !scheme_ok {
+                        return Err(CoreError::Config(format!(
+                            "storage tier {:?} endpoint must start with http:// or https://",
+                            self.name
+                        )));
+                    }
+                    let authority = endpoint
+                        .split_once("://")
+                        .map(|(_, rest)| rest.split('/').next().unwrap_or_default())
+                        .unwrap_or_default();
+                    if authority.contains('@') {
+                        return Err(CoreError::Config(format!(
+                            "storage tier {:?} endpoint must not embed credentials; \
+                             use access_key/secret_key or environment variables",
+                            self.name
+                        )));
+                    }
+                }
+            }
+            other => {
+                return Err(CoreError::Config(format!(
+                    "storage tier {:?} has unknown backend {other:?}; expected local or s3",
+                    self.name
+                )));
+            }
+        }
+
+        match (self.high_watermark_pct, self.low_watermark_pct) {
+            (Some(high), Some(low)) => {
+                if !(1..=100).contains(&high) {
+                    return Err(CoreError::Config(format!(
+                        "storage tier {:?} high_watermark_pct must be 1..=100",
+                        self.name
+                    )));
+                }
+                if low == 0 || low >= high {
+                    return Err(CoreError::Config(format!(
+                        "storage tier {:?} low_watermark_pct must be greater than zero and \
+                         below high_watermark_pct ({}), got {}",
+                        self.name, high, low
+                    )));
+                }
+            }
+            (None, None) => {}
+            _ => {
+                return Err(CoreError::Config(format!(
+                    "storage tier {:?} must set both high_watermark_pct and low_watermark_pct, or neither",
+                    self.name
+                )));
+            }
+        }
+
+        if self.max_bytes == Some(0) {
+            return Err(CoreError::Config(format!(
+                "storage tier {:?} max_bytes must be greater than zero",
+                self.name
+            )));
+        }
+        if self.request_timeout_secs == Some(0) {
+            return Err(CoreError::Config(format!(
+                "storage tier {:?} request_timeout_secs must be greater than zero",
+                self.name
+            )));
+        }
+        Ok(())
+    }
+
+    /// JSON persisted in `storage_tiers.config_json`. Credentials are omitted.
+    pub fn public_config_json(&self) -> String {
+        let value = serde_json::json!({
+            "backend": self.backend,
+            "role": self.role,
+            "priority": self.priority,
+            "root": self.root,
+            "bucket": self.bucket,
+            "endpoint": self.endpoint,
+            "region": self.region,
+            "path_style": self.path_style,
+            "allow_http": self.allow_http,
+            "has_credentials": self.access_key.as_ref().is_some_and(|s| !s.is_empty()),
+        });
+        value.to_string()
+    }
+
+    /// Human-readable, redacted description for `doctor`/`tier probe`.
+    pub fn describe(&self) -> String {
+        match self.backend.as_str() {
+            "local" => format!(
+                "local root={}",
+                self.root
+                    .as_ref()
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_default()
+            ),
+            "s3" => format!(
+                "s3 bucket={} endpoint={}",
+                self.bucket.as_deref().unwrap_or_default(),
+                self.endpoint.as_deref().unwrap_or("(aws default)")
+            ),
+            other => format!("backend={other}"),
+        }
+    }
+
+    /// Backend request timeout.
+    pub fn timeout(&self) -> Duration {
+        Duration::from_secs(self.request_timeout_secs.unwrap_or(60))
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlacementConfig {
+    pub default: PlacementRule,
+    #[serde(flatten)]
+    pub rules: BTreeMap<String, PlacementRule>,
+}
+
+impl PlacementConfig {
+    /// Resolve the rule for a placement key (e.g. `warc`, `large`), falling
+    /// back to `default`.
+    pub fn rule_for(&self, key: &str) -> &PlacementRule {
+        self.rules.get(key).unwrap_or(&self.default)
+    }
+
+    fn validate(&self, tiers: &std::collections::BTreeSet<&str>) -> Result<()> {
+        let validate_rule = |label: &str, rule: &PlacementRule| -> Result<()> {
+            if rule.write.is_empty() {
+                return Err(CoreError::Config(format!(
+                    "storage.placement.{label}.write must list at least one tier"
+                )));
+            }
+            for target in rule.write.iter().chain(rule.replicate.iter()) {
+                if !tiers.contains(target.as_str()) {
+                    return Err(CoreError::Config(format!(
+                        "storage.placement.{label} references unknown tier {target:?}"
+                    )));
+                }
+            }
+            for pair in [&rule.write, &rule.replicate] {
+                let unique: std::collections::BTreeSet<&String> = pair.iter().collect();
+                if unique.len() != pair.len() {
+                    return Err(CoreError::Config(format!(
+                        "storage.placement.{label} lists the same tier more than once"
+                    )));
+                }
+            }
+            if let Some(quorum) = rule.quorum {
+                let targets = rule.write.len() + rule.replicate.len();
+                if quorum == 0 || quorum > targets {
+                    return Err(CoreError::Config(format!(
+                        "storage.placement.{label}.quorum must be 1..={targets}, got {quorum}"
+                    )));
+                }
+            }
+            Ok(())
+        };
+
+        validate_rule("default", &self.default)?;
+        for (name, rule) in &self.rules {
+            if name == "default" || name.is_empty() {
+                return Err(CoreError::Config(
+                    "storage.placement rule names must be non-empty and not 'default'".to_string(),
+                ));
+            }
+            validate_rule(name, rule)?;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlacementRule {
+    /// Tiers that must receive the write before the caller is told it worked.
+    pub write: Vec<String>,
+    /// Tiers replicated asynchronously after the write commits.
+    #[serde(default)]
+    pub replicate: Vec<String>,
+    #[serde(default = "default_placement_mode")]
+    pub mode: PlacementMode,
+    /// Minimum blob size for this rule to apply. Rules are matched by name,
+    /// so this threshold is informational for `direct_to_tier` planning.
+    #[serde(default)]
+    pub min_bytes: u64,
+    /// Optional number of targets that must succeed in fanout mode.
+    pub quorum: Option<usize>,
+}
+
+impl PlacementRule {
+    /// All tiers this rule writes to synchronously.
+    pub fn targets(&self) -> impl Iterator<Item = &String> {
+        self.write.iter().chain(self.replicate.iter())
+    }
+}
+
+fn default_placement_mode() -> PlacementMode {
+    PlacementMode::HotThenReplicate
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct LoggingConfig {
+    pub level: String,
+    pub format: LogFormat,
+}
+
+impl Default for LoggingConfig {
+    fn default() -> Self {
+        Self {
+            level: "info".to_string(),
+            format: LogFormat::Pretty,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LogFormat {
+    Pretty,
+    Json,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+/// Remove embedded userinfo from a URL before it appears in an error message.
+fn redact_url(url: &str) -> String {
+    match url.split_once("://") {
+        Some((scheme, rest)) => {
+            let (authority, tail) = match rest.find('/') {
+                Some(idx) => (&rest[..idx], &rest[idx..]),
+                None => (rest, ""),
+            };
+            let authority = match authority.split_once('@') {
+                Some((_, host)) => format!("<redacted>@{host}"),
+                None => authority.to_string(),
+            };
+            format!("{scheme}://{authority}{tail}")
+        }
+        None => url.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MINIMAL: &str = r#"
+[storage]
+data_dir = "/tmp/lw"
+
+[[storage.tiers]]
+name = "hot"
+backend = "local"
+role = "hot"
+priority = 10
+root = "/tmp/lw/hot"
+
+[storage.placement]
+default = { write = ["hot"], replicate = [], mode = "hot_then_replicate" }
+"#;
+
+    #[test]
+    fn minimal_config_parses() {
+        let config = Config::from_toml_str(MINIMAL).expect("valid config");
+        assert_eq!(config.storage.tiers.len(), 1);
+        assert_eq!(
+            config.bind_addr().ok(),
+            Some("127.0.0.1:8420".parse().unwrap())
+        );
+    }
+
+    #[test]
+    fn unknown_fields_are_rejected() {
+        let err = Config::from_toml_str("[server]\nbanana = 1\n").err();
+        assert!(err.is_some());
+    }
+
+    #[test]
+    fn bad_bind_is_rejected_with_clear_message() {
+        let text = MINIMAL.replace("127.0.0.1", "");
+        let mut config = Config::from_toml_str(&text).expect("valid");
+        config.server.bind = "localhost".to_string();
+        let message = config
+            .validate()
+            .err()
+            .map(|e| e.to_string())
+            .unwrap_or_default();
+        assert!(message.contains("server.bind"));
+    }
+
+    #[test]
+    fn unknown_placement_tier_is_rejected() {
+        let text = MINIMAL.replace(
+            "default = { write = [\"hot\"], replicate = [], mode = \"hot_then_replicate\" }",
+            "default = { write = [\"hot\"], replicate = [\"nope\"], mode = \"hot_then_replicate\" }",
+        );
+        let message = Config::from_toml_str(&text)
+            .err()
+            .map(|e| e.to_string())
+            .unwrap_or_default();
+        assert!(message.contains("unknown tier \"nope\""), "{message}");
+    }
+
+    #[test]
+    fn watermarks_must_be_ordered() {
+        let mut config = Config::from_toml_str(MINIMAL).expect("valid");
+        config.storage.tiers[0].high_watermark_pct = Some(50);
+        config.storage.tiers[0].low_watermark_pct = Some(60);
+        let message = config
+            .validate()
+            .err()
+            .map(|e| e.to_string())
+            .unwrap_or_default();
+        assert!(message.contains("low_watermark_pct"), "{message}");
+    }
+
+    #[test]
+    fn secret_strings_are_redacted() {
+        let secret = SecretString::new("hunter2");
+        assert_eq!(format!("{secret:?}"), "<redacted>");
+        assert_eq!(format!("{secret}"), "<redacted>");
+        assert!(!format!("{secret:?}").contains("hunter2"));
+        assert_eq!(
+            serde_json::to_string(&secret).unwrap_or_default(),
+            "\"<redacted>\""
+        );
+    }
+
+    #[test]
+    fn endpoint_credentials_are_rejected() {
+        let mut config = Config::from_toml_str(MINIMAL).expect("valid");
+        config.storage.tiers[0].backend = "s3".to_string();
+        config.storage.tiers[0].bucket = Some("bucket".to_string());
+        config.storage.tiers[0].endpoint = Some("https://user:pass@example.com".to_string());
+        let message = config
+            .validate()
+            .err()
+            .map(|e| e.to_string())
+            .unwrap_or_default();
+        assert!(message.contains("must not embed credentials"), "{message}");
+        assert!(!message.contains("pass"));
+    }
+
+    #[test]
+    fn url_redaction_removes_userinfo() {
+        assert_eq!(
+            redact_url("postgres://user:pass@db:5432/x"),
+            "postgres://<redacted>@db:5432/x"
+        );
+    }
+
+    #[test]
+    fn public_tier_json_omits_credentials() {
+        let tier = TierConfig {
+            name: "s3".to_string(),
+            backend: "s3".to_string(),
+            bucket: Some("b".to_string()),
+            access_key: Some(SecretString::new("AKIA")),
+            secret_key: Some(SecretString::new("SECRET")),
+            ..TierConfig::default()
+        };
+        let json = tier.public_config_json();
+        assert!(!json.contains("AKIA"));
+        assert!(!json.contains("SECRET"));
+        assert!(json.contains("\"has_credentials\":true"));
+    }
+}

@@ -1,0 +1,74 @@
+# LocalWayback example configuration (Phase 1 subset).
+#
+# Copy to `config.toml` next to the working directory, or pass
+# `--config /etc/localwayback/config.toml`, or set `LW_CONFIG`.
+# `config.toml` is gitignored; this file is the safe template.
+#
+# Environment overrides: LW_CONFIG, LW_BIND, LW_DB_URL, LW_DATA, LW_LOG.
+# S3 credentials should come from the environment (AWS_ACCESS_KEY_ID /
+# AWS_SECRET_ACCESS_KEY) rather than this file.
+
+[server]
+bind = "127.0.0.1:8420"
+workers = 4
+request_body_limit_bytes = 16_777_216
+header_read_timeout_secs = 15
+request_timeout_secs = 300
+graceful_shutdown_secs = 30
+
+[database]
+# SQLite is the default. Postgres is a planned feature; a postgres:// URL is
+# rejected at startup with a clear message in this build.
+url = "sqlite://./data/localwayback.db"
+max_connections = 8
+
+[storage]
+data_dir = "./data"
+trash_retention_days = 14
+verify_sample_pct_per_day = 2
+
+[[storage.tiers]]
+name = "hot"
+backend = "local"
+role = "hot"
+priority = 10
+root = "./data/hot"
+high_watermark_pct = 85
+low_watermark_pct = 70
+# max_bytes = 1_099_511_627_776   # required before watermark eviction can run
+
+[[storage.tiers]]
+name = "warm"
+backend = "local"
+role = "warm"
+priority = 50
+root = "./data/warm"
+
+# S3-compatible tier (MinIO, Garage, R2, B2). Requires the default `s3` feature.
+# [[storage.tiers]]
+# name = "cold"
+# backend = "s3"
+# role = "cold"
+# priority = 90
+# bucket = "localwayback"
+# endpoint = "https://s3.example.internal"
+# region = "us-east-1"
+# path_style = true
+# allow_http = false
+# request_timeout_secs = 60
+# max_retries = 4
+# access_key = "AKIA..."      # prefer env vars instead
+# secret_key = "..."
+
+[storage.placement]
+# Default: commit to hot, then enqueue tier_replicate jobs for warm.
+default = { write = ["hot"], replicate = ["warm"], mode = "hot_then_replicate" }
+
+# Named rules are selected by placement key from ingest (Phase 2).
+# warc    = { write = ["hot"], replicate = ["warm"], mode = "hot_then_replicate" }
+# large   = { write = ["warm"], replicate = [], mode = "direct_to_tier", min_bytes = 268435456 }
+# critical = { write = ["hot", "warm"], replicate = [], mode = "simultaneous_fanout", quorum = 2 }
+
+[logging]
+level = "info"      # applied in Phase 2; LW_LOG/RUST_LOG currently wins
+format = "pretty"   # pretty | json

@@ -1,0 +1,446 @@
+//! Durable job queue backed by SQLite.
+
+use std::time::Duration;
+
+use async_trait::async_trait;
+use serde_json::Value;
+use sqlx::{Sqlite, SqlitePool};
+
+use crate::domain::JobStatus;
+use crate::error::{CoreError, Result};
+use crate::ids::{new_id, now_ms};
+use crate::jobs::JobEnqueuer;
+use crate::jobs::JobRecord;
+
+const JOB_COLUMNS: &str = "id, kind, payload_json, status, priority, attempts,
+     max_attempts, run_after, in_flight_until, locked_by, locked_at, progress_json,
+     last_error, parent_job_id, created_at, updated_at";
+
+/// Queue handle. `owner` identifies this process/worker in `locked_by`.
+pub struct JobQueue {
+    pool: SqlitePool,
+    owner: String,
+    default_lease: Duration,
+}
+
+impl JobQueue {
+    pub fn new(pool: SqlitePool, owner: impl Into<String>, default_lease: Duration) -> Self {
+        Self {
+            pool,
+            owner: owner.into(),
+            default_lease,
+        }
+    }
+
+    pub fn pool(&self) -> &SqlitePool {
+        &self.pool
+    }
+
+    pub fn owner(&self) -> &str {
+        &self.owner
+    }
+
+    pub fn default_lease(&self) -> Duration {
+        self.default_lease
+    }
+
+    /// Enqueue a job with default retry settings, runnable now.
+    pub async fn enqueue(&self, kind: &str, payload: &Value, priority: i64) -> Result<String> {
+        self.enqueue_with(kind, payload, priority, now_ms(), 5, None)
+            .await
+    }
+
+    pub async fn enqueue_with(
+        &self,
+        kind: &str,
+        payload: &Value,
+        priority: i64,
+        run_after: i64,
+        max_attempts: i64,
+        parent_job_id: Option<&str>,
+    ) -> Result<String> {
+        if kind.trim().is_empty() {
+            return Err(CoreError::InvalidInput(
+                "job kind must not be empty".to_string(),
+            ));
+        }
+        if max_attempts < 1 {
+            return Err(CoreError::InvalidInput(
+                "job max_attempts must be at least 1".to_string(),
+            ));
+        }
+        let payload_json = serde_json::to_string(payload)?;
+        let id = new_id();
+        let now = now_ms();
+        sqlx::query(
+            "INSERT INTO jobs
+                 (id, kind, payload_json, status, priority, attempts, max_attempts,
+                  run_after, progress_json, last_error, parent_job_id, created_at, updated_at)
+             VALUES (?, ?, ?, 'queued', ?, 0, ?, ?, NULL, NULL, ?, ?, ?)",
+        )
+        .bind(&id)
+        .bind(kind)
+        .bind(&payload_json)
+        .bind(priority)
+        .bind(max_attempts)
+        .bind(run_after)
+        .bind(parent_job_id)
+        .bind(now)
+        .bind(now)
+        .execute(&self.pool)
+        .await?;
+        Ok(id)
+    }
+
+    pub async fn get(&self, id: &str) -> Result<Option<JobRecord>> {
+        let sql = format!("SELECT {JOB_COLUMNS} FROM jobs WHERE id = ?");
+        let row = sqlx::query_as::<_, JobRecord>(&sql)
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await?;
+        Ok(row)
+    }
+
+    /// Atomically claim one queued job of `kind`.
+    ///
+    /// Uses `BEGIN IMMEDIATE` so two SQLite writers cannot claim the same row.
+    /// The SQL guard refuses to exceed `per_kind_limit` running jobs even if a
+    /// second process races us.
+    pub async fn claim(&self, kind: &str, per_kind_limit: usize) -> Result<Option<JobRecord>> {
+        if per_kind_limit == 0 {
+            return Ok(None);
+        }
+        let now = now_ms();
+        let lease_ms = i64::try_from(self.default_lease.as_millis()).unwrap_or(i64::MAX);
+        let lease_until = now.saturating_add(lease_ms);
+
+        let mut conn = self.pool.acquire().await?;
+        sqlx::query("BEGIN IMMEDIATE").execute(&mut *conn).await?;
+
+        let outcome = self
+            .claim_inner(&mut conn, kind, per_kind_limit as i64, now, lease_until)
+            .await;
+
+        match outcome {
+            Ok(job) => match sqlx::query("COMMIT").execute(&mut *conn).await {
+                Ok(_) => Ok(job),
+                Err(err) => {
+                    let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
+                    Err(err.into())
+                }
+            },
+            Err(err) => {
+                let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
+                Err(err)
+            }
+        }
+    }
+
+    async fn claim_inner(
+        &self,
+        conn: &mut sqlx::pool::PoolConnection<Sqlite>,
+        kind: &str,
+        per_kind_limit: i64,
+        now: i64,
+        lease_until: i64,
+    ) -> Result<Option<JobRecord>> {
+        let sql = format!(
+            "SELECT {JOB_COLUMNS} FROM jobs
+             WHERE status = 'queued'
+               AND kind = ?
+               AND run_after <= ?
+               AND (SELECT COUNT(*) FROM jobs running
+                    WHERE running.status = 'running' AND running.kind = jobs.kind) < ?
+             ORDER BY priority DESC, run_after ASC, created_at ASC, id ASC
+             LIMIT 1"
+        );
+        let selected = sqlx::query_as::<_, JobRecord>(&sql)
+            .bind(kind)
+            .bind(now)
+            .bind(per_kind_limit)
+            .fetch_optional(&mut **conn)
+            .await?;
+
+        let Some(mut job) = selected else {
+            return Ok(None);
+        };
+
+        let updated = sqlx::query(
+            "UPDATE jobs
+             SET status = 'running', attempts = attempts + 1, locked_by = ?,
+                 locked_at = ?, in_flight_until = ?, updated_at = ?
+             WHERE id = ? AND status = 'queued'",
+        )
+        .bind(&self.owner)
+        .bind(now)
+        .bind(lease_until)
+        .bind(now)
+        .bind(&job.id)
+        .execute(&mut **conn)
+        .await?;
+
+        if updated.rows_affected() != 1 {
+            return Ok(None);
+        }
+
+        job.status = JobStatus::Running.as_str().to_string();
+        job.attempts += 1;
+        job.locked_by = Some(self.owner.clone());
+        job.locked_at = Some(now);
+        job.in_flight_until = Some(lease_until);
+        job.updated_at = now;
+        Ok(Some(job))
+    }
+
+    /// Extend the lease for a running job. Returns false if it is no longer ours.
+    pub async fn heartbeat(&self, id: &str) -> Result<bool> {
+        let now = now_ms();
+        let lease_ms = i64::try_from(self.default_lease.as_millis()).unwrap_or(i64::MAX);
+        let result = sqlx::query(
+            "UPDATE jobs SET in_flight_until = ?, updated_at = ?
+             WHERE id = ? AND status = 'running' AND locked_by = ?",
+        )
+        .bind(now.saturating_add(lease_ms))
+        .bind(now)
+        .bind(id)
+        .bind(&self.owner)
+        .execute(&self.pool)
+        .await?;
+        Ok(result.rows_affected() == 1)
+    }
+
+    pub async fn succeed(&self, id: &str) -> Result<()> {
+        sqlx::query(
+            "UPDATE jobs
+             SET status = 'succeeded', in_flight_until = NULL, locked_by = NULL,
+                 last_error = NULL, updated_at = ?
+             WHERE id = ? AND status = 'running'",
+        )
+        .bind(now_ms())
+        .bind(id)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Permanently fail a job.
+    pub async fn fail(&self, id: &str, error: &str) -> Result<()> {
+        sqlx::query(
+            "UPDATE jobs
+             SET status = 'failed', in_flight_until = NULL, locked_by = NULL,
+                 last_error = ?, updated_at = ?
+             WHERE id = ? AND status IN ('queued', 'running')",
+        )
+        .bind(error)
+        .bind(now_ms())
+        .bind(id)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Requeue a job, or dead-letter it when attempts are exhausted.
+    ///
+    /// Returns `true` when the job was requeued.
+    pub async fn reschedule(&self, job: &JobRecord, error: &str, delay: Duration) -> Result<bool> {
+        let now = now_ms();
+        if job.attempts >= job.max_attempts {
+            sqlx::query(
+                "UPDATE jobs
+                 SET status = 'dead', in_flight_until = NULL, locked_by = NULL,
+                     last_error = ?, updated_at = ?
+                 WHERE id = ? AND status = 'running'",
+            )
+            .bind(error)
+            .bind(now)
+            .bind(&job.id)
+            .execute(&self.pool)
+            .await?;
+            return Ok(false);
+        }
+
+        let delay_ms = i64::try_from(delay.as_millis()).unwrap_or(i64::MAX);
+        sqlx::query(
+            "UPDATE jobs
+             SET status = 'queued', in_flight_until = NULL, locked_by = NULL,
+                 run_after = ?, last_error = ?, updated_at = ?
+             WHERE id = ? AND status = 'running'",
+        )
+        .bind(now.saturating_add(delay_ms))
+        .bind(error)
+        .bind(now)
+        .bind(&job.id)
+        .execute(&self.pool)
+        .await?;
+        Ok(true)
+    }
+
+    /// Request cancellation. Running handlers observe it through their token.
+    pub async fn cancel(&self, id: &str) -> Result<bool> {
+        let result = sqlx::query(
+            "UPDATE jobs SET status = 'cancelled', in_flight_until = NULL,
+                 locked_by = NULL, updated_at = ?
+             WHERE id = ? AND status IN ('queued', 'running')",
+        )
+        .bind(now_ms())
+        .bind(id)
+        .execute(&self.pool)
+        .await?;
+        Ok(result.rows_affected() == 1)
+    }
+
+    /// Reclaim jobs whose lease expired (crashed workers).
+    ///
+    /// Jobs that already used all attempts become `dead`. Returns the number of
+    /// rows reclaimed.
+    pub async fn reclaim_expired(&self) -> Result<u64> {
+        let now = now_ms();
+
+        let dead = sqlx::query(
+            "UPDATE jobs
+             SET status = 'dead', in_flight_until = NULL, locked_by = NULL,
+                 last_error = 'lease expired after final attempt', updated_at = ?
+             WHERE status = 'running'
+               AND in_flight_until IS NOT NULL AND in_flight_until < ?
+               AND attempts >= max_attempts",
+        )
+        .bind(now)
+        .bind(now)
+        .execute(&self.pool)
+        .await?
+        .rows_affected();
+
+        let requeued = sqlx::query(
+            "UPDATE jobs
+             SET status = 'queued', in_flight_until = NULL, locked_by = NULL,
+                 last_error = 'lease expired; worker presumed dead', updated_at = ?
+             WHERE status = 'running'
+               AND in_flight_until IS NOT NULL AND in_flight_until < ?",
+        )
+        .bind(now)
+        .bind(now)
+        .execute(&self.pool)
+        .await?
+        .rows_affected();
+
+        Ok(dead + requeued)
+    }
+
+    /// Throttled progress update for a running job we own.
+    pub async fn update_progress(&self, id: &str, progress: &Value) -> Result<()> {
+        let json = serde_json::to_string(progress)?;
+        sqlx::query(
+            "UPDATE jobs SET progress_json = ?, updated_at = ?
+             WHERE id = ? AND status = 'running' AND locked_by = ?",
+        )
+        .bind(json)
+        .bind(now_ms())
+        .bind(id)
+        .bind(&self.owner)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    pub async fn count_running(&self, kind: &str) -> Result<i64> {
+        let count: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM jobs WHERE status = 'running' AND kind = ?")
+                .bind(kind)
+                .fetch_one(&self.pool)
+                .await?;
+        Ok(count)
+    }
+
+    pub async fn stats(&self) -> Result<Vec<(String, i64)>> {
+        let rows: Vec<(String, i64)> =
+            sqlx::query_as("SELECT status, COUNT(*) FROM jobs GROUP BY status ORDER BY status")
+                .fetch_all(&self.pool)
+                .await?;
+        Ok(rows)
+    }
+
+    pub async fn list(&self, limit: i64) -> Result<Vec<JobRecord>> {
+        let sql =
+            format!("SELECT {JOB_COLUMNS} FROM jobs ORDER BY created_at DESC, id DESC LIMIT ?");
+        let rows = sqlx::query_as::<_, JobRecord>(&sql)
+            .bind(limit)
+            .fetch_all(&self.pool)
+            .await?;
+        Ok(rows)
+    }
+}
+
+#[async_trait]
+impl JobEnqueuer for JobQueue {
+    async fn enqueue_job(&self, kind: &str, payload: &Value, priority: i64) -> Result<String> {
+        self.enqueue(kind, payload, priority).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::DatabaseConfig;
+    use crate::db;
+
+    async fn queue() -> (tempfile::TempDir, JobQueue) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("q.db");
+        let pool = db::connect(&DatabaseConfig {
+            url: format!("sqlite://{}", path.display()),
+            max_connections: 2,
+        })
+        .await
+        .expect("connect");
+        db::migrate(&pool).await.expect("migrate");
+        (dir, JobQueue::new(pool, "worker-a", Duration::from_secs(2)))
+    }
+
+    #[tokio::test]
+    async fn claim_lease_and_reclaim() {
+        let (_dir, queue) = queue().await;
+        let id = queue
+            .enqueue("demo", &serde_json::json!({"n": 1}), 0)
+            .await
+            .expect("enqueue");
+
+        let claimed = queue.claim("demo", 1).await.expect("claim").expect("job");
+        assert_eq!(claimed.id, id);
+        assert_eq!(claimed.attempts, 1);
+        assert!(queue.claim("demo", 1).await.expect("claim").is_none());
+
+        // Force the lease to be expired.
+        sqlx::query("UPDATE jobs SET in_flight_until = ? WHERE id = ?")
+            .bind(now_ms() - 1_000)
+            .bind(&id)
+            .execute(queue.pool())
+            .await
+            .expect("expire");
+
+        assert_eq!(queue.reclaim_expired().await.expect("reclaim"), 1);
+        let second = queue.claim("demo", 1).await.expect("claim").expect("job");
+        assert_eq!(second.attempts, 2);
+        queue.succeed(&id).await.expect("succeed");
+        let status = queue.get(&id).await.expect("get").expect("row");
+        assert_eq!(status.status, "succeeded");
+    }
+
+    #[tokio::test]
+    async fn reschedule_dead_letters_after_max_attempts() {
+        let (_dir, queue) = queue().await;
+        let id = queue
+            .enqueue_with("demo", &serde_json::json!({}), 0, now_ms(), 1, None)
+            .await
+            .expect("enqueue");
+        let job = queue.claim("demo", 1).await.expect("claim").expect("job");
+        assert!(
+            !queue
+                .reschedule(&job, "boom", Duration::ZERO)
+                .await
+                .expect("reschedule")
+        );
+        let row = queue.get(&id).await.expect("get").expect("row");
+        assert_eq!(row.status, "dead");
+        assert_eq!(row.last_error.as_deref(), Some("boom"));
+    }
+}
