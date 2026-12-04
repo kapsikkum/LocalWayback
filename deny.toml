@@ -78,8 +78,6 @@ ignore = [
     { id = "RUSTSEC-2026-0374", reason = "bundled SQLite in libsqlite3-sys; track sqlx upgrade" },
     { id = "RUSTSEC-2026-0429", reason = "chrono is unmaintained; used by object_store/sqlx" },
     { id = "RUSTSEC-2026-0459", reason = "humantime wraps chrono; transitive" },
-    { id = "RUSTSEC-2026-0542", reason = "zip 9.x already adopted; advisory targets older zips" },
-    { id = "RUSTSEC-2026-0543", reason = "zip 9.x already adopted; advisory targets older zips" },
 ]
 # If this is true, then cargo deny will use the git executable to fetch advisory database.
 # If this is false, then it uses a built-in git library.
