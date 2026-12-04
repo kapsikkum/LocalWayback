@@ -61,12 +61,7 @@ pub async fn handle(State(state): State<Arc<AppState>>, RawQuery(raw): RawQuery)
     };
     let verb = args.get("verb").cloned().unwrap_or_default();
     if verb.is_empty() {
-        return error_response(
-            &state,
-            "badVerb",
-            "the verb argument is required",
-            &args,
-        );
+        return error_response(&state, "badVerb", "the verb argument is required", &args);
     }
     if !matches!(
         verb.as_str(),
@@ -156,17 +151,18 @@ fn percent_decode(value: &str) -> Result<String, String> {
     String::from_utf8(out).map_err(|_| "argument is not valid UTF-8".to_string())
 }
 
-async fn identify(state: &AppState, args: &BTreeMap<String, String>) -> Result<(String, String), OaiError> {
+async fn identify(
+    state: &AppState,
+    args: &BTreeMap<String, String>,
+) -> Result<(String, String), OaiError> {
     if args.len() > 1 {
         return Err(bad_argument("Identify takes no arguments"));
     }
     let base = base_url(state);
-    let earliest = items::oai_earliest(&state.pool)
-        .await
-        .map_err(internal)?;
-    let earliest = earliest.map(localwayback_core::notify::rfc3339).unwrap_or_else(|| {
-        localwayback_core::notify::rfc3339(now_ms())
-    });
+    let earliest = items::oai_earliest(&state.pool).await.map_err(internal)?;
+    let earliest = earliest
+        .map(localwayback_core::notify::rfc3339)
+        .unwrap_or_else(|| localwayback_core::notify::rfc3339(now_ms()));
     let body = format!(
         "<Identify>\
          <repositoryName>LocalWayback</repositoryName>\
@@ -264,7 +260,9 @@ async fn get_record(
         .get("metadataPrefix")
         .ok_or_else(|| bad_argument("GetRecord requires metadataPrefix"))?;
     validate_prefix(prefix)?;
-    if args.contains_key("resumptionToken") || args.contains_key("from") || args.contains_key("until")
+    if args.contains_key("resumptionToken")
+        || args.contains_key("from")
+        || args.contains_key("until")
     {
         return Err(bad_argument("GetRecord does not take that argument"));
     }
@@ -287,47 +285,46 @@ async fn list_records(
     } else {
         "ListRecords"
     };
-    let (prefix, from, until, set_id, offset, cursor) = if let Some(token) =
-        args.get("resumptionToken")
-    {
-        if args
-            .keys()
-            .any(|key| key != "verb" && key != "resumptionToken")
-        {
-            return Err(bad_argument(
-                "a resumptionToken request may not repeat query arguments",
-            ));
-        }
-        let token = decode_token(token)?;
-        (
-            token.prefix,
-            token.from,
-            token.until,
-            token.set,
-            token.offset,
-            Some((token.last_created, token.last_id)),
-        )
-    } else {
-        let prefix = args
-            .get("metadataPrefix")
-            .ok_or_else(|| bad_argument(format!("{verb} requires metadataPrefix")))?;
-        validate_prefix(prefix)?;
-        let from = args
-            .get("from")
-            .map(|value| parse_day(value, false))
-            .transpose()?;
-        let until = args
-            .get("until")
-            .map(|value| parse_day(value, true))
-            .transpose()?;
-        if let (Some(from), Some(until)) = (from, until)
-            && from > until
-        {
-            return Err(bad_argument("from is later than until"));
-        }
-        let set_id = resolve_set(state, args.get("set")).await?;
-        (prefix.clone(), from, until, set_id, 0i64, None)
-    };
+    let (prefix, from, until, set_id, offset, cursor) =
+        if let Some(token) = args.get("resumptionToken") {
+            if args
+                .keys()
+                .any(|key| key != "verb" && key != "resumptionToken")
+            {
+                return Err(bad_argument(
+                    "a resumptionToken request may not repeat query arguments",
+                ));
+            }
+            let token = decode_token(token)?;
+            (
+                token.prefix,
+                token.from,
+                token.until,
+                token.set,
+                token.offset,
+                Some((token.last_created, token.last_id)),
+            )
+        } else {
+            let prefix = args
+                .get("metadataPrefix")
+                .ok_or_else(|| bad_argument(format!("{verb} requires metadataPrefix")))?;
+            validate_prefix(prefix)?;
+            let from = args
+                .get("from")
+                .map(|value| parse_day(value, false))
+                .transpose()?;
+            let until = args
+                .get("until")
+                .map(|value| parse_day(value, true))
+                .transpose()?;
+            if let (Some(from), Some(until)) = (from, until)
+                && from > until
+            {
+                return Err(bad_argument("from is later than until"));
+            }
+            let set_id = resolve_set(state, args.get("set")).await?;
+            (prefix.clone(), from, until, set_id, 0i64, None)
+        };
 
     let total = items::oai_count(&state.pool, from, until, set_id.as_deref())
         .await
@@ -353,7 +350,9 @@ async fn list_records(
     }
     let delivered = offset.saturating_add(i64::try_from(rows.len()).unwrap_or(0));
     let mut next_token = String::new();
-    if delivered < total && let Some(last) = rows.last() {
+    if delivered < total
+        && let Some(last) = rows.last()
+    {
         next_token = encode_token(&TokenState {
             offset: delivered,
             last_created: last.created_at,
@@ -372,11 +371,11 @@ async fn list_records(
     Ok((body, next_token))
 }
 
-async fn resolve_set(
-    state: &AppState,
-    set: Option<&String>,
-) -> Result<Option<String>, OaiError> {
-    let Some(slug) = set.map(String::as_str).filter(|value| !value.trim().is_empty()) else {
+async fn resolve_set(state: &AppState, set: Option<&String>) -> Result<Option<String>, OaiError> {
+    let Some(slug) = set
+        .map(String::as_str)
+        .filter(|value| !value.trim().is_empty())
+    else {
         return Ok(None);
     };
     let Some(collection) = collections::get_by_slug(&state.pool, slug)
@@ -447,24 +446,25 @@ async fn header_xml(state: &AppState, item: &ItemRecord) -> Result<String, OaiEr
     Ok(xml)
 }
 
-async fn record_xml(
-    state: &AppState,
-    item: &ItemRecord,
-    prefix: &str,
-) -> Result<String, OaiError> {
+async fn record_xml(state: &AppState, item: &ItemRecord, prefix: &str) -> Result<String, OaiError> {
     let header = header_xml(state, item).await?;
     let metadata = match prefix {
         "oai_dc" => dublin_core(state, item).await?,
         "localwayback" => localwayback_json(state, item).await?,
-        _ => return Err(OaiError::new("cannotDisseminateFormat", "unsupported prefix")),
+        _ => {
+            return Err(OaiError::new(
+                "cannotDisseminateFormat",
+                "unsupported prefix",
+            ));
+        }
     };
-    Ok(format!("<record>{header}<metadata>{metadata}</metadata></record>"))
+    Ok(format!(
+        "<record>{header}<metadata>{metadata}</metadata></record>"
+    ))
 }
 
 async fn dublin_core(state: &AppState, item: &ItemRecord) -> Result<String, OaiError> {
-    let mut xml = format!(
-        "<oai_dc:dc xmlns:oai_dc=\"{OAI_DC_NS}\" xmlns:dc=\"{DC_NS}\">"
-    );
+    let mut xml = format!("<oai_dc:dc xmlns:oai_dc=\"{OAI_DC_NS}\" xmlns:dc=\"{DC_NS}\">");
     xml.push_str("<dc:title>");
     xml.push_str(&escape(&item.title));
     xml.push_str("</dc:title>");
@@ -563,11 +563,7 @@ fn admin_email(base: &str) -> String {
     format!("admin@{host}")
 }
 
-fn envelope(
-    state: &AppState,
-    args: &BTreeMap<String, String>,
-    body: &str,
-) -> Response {
+fn envelope(state: &AppState, args: &BTreeMap<String, String>, body: &str) -> Response {
     let request = request_element(args, &base_url(state));
     xml_response(format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\
@@ -651,7 +647,10 @@ fn bad_argument(message: impl Into<String>) -> OaiError {
 
 fn internal(err: impl std::fmt::Display) -> OaiError {
     tracing::error!(error = %err, "OAI-PMH query failed");
-    OaiError::new("internalError", "the repository could not answer this request")
+    OaiError::new(
+        "internalError",
+        "the repository could not answer this request",
+    )
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

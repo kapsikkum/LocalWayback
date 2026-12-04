@@ -8,13 +8,13 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::OnceLock;
 use std::time::Duration;
 
+use reqwest::Url;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 use tokio::net::lookup_host;
 use tracing::{debug, warn};
-use reqwest::Url;
 
 use crate::config::{NotificationsConfig, level_rank, redact_url};
 use crate::repos::notifications::NotificationRecord;
@@ -329,8 +329,13 @@ fn is_public_ipv6(ip: Ipv6Addr) -> bool {
     // Documentation, 6to4, Teredo and other special-purpose prefixes.
     if (segments[0] & 0xfff0) == 0x3ff0
         || segments[0] == 0x2002
-        || (segments[0] & 0xfff0) == 0x2001
-        || segments[0] == 0x0100 && segments[1] == 0
+        || (segments[0] == 0x0064 && segments[1] == 0xff9b)
+        || (segments[0] == 0x2001
+            && (segments[1] == 0
+                || segments[1] == 0x0002
+                || segments[1] == 0x0db8
+                || (segments[1] & 0xfff0) == 0x0010))
+        || (segments[0] == 0x0100 && segments[1] == 0)
     {
         return false;
     }

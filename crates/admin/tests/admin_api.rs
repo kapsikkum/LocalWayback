@@ -401,13 +401,7 @@ async fn storage_endpoint_reports_tiers_and_probes() {
     assert!(env.router.tier_names().contains(&"hot".to_string()));
 }
 
-async fn seed_named_item(
-    env: &Env,
-    title: &str,
-    filename: &str,
-    mime: &str,
-    bytes: i64,
-) -> String {
+async fn seed_named_item(env: &Env, title: &str, filename: &str, mime: &str, bytes: i64) -> String {
     let item = NewItem {
         original_filename: Some(filename.to_string()),
         size_bytes: Some(bytes),
@@ -426,8 +420,16 @@ async fn at_risk_report_is_empty_then_filters_real_rows() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(empty["total_items"], 0);
     assert_eq!(empty["matching"], 0);
-    assert!(empty["items"].as_array().is_some_and(|rows| rows.is_empty()));
-    assert!(empty["formats"].as_array().is_some_and(|rows| rows.is_empty()));
+    assert!(
+        empty["items"]
+            .as_array()
+            .is_some_and(|rows| rows.is_empty())
+    );
+    assert!(
+        empty["formats"]
+            .as_array()
+            .is_some_and(|rows| rows.is_empty())
+    );
 
     let flash = seed_named_item(
         &env,
@@ -448,14 +450,12 @@ async fn at_risk_report_is_empty_then_filters_real_rows() {
     assert_eq!(report["items"][0]["item_id"], flash);
     assert_eq!(report["items"][0]["filename"], "intro.swf");
 
-    let (status, filtered) =
-        request(&app, "GET", "/api/v1/admin/at-risk?format=flash").await;
+    let (status, filtered) = request(&app, "GET", "/api/v1/admin/at-risk?format=flash").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(filtered["matching"], 1);
     assert_eq!(filtered["items"][0]["format_id"], "flash");
 
-    let (status, none) =
-        request(&app, "GET", "/api/v1/admin/at-risk?format=quicktime").await;
+    let (status, none) = request(&app, "GET", "/api/v1/admin/at-risk?format=quicktime").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(none["matching"], 0);
     assert!(none["items"].as_array().is_some_and(|rows| rows.is_empty()));
@@ -489,28 +489,21 @@ async fn notifications_list_and_mark_read() {
     let (status, json) = request(&app, "GET", "/api/v1/admin/notifications").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(json["unread"], 2);
-    assert_eq!(json["notifications"].as_array().map(|rows| rows.len()), Some(2));
+    assert_eq!(
+        json["notifications"].as_array().map(|rows| rows.len()),
+        Some(2)
+    );
 
     let body = serde_json::json!({"ids": [first.id]});
-    let (status, json) = request_with_body(
-        &app,
-        "POST",
-        "/api/v1/admin/notifications",
-        Some(body),
-    )
-    .await;
+    let (status, json) =
+        request_with_body(&app, "POST", "/api/v1/admin/notifications", Some(body)).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(json["marked"], 1);
     assert_eq!(json["unread"], 1);
 
     let body = serde_json::json!({"all": true});
-    let (status, json) = request_with_body(
-        &app,
-        "POST",
-        "/api/v1/admin/notifications",
-        Some(body),
-    )
-    .await;
+    let (status, json) =
+        request_with_body(&app, "POST", "/api/v1/admin/notifications", Some(body)).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(json["marked"], 1);
     assert_eq!(json["unread"], 0);
@@ -545,5 +538,8 @@ async fn request_with_body(
     let bytes = to_bytes(response.into_body(), 1024 * 1024)
         .await
         .expect("body");
-    (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
 }

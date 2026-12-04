@@ -132,10 +132,7 @@ pub fn router(state: Arc<AdminState>) -> Router {
             "/api/v1/admin/notifications",
             get(list_notifications).post(mark_notifications),
         )
-        .route(
-            "/api/v1/admin/notifications/test",
-            post(test_notification),
-        )
+        .route("/api/v1/admin/notifications/test", post(test_notification))
         .route("/api/v1/admin/integrity/summary", get(integrity_summary))
         .route("/api/v1/admin/integrity/quarantine", get(quarantine))
         .route("/api/v1/admin/integrity/trash", get(trash))
@@ -343,9 +340,7 @@ async fn mark_notifications(
     let marked = if request.all {
         notification_repo::mark_all(&state.pool).await?
     } else if request.ids.is_empty() {
-        return Err(AdminError::Invalid(
-            "provide ids or all=true".to_string(),
-        ));
+        return Err(AdminError::Invalid("provide ids or all=true".to_string()));
     } else {
         notification_repo::mark_ids(&state.pool, &request.ids).await?
     };

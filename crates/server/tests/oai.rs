@@ -117,11 +117,15 @@ async fn identify_lists_sets_and_formats() {
     let (status, body, headers) = get(&fixture.app, "/oai?verb=Identify").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
-        headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()),
+        headers
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok()),
         Some("text/xml; charset=utf-8")
     );
     assert_eq!(
-        headers.get(header::CACHE_CONTROL).and_then(|v| v.to_str().ok()),
+        headers
+            .get(header::CACHE_CONTROL)
+            .and_then(|v| v.to_str().ok()),
         Some("no-store")
     );
     assert!(body.starts_with("<?xml version=\"1.0\""));
@@ -146,7 +150,10 @@ async fn identify_lists_sets_and_formats() {
     assert!(missing_verb.contains("code=\"badVerb\""));
 
     let (_, unknown_arg, _) = get(&fixture.app, "/oai?verb=Identify&banana=1").await;
-    assert!(unknown_arg.contains("code=\"badArgument\""), "{unknown_arg}");
+    assert!(
+        unknown_arg.contains("code=\"badArgument\""),
+        "{unknown_arg}"
+    );
 
     let (_, duplicate, _) = get(&fixture.app, "/oai?verb=Identify&verb=ListSets").await;
     assert!(duplicate.contains("code=\"badArgument\""), "{duplicate}");
@@ -202,14 +209,15 @@ async fn only_public_live_items_are_listed_and_gotten() {
         .await
         .expect("attach");
 
-    let (_, records, _) = get(
-        &fixture.app,
-        "/oai?verb=ListRecords&metadataPrefix=oai_dc",
-    )
-    .await;
+    let (_, records, _) = get(&fixture.app, "/oai?verb=ListRecords&metadataPrefix=oai_dc").await;
     assert!(records.contains("visible-alpha"), "{records}");
     assert!(records.contains("<dc:subject>topic:oai</dc:subject>"));
-    for hidden in ["hidden-beta", "hidden-gamma", "hidden-delta", "hidden-epsilon"] {
+    for hidden in [
+        "hidden-beta",
+        "hidden-gamma",
+        "hidden-delta",
+        "hidden-epsilon",
+    ] {
         assert!(!records.contains(hidden), "{hidden} leaked: {records}");
     }
 
@@ -283,13 +291,12 @@ async fn resumption_token_pages_every_public_item_once() {
     let uri = format!("/oai?verb=ListIdentifiers&resumptionToken={token}");
     let (_, second, _) = get(&fixture.app, &uri).await;
     assert_eq!(second.matches("<identifier>").count(), 5, "{second}");
-    assert!(second.contains("cursor=\"100\""));
+    // The final page has no resumption token, so no cursor attribute.
     assert!(!second.contains("<resumptionToken"));
     assert!(!second.contains("code=\"badArgument\""));
 
-    let repeated = format!(
-        "/oai?verb=ListIdentifiers&resumptionToken={token}&metadataPrefix=oai_dc"
-    );
+    let repeated =
+        format!("/oai?verb=ListIdentifiers&resumptionToken={token}&metadataPrefix=oai_dc");
     let (_, bad, _) = get(&fixture.app, &repeated).await;
     assert!(bad.contains("code=\"badArgument\""), "{bad}");
 }
@@ -297,12 +304,11 @@ async fn resumption_token_pages_every_public_item_once() {
 #[tokio::test]
 async fn unknown_prefix_and_bad_dates_are_reported() {
     let fixture = fixture().await;
-    let (_, prefix, _) = get(
-        &fixture.app,
-        "/oai?verb=ListRecords&metadataPrefix=mods",
-    )
-    .await;
-    assert!(prefix.contains("code=\"cannotDisseminateFormat\""), "{prefix}");
+    let (_, prefix, _) = get(&fixture.app, "/oai?verb=ListRecords&metadataPrefix=mods").await;
+    assert!(
+        prefix.contains("code=\"cannotDisseminateFormat\""),
+        "{prefix}"
+    );
 
     let (_, dates, _) = get(
         &fixture.app,

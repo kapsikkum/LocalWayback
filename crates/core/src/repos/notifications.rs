@@ -126,10 +126,9 @@ pub async fn mark_ids(pool: &SqlitePool, ids: &[String]) -> Result<u64> {
 }
 
 pub async fn mark_all(pool: &SqlitePool) -> Result<u64> {
-    let result =
-        sqlx::query("UPDATE notifications SET acknowledged = 1 WHERE acknowledged = 0")
-            .execute(pool)
-            .await?;
+    let result = sqlx::query("UPDATE notifications SET acknowledged = 1 WHERE acknowledged = 0")
+        .execute(pool)
+        .await?;
     Ok(result.rows_affected())
 }
 

@@ -116,10 +116,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/admin/integrity", get(integrity))
         .route("/admin/at-risk", get(at_risk))
         .route("/admin/notifications", get(notifications))
-        .route(
-            "/admin/notifications/{id}/read",
-            post(mark_notification),
-        )
+        .route("/admin/notifications/{id}/read", post(mark_notification))
         .route(
             "/admin/notifications/read-all",
             post(mark_all_notifications),
@@ -2809,8 +2806,7 @@ async fn integrity(
         let problems = queries::problem_replicas(&admin.pool, 50).await?;
         let quarantine = queries::quarantined(&admin.pool, 100).await?;
         let trash = queries::trash_entries(&admin.pool, 100).await?;
-        let at_risk =
-            formats::at_risk_report(&admin.pool, Access::PRIVILEGED, None, 6, 0).await?;
+        let at_risk = formats::at_risk_report(&admin.pool, Access::PRIVILEGED, None, 6, 0).await?;
         Ok((summary, problems, quarantine, trash, at_risk))
     }
     .await;
@@ -2982,8 +2978,8 @@ async fn notifications(State(admin): State<Arc<AdminState>>, Theme(theme): Theme
                 message: record.message.clone(),
                 created: date_label(record.created_at),
                 detail: record.detail().map(|value| {
-                    let text = serde_json::to_string_pretty(&value)
-                        .unwrap_or_else(|_| value.to_string());
+                    let text =
+                        serde_json::to_string_pretty(&value).unwrap_or_else(|_| value.to_string());
                     if text.chars().count() > 800 {
                         format!("{}…", text.chars().take(800).collect::<String>())
                     } else {

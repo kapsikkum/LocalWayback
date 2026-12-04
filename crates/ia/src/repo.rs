@@ -510,13 +510,7 @@ pub async fn alert(
     message: &str,
     detail: serde_json::Value,
 ) -> Result<()> {
-    localwayback_core::repos::notifications::insert(
-        pool,
-        "error",
-        code,
-        message,
-        Some(&detail),
-    )
-    .await?;
+    localwayback_core::repos::notifications::insert(pool, "error", code, message, Some(&detail))
+        .await?;
     Ok(())
 }

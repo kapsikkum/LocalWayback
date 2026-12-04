@@ -138,7 +138,10 @@ pub static AT_RISK: &[AtRiskFormat] = &[
 
 /// Normalise an extension (without the dot, lower case).
 pub fn normalize_extension(extension: &str) -> String {
-    let value = extension.trim().trim_start_matches('.').to_ascii_lowercase();
+    let value = extension
+        .trim()
+        .trim_start_matches('.')
+        .to_ascii_lowercase();
     match value.as_str() {
         "jpeg" => "jpg".to_string(),
         "tif" => "tiff".to_string(),
@@ -191,7 +194,10 @@ pub fn format_id(extension: Option<&str>, mime: Option<&str>) -> String {
 }
 
 /// Return the at-risk entry for an extension or MIME type.
-pub fn at_risk_format(extension: Option<&str>, mime: Option<&str>) -> Option<&'static AtRiskFormat> {
+pub fn at_risk_format(
+    extension: Option<&str>,
+    mime: Option<&str>,
+) -> Option<&'static AtRiskFormat> {
     let ext = extension.map(normalize_extension).unwrap_or_default();
     let mime = mime.map(normalize_mime).unwrap_or_default();
     AT_RISK.iter().find(|format| {
@@ -299,12 +305,12 @@ pub async fn at_risk_report(
 
         let matches_filter = match filter.as_deref() {
             None => true,
-            Some(value) => {
-                format.id == value
-                    || extension
-                        .as_deref()
-                        .is_some_and(|ext| ext == value || format.extensions.contains(&ext))
-            }
+            // A register id selects exactly that format; anything else is
+            // treated as an extension alias.
+            Some(value) if at_risk_by_id(value).is_some() => format.id == value,
+            Some(value) => extension
+                .as_deref()
+                .is_some_and(|ext| ext == value || format.extensions.contains(&ext)),
         };
         if !matches_filter {
             continue;
@@ -330,8 +336,12 @@ pub async fn at_risk_report(
             .then_with(|| a.label.cmp(&b.label))
     });
     let matching = i64::try_from(items.len()).unwrap_or(i64::MAX);
-    let start = usize::try_from(offset).unwrap_or(usize::MAX).min(items.len());
-    let end = start.saturating_add(usize::try_from(limit).unwrap_or(0)).min(items.len());
+    let start = usize::try_from(offset)
+        .unwrap_or(usize::MAX)
+        .min(items.len());
+    let end = start
+        .saturating_add(usize::try_from(limit).unwrap_or(0))
+        .min(items.len());
     let page: Vec<AtRiskItem> = items.drain(start..end).collect();
     let next_offset = if i64::try_from(end).unwrap_or(i64::MAX) < matching {
         Some(i64::try_from(end).unwrap_or(i64::MAX))
@@ -364,7 +374,8 @@ async fn candidate_rows(pool: &SqlitePool, access: Access) -> Result<Vec<ItemRec
                 query.push(" OR ");
             }
             first = false;
-            query.push("lower(COALESCE(i.original_filename, '')) LIKE ")
+            query
+                .push("lower(COALESCE(i.original_filename, '')) LIKE ")
                 .push_bind(format!("%.{extension}"));
         }
         for mime in format.mime_types {
@@ -372,7 +383,8 @@ async fn candidate_rows(pool: &SqlitePool, access: Access) -> Result<Vec<ItemRec
                 query.push(" OR ");
             }
             first = false;
-            query.push("lower(COALESCE(i.mime, '')) = ")
+            query
+                .push("lower(COALESCE(i.mime, '')) = ")
                 .push_bind(*mime);
         }
     }
@@ -387,7 +399,10 @@ mod tests {
     #[test]
     fn maps_known_and_unknown_formats() {
         assert_eq!(format_id(Some("SWF"), None), "flash");
-        assert_eq!(format_id(Some(".swf"), Some("application/x-shockwave-flash")), "flash");
+        assert_eq!(
+            format_id(Some(".swf"), Some("application/x-shockwave-flash")),
+            "flash"
+        );
         assert_eq!(format_id(Some("mov"), None), "quicktime");
         assert_eq!(format_id(Some("doc"), None), "ms-word-97");
         assert_eq!(format_id(Some("txt"), Some("text/plain")), "txt");
