@@ -16,6 +16,7 @@
             rustc
             rustfmt
             clippy
+            cargo-deny
             gcc
             pkg-config
             sqlite

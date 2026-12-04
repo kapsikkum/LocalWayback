@@ -202,7 +202,10 @@ fn parse_zip(path: &Path, limits: &ArchiveLimits) -> Result<Tree> {
         let entry = archive
             .by_index_raw(index)
             .map_err(|err| PreviewError::ArchiveInvalid(err.to_string()))?;
-        let name = entry.name().to_string();
+        let name = entry
+            .name()
+            .map_err(|err| PreviewError::ArchiveInvalid(err.to_string()))?
+            .into_owned();
         let size = entry.size();
         let compressed = entry.compressed_size();
         let is_dir = entry.is_dir();

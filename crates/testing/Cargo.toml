@@ -39,4 +39,4 @@ localwayback-export = { path = "../export" }
 localwayback-preview = { path = "../preview" }
 image = { version = "0.25", default-features = false, features = ["png"] }
 rand.workspace = true
-zip = { version = "2", default-features = false, features = ["deflate"] }
+zip = { version = "9", default-features = false, features = ["deflate"] }
