@@ -62,6 +62,9 @@ ROUTES=(
   "/admin/crawl"
   "/admin/torrents"
   "/admin/takedowns"
+  "/admin/notifications"
+  "/admin/at-risk"
+  "/oai?verb=Identify"
   "/preferences"
 )
 
