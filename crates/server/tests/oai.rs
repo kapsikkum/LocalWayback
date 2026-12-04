@@ -24,6 +24,10 @@ struct Fixture {
 }
 
 async fn fixture() -> Fixture {
+    fixture_with(|_| {}).await
+}
+
+async fn fixture_with(tweak: impl FnOnce(&mut Config)) -> Fixture {
     let dir = tempfile::tempdir().expect("tempdir");
     let pool = db::connect(&DatabaseConfig {
         url: format!("sqlite://{}", dir.path().join("oai.db").display()),
@@ -37,6 +41,7 @@ async fn fixture() -> Fixture {
     config.storage.data_dir = dir.path().join("data");
     config.storage.tiers[0].root = Some(dir.path().join("hot"));
     config.server.base_url = "http://archive.test".to_string();
+    tweak(&mut config);
     let router = Arc::new(
         StorageRouter::new(&config.storage, pool.clone(), None)
             .await
@@ -398,4 +403,167 @@ async fn forged_resumption_tokens_cannot_reach_unlisted_sets_or_formats() {
     )
     .await;
     assert!(body.contains("<ListRecords>"), "{body}");
+}
+
+#[tokio::test]
+async fn identify_admin_email_comes_from_config_and_is_omitted_when_empty() {
+    let fixture = fixture().await;
+    let (_, body, _) = get(&fixture.app, "/oai?verb=Identify").await;
+    assert!(
+        !body.contains("adminEmail"),
+        "no address is invented when oai.admin_email is empty: {body}"
+    );
+    assert!(!body.contains("admin@"), "{body}");
+
+    let fixture = fixture_with(|config| {
+        config.oai.admin_email = "ops@example.org".to_string();
+    })
+    .await;
+    let (_, body, _) = get(&fixture.app, "/oai?verb=Identify").await;
+    assert!(
+        body.contains("<adminEmail>ops@example.org</adminEmail>"),
+        "{body}"
+    );
+    assert!(body.contains("<baseURL>http://archive.test/oai</baseURL>"));
+}
+
+#[tokio::test]
+async fn identify_base_url_follows_the_oai_override_then_server_base_url() {
+    let fixture = fixture_with(|config| {
+        config.server.bind = "127.0.0.1:9999".to_string();
+        config.server.base_url = "https://wayback.example.org/".to_string();
+    })
+    .await;
+    let (_, body, _) = get(&fixture.app, "/oai?verb=Identify").await;
+    assert!(
+        body.contains("<baseURL>https://wayback.example.org/oai</baseURL>"),
+        "{body}"
+    );
+
+    let fixture = fixture_with(|config| {
+        config.oai.base_url = "https://public.example.net".to_string();
+    })
+    .await;
+    let (_, body, _) = get(&fixture.app, "/oai?verb=Identify").await;
+    assert!(
+        body.contains("<baseURL>https://public.example.net/oai</baseURL>"),
+        "{body}"
+    );
+    assert!(body.contains(">https://public.example.net/oai</request>"));
+}
+
+async fn item_created_at(fixture: &Fixture, title: &str, created_at_iso: &str) -> String {
+    let id = ingest(
+        &fixture.state,
+        title,
+        &format!("{title}.txt"),
+        title.as_bytes(),
+    )
+    .await;
+    let ms = time::OffsetDateTime::parse(
+        created_at_iso,
+        &time::format_description::well_known::Rfc3339,
+    )
+    .expect("timestamp")
+    .unix_timestamp()
+        * 1000;
+    sqlx::query("UPDATE items SET created_at = ? WHERE id = ?")
+        .bind(ms)
+        .bind(&id)
+        .execute(&fixture.state.pool)
+        .await
+        .expect("created_at");
+    id
+}
+
+#[tokio::test]
+async fn from_and_until_accept_exact_date_times_and_day_only_values() {
+    let fixture = fixture().await;
+    item_created_at(&fixture, "early-0959", "2026-03-01T09:59:00Z").await;
+    item_created_at(&fixture, "late-1001", "2026-03-01T10:01:00Z").await;
+    item_created_at(&fixture, "next-day", "2026-03-02T00:00:30Z").await;
+
+    let list = |query: &'static str| {
+        let app = fixture.app.clone();
+        async move {
+            let (_, body, _) = get(
+                &app,
+                &format!("/oai?verb=ListIdentifiers&metadataPrefix=oai_dc&{query}"),
+            )
+            .await;
+            body
+        }
+    };
+
+    let body = list("from=2026-03-01T10:00:00Z").await;
+    assert!(!body.contains("<error"), "{body}");
+    assert_eq!(body.matches("<identifier>").count(), 2, "{body}");
+    assert!(body.contains("2026-03-01T10:01:00Z"));
+    assert!(
+        !body.contains("2026-03-01T09:59:00Z"),
+        "09:59 is before the exact from bound: {body}"
+    );
+
+    let body = list("until=2026-03-01T10:00:00Z").await;
+    assert_eq!(body.matches("<identifier>").count(), 1, "{body}");
+    assert!(body.contains("2026-03-01T09:59:00Z"));
+
+    let body = list("from=2026-03-01T09:59:00Z&until=2026-03-01T10:01:00Z").await;
+    assert_eq!(
+        body.matches("<identifier>").count(),
+        2,
+        "bounds are inclusive to the second: {body}"
+    );
+
+    // An offset is converted, not dropped: 12:00+02:00 is 10:00Z.
+    let body = list("from=2026-03-01T12:00:00%2B02:00").await;
+    assert_eq!(body.matches("<identifier>").count(), 2, "{body}");
+    assert!(!body.contains("09:59:00Z"));
+
+    // Day-only arguments keep whole-day semantics.
+    let body = list("from=2026-03-01&until=2026-03-01").await;
+    assert_eq!(body.matches("<identifier>").count(), 2, "{body}");
+    assert!(!body.contains("2026-03-02"));
+    let body = list("from=2026-03-02").await;
+    assert_eq!(body.matches("<identifier>").count(), 1, "{body}");
+
+    let body = list("from=2026-03-01&until=2026-03-01T10:00:00Z").await;
+    assert!(
+        body.contains("code=\"badArgument\""),
+        "mixed granularity is refused: {body}"
+    );
+    let body = list("from=2026-03-01T10:00:00Z&until=2026-03-01T09:00:00Z").await;
+    assert!(body.contains("code=\"badArgument\""), "{body}");
+    let body = list("from=2026-03-01T25:00:00Z").await;
+    assert!(body.contains("code=\"badArgument\""), "{body}");
+}
+
+#[tokio::test]
+async fn datestamps_are_second_granular_as_identify_advertises() {
+    let fixture = fixture().await;
+    let id = item_created_at(&fixture, "stamp", "2026-03-01T10:00:00Z").await;
+    sqlx::query("UPDATE items SET created_at = created_at + 123 WHERE id = ?")
+        .bind(&id)
+        .execute(&fixture.state.pool)
+        .await
+        .expect("millis");
+    let (_, body, _) = get(
+        &fixture.app,
+        "/oai?verb=ListIdentifiers&metadataPrefix=oai_dc",
+    )
+    .await;
+    assert!(
+        body.contains("<datestamp>2026-03-01T10:00:00Z</datestamp>"),
+        "{body}"
+    );
+    let (_, body, _) = get(
+        &fixture.app,
+        "/oai?verb=ListIdentifiers&metadataPrefix=oai_dc&until=2026-03-01T10:00:00Z",
+    )
+    .await;
+    assert_eq!(
+        body.matches("<identifier>").count(),
+        1,
+        "an item stamped 10:00:00Z is inside until=10:00:00Z: {body}"
+    );
 }

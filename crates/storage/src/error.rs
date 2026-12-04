@@ -37,6 +37,9 @@ pub enum StorageError {
     #[error("all replicas failed for blob {0}")]
     NoReplica(String),
 
+    #[error("every replica of blob {0} is missing or has the wrong size")]
+    ReplicaMissing(String),
+
     #[error("tier not found: {0}")]
     UnknownTier(String),
 

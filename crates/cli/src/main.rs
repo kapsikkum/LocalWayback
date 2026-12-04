@@ -297,6 +297,10 @@ enum GitCommand {
         /// Also mirror `<owner>/<repo>.wiki.git` and archive its pages.
         #[arg(long)]
         wiki: bool,
+        /// Also archive GitHub Discussions over GraphQL (needs GIT_TOKEN or a
+        /// source secret). Overrides `include_discussions` for this run only.
+        #[arg(long)]
+        discussions: bool,
     },
     /// List mirrored repositories.
     List,
@@ -623,7 +627,8 @@ async fn run() -> Result<()> {
                 repo,
                 releases,
                 wiki,
-            } => git_sync(cli.config.as_deref(), &repo, releases, wiki).await,
+                discussions,
+            } => git_sync(cli.config.as_deref(), &repo, releases, wiki, discussions).await,
             GitCommand::List => git_list(cli.config.as_deref()).await,
         },
         Command::Ia { command } => match command {
@@ -1448,6 +1453,7 @@ async fn git_sync(
     reference: &str,
     releases: bool,
     wiki: bool,
+    discussions: bool,
 ) -> Result<()> {
     let config = load_config(config_path)?;
     prepare_dirs(&config)?;
@@ -1499,6 +1505,22 @@ async fn git_sync(
                 }
             ),
             Err(err) => eprintln!("releases: {err}"),
+        }
+    }
+    if discussions {
+        match service.sync_discussions_with(&found.id, true).await {
+            Ok(outcome) => match outcome.skipped {
+                Some(reason) => println!("discussions skipped: {reason}"),
+                None => println!(
+                    "discussions fetched={} updated={} vanished={} attachments={}+{} skipped",
+                    outcome.fetched,
+                    outcome.updated,
+                    outcome.vanished,
+                    outcome.attachments_archived,
+                    outcome.attachments_skipped
+                ),
+            },
+            Err(err) => eprintln!("discussions: {err}"),
         }
     }
     if wiki {

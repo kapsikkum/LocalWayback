@@ -140,7 +140,10 @@ impl JobHandler for PreviewRenderHandler {
         let reader = match self.router.get(&blob_hash, None).await {
             Ok(reader) => reader,
             Err(localwayback_storage::StorageError::NotFound(_)) => return JobOutcome::Success,
-            Err(localwayback_storage::StorageError::NoReplica(_)) => {
+            Err(
+                localwayback_storage::StorageError::NoReplica(_)
+                | localwayback_storage::StorageError::ReplicaMissing(_),
+            ) => {
                 return JobOutcome::Retry {
                     error: "no readable replica for preview".to_string(),
                     after: None,

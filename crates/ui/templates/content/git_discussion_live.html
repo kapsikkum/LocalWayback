@@ -1,0 +1,42 @@
+{% extends "base.html" %}
+{% import "partials/ui.html" as ui %}
+{% block title %}#{{ discussion.number }} {{ discussion.title }} · {{ discussion.owner }}/{{ discussion.repo }} · LocalWayback{% endblock %}
+{% block content %}
+<div class="crumbs"><a href="/">Archive</a><svg class="i"><use href="#i-chev-r"/></svg><a href="/git/{{ discussion.source }}/{{ discussion.owner }}/{{ discussion.repo }}">{{ discussion.owner }}/{{ discussion.repo }}</a><svg class="i"><use href="#i-chev-r"/></svg><a href="/git/{{ discussion.source }}/{{ discussion.owner }}/{{ discussion.repo }}/discussions">Discussions</a><svg class="i"><use href="#i-chev-r"/></svg><span>#{{ discussion.number }}</span></div>
+
+<div class="page-head">
+  <div class="grow">
+    <h1 class="t-title title-narrow">{{ discussion.title }} <span class="t-3">#{{ discussion.number }}</span></h1>
+    <div class="row-wrap mt-3">
+      {% call ui::status(discussion.state_kind, discussion.state_label) %}
+      {% call ui::origin("git", "git") %}
+      {% if !discussion.category.is_empty() %}<span class="label dot-git">{{ discussion.category }}</span>{% endif %}
+      <span class="t-sm t-2">Started by {{ discussion.author }} on <span class="nw">{{ discussion.opened_on }}</span>. {{ discussion.comment_count }} comments.</span>
+    </div>
+  </div>
+  <div class="row">
+    <a class="btn" href="/git/{{ discussion.source }}/{{ discussion.owner }}/{{ discussion.repo }}/discussions"><svg class="i"><use href="#i-chev-l"/></svg>All discussions</a>
+  </div>
+</div>
+
+<div class="alert s-info-box mb-6">
+  <svg class="i"><use href="#i-history"/></svg>
+  <div class="t-sm"><b class="fw-5">Snapshot of <span class="nw">{{ discussion.snapshot_date }} {{ discussion.snapshot_time }}</span> UTC.</b> Archived copy. Original: <a href="{{ discussion.upstream }}">{{ discussion.upstream }}</a> <svg class="i i-inline"><use href="#i-external"/></svg></div>
+</div>
+
+<ol class="tl" aria-label="Discussion timeline, oldest first">
+{% for ev in discussion.events %}
+  <li class="tl-item">
+    <span class="tl-dot"><span class="avatar bd-0">{{ ev.initial }}</span></span>
+    <div class="comment tabbed o-git">
+      <div class="comment-h"><b>{{ ev.actor }}</b><span class="t-2">{% if ev.is_opening_post %}started this discussion on{% else %}commented on{% endif %} <span class="nw">{{ ev.when }}</span></span></div>
+      <div class="comment-b"><div class="markdown-body">{{ ev.body }}</div></div>
+    </div>
+  </li>
+{% endfor %}
+</ol>
+{% if discussion.stored_comments < discussion.comment_count %}
+<div class="row-wrap t-xs t-3 snapshot-note"><svg class="i"><use href="#i-alert"/></svg><span>This copy holds {{ discussion.stored_comments }} of {{ discussion.comment_count }} comments: only the first 100 top-level comments are fetched, and replies to comments are not stored. The raw GraphQL node is kept in <span class="mono">git_threads.raw_json</span>.</span></div>
+{% endif %}
+<div class="row-wrap t-xs t-3 snapshot-note"><svg class="i"><use href="#i-history"/></svg><span>End of snapshot. Activity after <span class="nw">{{ discussion.snapshot_date }} {{ discussion.snapshot_time }}</span> UTC is not in this copy.</span></div>
+{% endblock %}

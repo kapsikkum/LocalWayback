@@ -78,7 +78,7 @@ as `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY`.
 | `localwayback torrent add <file|magnet|ia-id>` | index torrent metadata (requires consent) |
 | `localwayback torrent dht start|stop|status` | control the opt-in DHT observation crawler |
 | `localwayback crawl add|run|status|pause|resume|export-warc` | manage the opt-in polite crawler |
-| `localwayback git add|sync|list` | mirror a repository and archive its threads |
+| `localwayback git add|sync|list` | mirror a repository and archive its threads (`sync --releases --wiki --discussions` for the opt-in kinds) |
 | `localwayback export bagit|jsonl` | write a BagIt tar or JSONL metadata export |
 | `localwayback token create|list|revoke` | API tokens |
 | `localwayback parity create|verify|repair|status` | parity sets for critical blobs |
@@ -218,7 +218,9 @@ JSON in XML. List requests page at 100 records with a `resumptionToken` and
 only expose public, non-embargoed, live items; private, unlisted and
 taken-down rows are never listed. Open `/admin/at-risk` for the format-risk
 register, and configure `[notifications]` in `config.toml` to opt into webhook
-delivery.
+delivery. `from`/`until` take `YYYY-MM-DD` or a full RFC 3339 date-time. Set
+`[oai] admin_email` for `Identify` (it is omitted when empty) and make sure
+`server.base_url` (or `[oai] base_url`) is the public origin.
 
 Chunked upload example:
 

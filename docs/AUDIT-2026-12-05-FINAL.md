@@ -86,11 +86,12 @@ No blocker. No high. Medium and lower:
 | N-07 | low | `/search/saved/{id}/feed` | The page's "Back" link was `/search?saved=ID&feed=<raw token>`, putting the secret into history and any same-origin Referer. | fixed |
 | N-08 | low | `/admin/config` | `notifications.webhook_url` was shown with only userinfo and `token=` queries removed; Slack/Discord webhooks keep the secret in the path. | fixed: any `*webhook*` key is redacted; test added |
 | N-09 | low | parity verify/repair | If a replica row said "present" but the file was gone, the first verify/repair returned 500 (the read failed mid-stream); a second call worked. | fixed: a failed read is a lost shard (or an unreadable source); test added |
-| N-10 | low | `/oai` | `GET /oai?from=2026-12-04T10:00:00Z` is accepted but truncated to the day while `Identify` declares second granularity; datestamps are `created_at` only (an edited item is not re-harvested). | open (documented in D049 follow-up) |
-| N-11 | low | `/oai` Identify | `adminEmail` is synthesised as `admin@<host>`; `baseURL` follows `server.base_url` (default `127.0.0.1:8420`, which is wrong behind another bind). | open: needs a config key |
+| N-10 | low | `/oai` | `GET /oai?from=2026-12-04T10:00:00Z` was accepted but truncated to the day while `Identify` declares second granularity. | **fixed** — `from`/`until` take full RFC 3339 date-times and filter on exact `created_at` (`until` includes the whole named second); day-only values keep whole-day bounds; mixing the two is `badArgument`; datestamps are now emitted at second granularity. Test `from_and_until_accept_exact_date_times_and_day_only_values`. Datestamps are still `created_at` only (an edited item is not re-harvested): documented in D055, not changed. |
+| N-11 | low | `/oai` Identify | `adminEmail` was synthesised as `admin@<host>`; `baseURL` followed `server.base_url` (default `127.0.0.1:8420`, wrong behind another bind). | **fixed** — `[oai] admin_email` (validated; empty omits the element, nothing is invented) and optional `[oai] base_url` override of `<server.base_url>/oai`; the bind/base_url caveat is in `config.example.toml`. Tests `identify_admin_email_comes_from_config_and_is_omitted_when_empty`, `identify_base_url_follows_the_oai_override_then_server_base_url`, `oai_config_defaults_omit_admin_email_and_validate_input`. |
 | N-12 | low | parity | Shards are content addressed. A highly repetitive blob (zeros, a repeated pattern) produces identical shards; they collapse to one blob, so losing it loses several shards at once and a 2-parity set may not cover it. | **fixed** — create refuses a set whose shards are not distinct, with a clear message; test `repetitive_shards_are_refused_instead_of_collapsing` |
-| N-13 | info | raw/download | If a replica row is present but the file is missing, the response has `Content-Length` and then fails mid-body (client sees a truncated read); the replica is marked corrupt for the next read. | open |
-| N-14 | info | webhook | URL validation, public-address check with pinned DNS, no redirects, per-attempt timeout, bounded attempts (1..10), detached task, redacted `Debug`: read, not exercised (no webhook configured; the demo has none). A configured `HTTP(S)_PROXY` would resolve the target itself and bypass the pinned-IP check. | open (operator note) |
+| N-13 | info | raw/download | If a replica row was present but the file missing, the response had `Content-Length` and then failed mid-body. | **fixed** — `StorageRouter::get` now heads and opens the first replica (size must equal the blob size) before returning; missing or short replicas are marked corrupt and skipped; if all are gone the request fails *before headers* with 410 (`ReplicaMissing`), 503 if a backend only failed transiently. `HEAD` runs the same check without opening a body. Range handling unchanged. Tests in `crates/server/tests/raw_replicas.rs` and two router tests. |
+| N-14 | info | webhook | A configured `HTTP(S)_PROXY` would resolve the target itself and bypass the pinned-IP check. | **fixed** — the webhook client is built through `harden_webhook_client`: `.no_proxy()` (clears env and explicit proxies), redirects off, timeout, pinned resolve. Tests `webhook_client_ignores_configured_proxies_and_uses_the_pinned_address` (a proxy set on the builder never sees traffic) and `webhook_client_does_not_follow_redirects`. A live public webhook is still not exercised. |
+| N-15 | info | git discussions | PLAN §9.2 lists discussions; none were archived and the repo tab did not exist. | **fixed** — opt-in GraphQL sync (`include_discussions`, `git sync --discussions`), `/git/{source}/{owner}/{repo}/discussions[/{n}]` pages, tab and index counts. D055. Not exercised against live GitHub (mock GraphQL server only). |
 
 Checked and found sound: OAI never returned private, unlisted, deleted or embargoed items in
 `ListRecords`, `ListIdentifiers`, `GetRecord`, `ListMetadataFormats`, with or without a token
@@ -110,13 +111,13 @@ default and answer with a disabled message; no job of those kinds was queued.
 Earlier audit checks still hold: CSP and `sandbox` on raw responses, `nosniff`, range parsing,
 session cookie flags, login timing and rate limit (10 per minute then 429).
 
-## Fixed in this commit (see the status column of the first audit and D054)
+## Fixed in this commit (see the status column of the first audit and D054, D055)
 
 F-09 and F-11 residuals (owner column, blocklist), F-29 (`/metrics`), F-30, F-31 (limiter bound,
 cookie notes), F-32 (`no-store`, OpenAPI list), F-33 (error pages), F-34 (copy), plus U-01..U-08
-and N-01..N-09.
+and N-01..N-15 (N-12 in the earlier commit).
 
 ## Not covered
 
-Torrent-enabled and DHT paths, crawl-enabled runs, the S3 backend, a live webhook, git
-releases/wiki pages with data, rendering above 1000 px, and any load or fuzz testing.
+Torrent-enabled and DHT paths, crawl-enabled runs, the S3 backend, a live webhook, live GitHub
+GraphQL (discussions are tested against a local mock only), git releases/wiki pages with data, rendering above 1000 px, and any load or fuzz testing.

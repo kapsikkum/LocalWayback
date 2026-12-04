@@ -623,3 +623,48 @@ disabled kind makes no provider or git call. ee16287 (Archive git releases and w
 - **Cache.** Any signed-in JSON or HTML response without its own `Cache-Control` is `no-store`.
 - **OpenAPI.** `/api/v1/openapi.json` is a static table of path, method, access and summary. It has
   no schemas on purpose; a unit test scans the routers and fails if a routed path is missing.
+
+## D055 — Discussions over GraphQL, exact OAI bounds, proxy-free webhooks, read preflight
+
+- **Discussions.** `git_threads.kind = 'discussion'`, `number` = the discussion number,
+  `external_id` = the GraphQL node id, `state` = `open`/`closed`, `labels_json` = the category
+  name, `raw_json` = the GraphQL node verbatim (including `comments.totalCount` and `pageInfo`).
+  The opening post is a `git_thread_events` row (`kind body`, ordinal 0) and every comment a
+  `comment:<node id>` event, so the existing ordered-event model and attachment rewriting apply;
+  nothing is stored only in `raw_json`. One GraphQL request fetches 100 discussions with their first
+  100 top-level comments, ordered by `UPDATED_AT`; later pages follow `endCursor` up to the same 20-page
+  cap as issues. Limits kept honest: comments beyond 100 and replies to comments are not
+  stored (the thread page says "holds N of M comments"), and there is no incremental `since`, so each
+  sync walks every page. A walk cut short by the page cap does not flag vanished rows.
+  Off by default: `include_discussions` in `git_sources.options_json` (false); with it off no
+  request is made. `localwayback git sync --discussions` overrides the option for that run only and
+  does not rewrite the source. GraphQL always needs a token: no token, a 401/403/404 from GraphQL,
+  an auth-type GraphQL error, a non-GitHub upstream or Discussions disabled upstream are recorded in
+  `git_sync_state` (`kind = 'discussions'`, status `skipped`, reason in `last_error`) and shown on the
+  empty discussions page; they never fail the repository mirror. Rate limits stay retryable.
+  Vanished discussions are flagged, never deleted. No migration was needed.
+- **OAI bounds.** `from`/`until` accept `YYYY-MM-DD` (whole UTC day, as before) or an RFC 3339
+  date-time (offsets are converted). A date-time is exact: `from` is the first instant and `until`
+  includes the whole named second (datestamps are second-granular), or the exact millisecond when a
+  fraction is given. `from` and `until` must use the same granularity (OAI-PMH rule), else
+  `badArgument`. Header datestamps are emitted without milliseconds so they match the granularity
+  `Identify` declares. A datestamp is still `created_at`, so editing an item does not re-harvest
+  it; that needs an `updated_at` column and is left open.
+- **OAI Identify.** `[oai] admin_email` supplies `adminEmail`; empty omits the element (strict
+  harvesters may then refuse the repository, which is the operator's call) and a value must have one
+  `@` and no whitespace or control characters. `baseURL` is `<server.base_url>/oai`, or `[oai]
+  base_url` when set. If the server binds one address and is published at another, set one of
+  them; the default advertises `http://127.0.0.1:8420/oai`.
+- **Webhook proxies.** The webhook client calls `no_proxy()` so `HTTP_PROXY`/`HTTPS_PROXY`/
+  `ALL_PROXY` never apply: a proxy would resolve the target name itself and skip the public-address
+  check and the pinned address. An operator who needs a proxy to reach the webhook must run the
+  webhook receiver reachable directly, or relay it. The same holds for any other client in the
+  tree that pins an address (crawl was not changed in this commit).
+- **Read preflight.** `StorageRouter::get` heads and opens the first replica before it returns and
+  requires the stored size to equal the blob size. A missing or short replica is marked corrupt (as
+  a failed mid-read already did) and skipped; the opened stream is handed to the failover pump, so
+  no byte is read twice. If every replica is gone the call fails with the new
+  `StorageError::ReplicaMissing` (raw/download answer 410 with no payload headers); if the only
+  failures were transient it is `NoReplica` (503). `check_readable` does the head-only version for
+  `HEAD`. Costs one metadata call per read (a `HEAD` on S3). Callers that treated `NoReplica` as a
+  loss (parity, jobs, previews) now treat `ReplicaMissing` the same way.

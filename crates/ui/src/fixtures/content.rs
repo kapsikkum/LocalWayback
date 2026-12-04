@@ -97,6 +97,7 @@ pub struct Tabs {
     pub issues: u32,
     pub pulls: u32,
     pub releases: u32,
+    pub discussions: u32,
     pub wiki: u32,
 }
 
@@ -534,6 +535,7 @@ fn git_repo() -> GitRepo {
             issues: 31,
             pulls: 12,
             releases: 9,
+            discussions: 0,
             wiki: 6,
         },
         snapshots: vec![

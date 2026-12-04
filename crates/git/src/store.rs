@@ -42,7 +42,7 @@ pub async fn create_source(
 }
 
 fn default_options_json() -> &'static str {
-    r#"{"include_issues":true,"include_prs":true,"include_wiki":false,"include_releases":false,"mirror_refs":true}"#
+    r#"{"include_issues":true,"include_prs":true,"include_wiki":false,"include_releases":false,"include_discussions":false,"mirror_refs":true}"#
 }
 
 pub async fn source_by_name(pool: &SqlitePool, name: &str) -> Result<Option<GitSourceRecord>> {

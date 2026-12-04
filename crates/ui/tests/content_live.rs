@@ -244,3 +244,121 @@ async fn live_git_routes_404_for_unknown_rows() {
     let (status, _) = get(state, "/git/github/acme/widgets/issues/999").await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
+
+#[tokio::test]
+async fn live_discussions_empty_state_is_honest_and_counts_start_at_zero() {
+    let (_dir, state) = app().await;
+    let (status, html) = get(state.clone(), "/git/github/acme/widgets/discussions").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(html.contains("No discussions"));
+    assert!(html.contains("Discussions have not been synced for this repository."));
+    assert!(!html.to_ascii_lowercase().contains("not implemented"));
+
+    let repo_id = repo_id(&state).await;
+    store::put_sync_state(
+        &state.pool,
+        &repo_id,
+        "discussions",
+        None,
+        None,
+        None,
+        "skipped",
+        Some("include_discussions is set but no token is configured"),
+        None,
+    )
+    .await
+    .expect("sync state");
+    let (_, html) = get(state.clone(), "/git/github/acme/widgets/discussions").await;
+    assert!(html.contains("The last discussion sync was skipped"));
+    assert!(html.contains("no token is configured"));
+
+    let (_, html) = get(state.clone(), "/git/github/acme/widgets").await;
+    assert!(html.contains("Discussions <span class=\"count\">0</span>"));
+    let (status, _) = get(state, "/git/github/acme/widgets/discussions/5").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn live_discussion_renders_escaped_with_comments_and_counts() {
+    let (_dir, state) = app().await;
+    let repo_id = repo_id(&state).await;
+    let parsed = ParsedThread {
+        number: 12,
+        external_id: Some("D_kwDOabc".into()),
+        kind: "discussion".into(),
+        title: "Ideas <b>board</b>".into(),
+        body: Some("## Proposal\n\n<script>alert('disc')</script>\n\nPlain text.".into()),
+        state: Some("open".into()),
+        author: Some("octocat".into()),
+        labels: vec!["Ideas".into()],
+        milestone: None,
+        created_at: Some(1_790_848_800_000),
+        updated_at: Some(1_790_848_900_000),
+        closed_at: None,
+        comment_count: 2,
+        raw: serde_json::json!({ "number": 12 }),
+    };
+    let (thread_id, _) = store::upsert_thread(
+        &state.pool,
+        &repo_id,
+        &parsed,
+        parsed.body.as_deref(),
+        1_790_848_900_000,
+    )
+    .await
+    .expect("discussion");
+    store::upsert_event(
+        &state.pool,
+        &thread_id,
+        "body",
+        "body",
+        Some("octocat"),
+        parsed.body.as_deref(),
+        None,
+        parsed.created_at,
+        1_790_848_900_000,
+        0,
+    )
+    .await
+    .expect("body");
+    store::upsert_event(
+        &state.pool,
+        &thread_id,
+        "comment",
+        "comment:DC_1",
+        Some("hubot"),
+        Some("A **bold** reply <img src=x onerror=alert(1)>"),
+        None,
+        Some(1_790_848_860_000),
+        1_790_848_900_000,
+        1,
+    )
+    .await
+    .expect("comment");
+
+    let (status, html) = get(state.clone(), "/git/github/acme/widgets/discussions").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(html.contains("&#60;b&#62;board&#60;/b&#62;") || html.contains("&lt;b&gt;board"));
+    assert!(!html.contains("<b>board</b>"));
+    assert!(html.contains("/git/github/acme/widgets/discussions/12"));
+    assert!(html.contains("Ideas"));
+    assert!(html.contains("octocat"));
+
+    let (status, html) = get(state.clone(), "/git/github/acme/widgets/discussions/12").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(html.contains("Proposal"));
+    assert!(html.contains("<strong>bold</strong>"));
+    assert!(html.contains("hubot"));
+    assert!(!html.contains("<script>alert('disc')"));
+    assert!(!html.contains("onerror"));
+    assert!(!html.contains("<b>board</b>"));
+    assert!(
+        html.contains("This copy holds 1 of 2 comments"),
+        "a truncated comment list must be disclosed"
+    );
+
+    let (_, html) = get(state.clone(), "/git/github/acme/widgets").await;
+    assert!(html.contains("Discussions <span class=\"count\">1</span>"));
+    let (_, html) = get(state, "/git").await;
+    assert!(html.contains("Discussions"));
+}

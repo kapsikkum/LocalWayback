@@ -148,6 +148,14 @@ fn build(app: Option<Arc<AppState>>) -> Router {
         )
         .route("/git/{source}/{owner}/{repo}/pulls/{number}", get(git_pull))
         .route("/git/{source}/{owner}/{repo}/releases", get(git_releases))
+        .route(
+            "/git/{source}/{owner}/{repo}/discussions",
+            get(git_discussions),
+        )
+        .route(
+            "/git/{source}/{owner}/{repo}/discussions/{number}",
+            get(git_discussion),
+        )
         .route("/git/{source}/{owner}/{repo}/wiki/{page}", get(git_wiki))
         .route(
             "/git/{source}/{owner}/{repo}/attachments/{id}",
@@ -278,6 +286,7 @@ struct LiveTabs {
     issues: u32,
     pulls: u32,
     releases: u32,
+    discussions: u32,
     wiki: u32,
 }
 
@@ -474,6 +483,70 @@ struct LiveWikiPage {
     page_count: u32,
 }
 
+struct LiveDiscussionRow {
+    number: i64,
+    title: String,
+    category: String,
+    by_line: String,
+    state_kind: String,
+    state_label: String,
+    comments: u32,
+    updated: String,
+    gone: bool,
+    href: String,
+}
+
+struct LiveDiscussions {
+    source: String,
+    owner: String,
+    repo: String,
+    items: Vec<LiveDiscussionRow>,
+    note: String,
+}
+
+struct LiveDiscussionComment {
+    actor: String,
+    initial: String,
+    when: String,
+    body: Safe<String>,
+    is_opening_post: bool,
+}
+
+struct LiveDiscussion {
+    source: String,
+    owner: String,
+    repo: String,
+    number: i64,
+    title: String,
+    category: String,
+    state_kind: String,
+    state_label: String,
+    author: String,
+    opened_on: String,
+    comment_count: u32,
+    stored_comments: u32,
+    snapshot_date: String,
+    snapshot_time: String,
+    upstream: String,
+    events: Vec<LiveDiscussionComment>,
+}
+
+#[derive(Template)]
+#[template(path = "content/git_discussions_live.html")]
+struct LiveDiscussionsTmpl<'a> {
+    theme: &'static str,
+    nav: &'static str,
+    discussions: &'a LiveDiscussions,
+}
+
+#[derive(Template)]
+#[template(path = "content/git_discussion_live.html")]
+struct LiveDiscussionTmpl<'a> {
+    theme: &'static str,
+    nav: &'static str,
+    discussion: &'a LiveDiscussion,
+}
+
 #[derive(Template)]
 #[template(path = "content/git_releases_live.html")]
 struct LiveReleasesTmpl<'a> {
@@ -508,6 +581,7 @@ struct GitIndexRow {
     head: String,
     last_fetch: Option<i64>,
     releases: i64,
+    discussions: i64,
     wiki: i64,
 }
 
@@ -531,6 +605,9 @@ async fn git_index(
             let releases = git_store::count_threads(&app.pool, &repo.id, "release")
                 .await
                 .unwrap_or(0);
+            let discussions = git_store::count_threads(&app.pool, &repo.id, "discussion")
+                .await
+                .unwrap_or(0);
             let wiki = git_store::count_threads(&app.pool, &repo.id, "wiki_page")
                 .await
                 .unwrap_or(0);
@@ -546,6 +623,7 @@ async fn git_index(
                     .unwrap_or_default(),
                 last_fetch: repo.last_fetch_at,
                 releases,
+                discussions,
                 wiki,
             });
         }
@@ -737,6 +815,9 @@ async fn git_repo_live(
     let releases = git_store::count_threads(&app.pool, &record.id, "release")
         .await
         .unwrap_or(0);
+    let discussions = git_store::count_threads(&app.pool, &record.id, "discussion")
+        .await
+        .unwrap_or(0);
     let wiki = git_store::count_threads(&app.pool, &record.id, "wiki_page")
         .await
         .unwrap_or(0);
@@ -892,6 +973,7 @@ async fn git_repo_live(
             issues: u32::try_from(issues).unwrap_or(0),
             pulls: u32::try_from(pulls).unwrap_or(0),
             releases: u32::try_from(releases).unwrap_or(0),
+            discussions: u32::try_from(discussions).unwrap_or(0),
             wiki: u32::try_from(wiki).unwrap_or(0),
         },
         snapshots: snapshots
@@ -1341,6 +1423,202 @@ async fn git_releases_live(
     })
 }
 
+fn discussions_note(state: &localwayback_git::model::GitSyncState, rows: usize) -> String {
+    match state.last_status.as_deref() {
+        None if rows == 0 => {
+            "Discussions have not been synced for this repository.".to_string()
+        }
+        Some("disabled") => {
+            "Discussion archival is off for this source. Set include_discussions in the \
+             source options, or run localwayback git sync --discussions."
+                .to_string()
+        }
+        Some("skipped") => format!(
+            "The last discussion sync was skipped: {}",
+            state.last_error.as_deref().unwrap_or("no reason recorded")
+        ),
+        Some("not_found") => format!(
+            "The last discussion sync found no repository: {}",
+            state.last_error.as_deref().unwrap_or("no reason recorded")
+        ),
+        Some("truncated") => {
+            "The last discussion sync stopped at the page limit; later pages are not archived."
+                .to_string()
+        }
+        _ if rows == 0 => "No discussions were archived for this repository.".to_string(),
+        _ => String::new(),
+    }
+}
+
+async fn git_discussions_live(
+    state: &ContentState,
+    theme: &'static str,
+    source: &str,
+    owner: &str,
+    repo: &str,
+) -> Response {
+    let Some((app, record)) = find_repo(state, source, owner, repo).await else {
+        return not_found(
+            theme,
+            "Repository not archived",
+            "There is no snapshot for this repository in the archive.",
+        );
+    };
+    let rows = git_store::threads(&app.pool, &record.id, "discussion")
+        .await
+        .unwrap_or_default();
+    let sync = git_store::sync_state(&app.pool, &record.id, "discussions")
+        .await
+        .unwrap_or_default();
+    let note = discussions_note(&sync, rows.len());
+    let items = rows
+        .into_iter()
+        .map(|thread| {
+            let gone = thread.vanished_upstream != 0;
+            let (state_kind, state_label) = if gone {
+                ("warn", "vanished upstream".to_string())
+            } else if thread.state.as_deref() == Some("closed") {
+                ("none", "closed".to_string())
+            } else {
+                ("ok", "open".to_string())
+            };
+            LiveDiscussionRow {
+                number: thread.number,
+                category: label_list(&thread.labels_json)
+                    .into_iter()
+                    .next()
+                    .map(|label| label.text)
+                    .unwrap_or_default(),
+                by_line: format!(
+                    "started by {}",
+                    thread.author.unwrap_or_else(|| "unknown".to_string())
+                ),
+                state_kind: state_kind.to_string(),
+                state_label,
+                comments: u32::try_from(thread.comment_count).unwrap_or(0),
+                updated: fmt_ms(thread.updated_at_upstream, DAY),
+                gone,
+                href: format!(
+                    "/git/{}/{}/{}/discussions/{}",
+                    record.source_name, record.owner, record.name, thread.number
+                ),
+                title: thread.title,
+            }
+        })
+        .collect();
+    let view = LiveDiscussions {
+        source: record.source_name,
+        owner: record.owner,
+        repo: record.name,
+        items,
+        note,
+    };
+    render(LiveDiscussionsTmpl {
+        theme,
+        nav: "git",
+        discussions: &view,
+    })
+}
+
+async fn git_discussion_live(
+    state: &ContentState,
+    theme: &'static str,
+    source: &str,
+    owner: &str,
+    repo: &str,
+    number: &str,
+) -> Response {
+    let Some((app, record)) = find_repo(state, source, owner, repo).await else {
+        return not_found(
+            theme,
+            "Repository not archived",
+            "There is no snapshot for this repository in the archive.",
+        );
+    };
+    let Ok(number) = number.parse::<i64>() else {
+        return not_found(
+            theme,
+            "Discussion not archived",
+            "That discussion number is not valid.",
+        );
+    };
+    let Some(thread) = git_store::thread_by_number(&app.pool, &record.id, "discussion", number)
+        .await
+        .ok()
+        .flatten()
+    else {
+        return not_found(
+            theme,
+            "Discussion not archived",
+            "That discussion number is not in this snapshot.",
+        );
+    };
+    let events = git_store::thread_events(&app.pool, &thread.id)
+        .await
+        .unwrap_or_default();
+    let stored_comments = events.iter().filter(|event| event.kind == "comment").count();
+    let view_events = events
+        .iter()
+        .map(|event| LiveDiscussionComment {
+            actor: event
+                .author
+                .clone()
+                .unwrap_or_else(|| "unknown".to_string()),
+            initial: event
+                .author
+                .as_deref()
+                .unwrap_or("?")
+                .chars()
+                .next()
+                .unwrap_or('?')
+                .to_uppercase()
+                .to_string(),
+            when: fmt_ms(event.created_at_upstream, MINUTE),
+            body: markdown_html(event.body_md.as_deref().unwrap_or_default()),
+            is_opening_post: event.kind == "body",
+        })
+        .collect();
+    let gone = thread.vanished_upstream != 0;
+    let (state_kind, state_label) = if gone {
+        ("warn", "vanished upstream".to_string())
+    } else if thread.state.as_deref() == Some("closed") {
+        ("none", "closed".to_string())
+    } else {
+        ("ok", "open".to_string())
+    };
+    let view = LiveDiscussion {
+        source: record.source_name.clone(),
+        owner: record.owner.clone(),
+        repo: record.name.clone(),
+        number: thread.number,
+        category: label_list(&thread.labels_json)
+            .into_iter()
+            .next()
+            .map(|label| label.text)
+            .unwrap_or_default(),
+        state_kind: state_kind.to_string(),
+        state_label,
+        author: thread.author.clone().unwrap_or_default(),
+        opened_on: fmt_ms(thread.created_at_upstream, DAY),
+        comment_count: u32::try_from(thread.comment_count).unwrap_or(0),
+        stored_comments: u32::try_from(stored_comments).unwrap_or(0),
+        snapshot_date: fmt_ms(Some(thread.snapshot_at), DAY),
+        snapshot_time: fmt_ms(Some(thread.snapshot_at), HHMM),
+        upstream: format!(
+            "{}/discussions/{}",
+            record.upstream_url.trim_end_matches(".git"),
+            thread.number
+        ),
+        events: view_events,
+        title: thread.title,
+    };
+    render(LiveDiscussionTmpl {
+        theme,
+        nav: "git",
+        discussion: &view,
+    })
+}
+
 async fn git_wiki_live(
     state: &ContentState,
     theme: &'static str,
@@ -1613,6 +1891,50 @@ async fn git_releases(
         nav: "git",
         releases: &state.data.releases,
     })
+}
+
+async fn git_discussions(
+    State(state): State<Arc<ContentState>>,
+    Extension(Theme(theme)): Extension<Theme>,
+    Path((source, owner, repo)): Path<(String, String, String)>,
+) -> Response {
+    if state.app().is_some() {
+        return git_discussions_live(&state, theme, &source, &owner, &repo).await;
+    }
+    if !matches_repo(&state, &source, &owner, &repo) {
+        return not_found(
+            theme,
+            "Repository not archived",
+            "There is no snapshot for this repository in the archive.",
+        );
+    }
+    let view = LiveDiscussions {
+        source,
+        owner,
+        repo,
+        items: Vec::new(),
+        note: "No discussions were archived for this repository.".to_string(),
+    };
+    render(LiveDiscussionsTmpl {
+        theme,
+        nav: "git",
+        discussions: &view,
+    })
+}
+
+async fn git_discussion(
+    State(state): State<Arc<ContentState>>,
+    Extension(Theme(theme)): Extension<Theme>,
+    Path((source, owner, repo, number)): Path<(String, String, String, String)>,
+) -> Response {
+    if state.app().is_some() {
+        return git_discussion_live(&state, theme, &source, &owner, &repo, &number).await;
+    }
+    not_found(
+        theme,
+        "Discussion not archived",
+        "That discussion number is not in this snapshot.",
+    )
 }
 
 #[derive(Template)]

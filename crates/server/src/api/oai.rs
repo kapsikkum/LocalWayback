@@ -161,14 +161,14 @@ async fn identify(
     let base = base_url(state);
     let earliest = items::oai_earliest(&state.pool).await.map_err(internal)?;
     let earliest = earliest
-        .map(localwayback_core::notify::rfc3339)
-        .unwrap_or_else(|| localwayback_core::notify::rfc3339(now_ms()));
+        .map(datestamp)
+        .unwrap_or_else(|| datestamp(now_ms()));
     let body = format!(
         "<Identify>\
          <repositoryName>LocalWayback</repositoryName>\
          <baseURL>{base}</baseURL>\
          <protocolVersion>2.0</protocolVersion>\
-         <adminEmail>{}</adminEmail>\
+         {}\
          <earliestDatestamp>{earliest}</earliestDatestamp>\
          <deletedRecord>no</deletedRecord>\
          <granularity>YYYY-MM-DDThh:mm:ssZ</granularity>\
@@ -178,7 +178,7 @@ async fn identify(
          <delimiter>:</delimiter><sampleIdentifier>oai:localwayback:item-id</sampleIdentifier>\
          </oai-identifier></description>\
          </Identify>",
-        escape(&admin_email(&base))
+        admin_email_xml(state)
     );
     Ok((body, String::new()))
 }
@@ -325,17 +325,24 @@ async fn list_records(
             validate_prefix(prefix)?;
             let from = args
                 .get("from")
-                .map(|value| parse_day(value, false))
+                .map(|value| parse_bound(value, false))
                 .transpose()?;
             let until = args
                 .get("until")
-                .map(|value| parse_day(value, true))
+                .map(|value| parse_bound(value, true))
                 .transpose()?;
-            if let (Some(from), Some(until)) = (from, until)
-                && from > until
-            {
-                return Err(bad_argument("from is later than until"));
+            if let (Some(from), Some(until)) = (&from, &until) {
+                if from.day_only != until.day_only {
+                    return Err(bad_argument(
+                        "from and until must use the same granularity",
+                    ));
+                }
+                if from.ms > until.ms {
+                    return Err(bad_argument("from is later than until"));
+                }
             }
+            let from = from.map(|bound| bound.ms);
+            let until = until.map(|bound| bound.ms);
             let set_id = resolve_set(state, args.get("set")).await?;
             (prefix.clone(), from, until, set_id, 0i64, None)
         };
@@ -414,36 +421,62 @@ fn validate_prefix(prefix: &str) -> Result<(), OaiError> {
     }
 }
 
-fn parse_day(value: &str, end: bool) -> Result<i64, OaiError> {
+/// A parsed `from`/`until` bound in epoch milliseconds.
+struct Bound {
+    ms: i64,
+    day_only: bool,
+}
+
+/// `YYYY-MM-DD` means the whole UTC day (midnight start for `from`, the last
+/// millisecond for `until`). A full RFC 3339 date-time is exact: `from` is the
+/// first instant, and `until` is inclusive of the whole named second when no
+/// fraction is given (datestamps are second-granular), else exact to the
+/// millisecond. Nothing is truncated to the day.
+fn parse_bound(value: &str, end: bool) -> Result<Bound, OaiError> {
+    const MESSAGE: &str = "from/until must be YYYY-MM-DD or an RFC 3339 date-time";
     let value = value.trim();
-    let date = if value.len() == 10 {
-        Date::parse(value, format_description!("[year]-[month]-[day]"))
-            .map_err(|_| bad_argument("from/until must be YYYY-MM-DD or RFC 3339"))?
-    } else {
-        OffsetDateTime::parse(value, &Rfc3339)
-            .map_err(|_| bad_argument("from/until must be YYYY-MM-DD or RFC 3339"))?
-            .to_offset(time::UtcOffset::UTC)
-            .date()
-    };
-    let start = OffsetDateTime::new_utc(date, Time::MIDNIGHT)
-        .unix_timestamp()
-        .saturating_mul(1000);
-    if end {
-        let next = date.next_day().unwrap_or(date);
-        let next_start = OffsetDateTime::new_utc(next, Time::MIDNIGHT)
+    if value.len() == 10 {
+        let date = Date::parse(value, format_description!("[year]-[month]-[day]"))
+            .map_err(|_| bad_argument(MESSAGE))?;
+        let start = OffsetDateTime::new_utc(date, Time::MIDNIGHT)
             .unix_timestamp()
             .saturating_mul(1000);
-        Ok(next_start.saturating_sub(1))
-    } else {
-        Ok(start)
+        let ms = if end {
+            let next = date.next_day().unwrap_or(date);
+            OffsetDateTime::new_utc(next, Time::MIDNIGHT)
+                .unix_timestamp()
+                .saturating_mul(1000)
+                .saturating_sub(1)
+        } else {
+            start
+        };
+        return Ok(Bound { ms, day_only: true });
     }
+    let moment = OffsetDateTime::parse(value, &Rfc3339).map_err(|_| bad_argument(MESSAGE))?;
+    let nanos = moment.unix_timestamp_nanos();
+    let ms = if end {
+        if moment.nanosecond() == 0 {
+            moment
+                .unix_timestamp()
+                .saturating_mul(1000)
+                .saturating_add(999)
+        } else {
+            nanos.div_euclid(1_000_000) as i64
+        }
+    } else {
+        (nanos + 999_999).div_euclid(1_000_000) as i64
+    };
+    Ok(Bound {
+        ms,
+        day_only: false,
+    })
 }
 
 async fn header_xml(state: &AppState, item: &ItemRecord) -> Result<String, OaiError> {
     let mut xml = String::from("<header><identifier>");
     xml.push_str(&escape(&identifier(item)));
     xml.push_str("</identifier><datestamp>");
-    xml.push_str(&localwayback_core::notify::rfc3339(item.created_at));
+    xml.push_str(&datestamp(item.created_at));
     xml.push_str("</datestamp>");
     for set in collections::for_item(&state.pool, &item.id)
         .await
@@ -561,20 +594,23 @@ fn item_id(identifier: &str) -> String {
         .to_string()
 }
 
-fn base_url(state: &AppState) -> String {
-    format!("{}/oai", state.config.server.base_url.trim_end_matches('/'))
+/// Datestamps are advertised as `YYYY-MM-DDThh:mm:ssZ`, so drop the millis.
+fn datestamp(ms: i64) -> String {
+    localwayback_core::notify::rfc3339(ms - ms.rem_euclid(1000))
 }
 
-fn admin_email(base: &str) -> String {
-    let host = base
-        .split("://")
-        .nth(1)
-        .unwrap_or(base)
-        .split(['/', ':'])
-        .next()
-        .filter(|value| !value.is_empty())
-        .unwrap_or("localhost");
-    format!("admin@{host}")
+fn base_url(state: &AppState) -> String {
+    state.config.oai.endpoint_url(&state.config.server.base_url)
+}
+
+/// `<adminEmail>` from `oai.admin_email`; an empty setting omits the element.
+fn admin_email_xml(state: &AppState) -> String {
+    state
+        .config
+        .oai
+        .admin_email()
+        .map(|email| format!("<adminEmail>{}</adminEmail>", escape(email)))
+        .unwrap_or_default()
 }
 
 fn envelope(state: &AppState, args: &BTreeMap<String, String>, body: &str) -> Response {

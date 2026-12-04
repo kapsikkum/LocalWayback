@@ -165,6 +165,9 @@ kill_grace_secs = 2
 binary = "/run/current-system/sw/bin/git"
 # GitHub.com or a GitHub Enterprise REST root.
 github_api_base = "https://api.github.com"
+# Discussions use GraphQL at /graphql (api.github.com) or /api/graphql (an
+# Enterprise root ending in /api/v3), need a token (GIT_TOKEN or the source
+# secret) and are off until the source's options_json sets include_discussions.
 # Attachments above this size are recorded with a skip reason, not downloaded.
 max_attachment_bytes = 20_971_520
 # Transports git may use for mirrors (any of https, http, ssh, git). Also passed
@@ -234,13 +237,26 @@ store_payload_blobs = false
 
 [notifications]
 # Rows are always written; this only controls webhook delivery. Redirects are
-# never followed and the target must resolve to a public address.
+# never followed, HTTP_PROXY/HTTPS_PROXY are ignored (a proxy would resolve the
+# target itself and bypass the check) and the target must resolve to a public
+# address.
 enabled = false
 webhook_url = ""
 # debug | info | warn | error
 min_level = "warn"
 timeout_ms = 5000
 max_attempts = 3
+[oai]
+# OAI-PMH `Identify` details for /oai. Leave admin_email empty to omit the
+# adminEmail element; the server never invents an address. OAI-PMH requires one,
+# so strict harvesters may refuse a repository that omits it.
+admin_email = ""
+# `baseURL` is <server.base_url>/oai unless this overrides it. If the server
+# binds one address and is published at another (reverse proxy, container),
+# set server.base_url (or this key) to the public origin, otherwise harvesters
+# are told the default http://127.0.0.1:8420/oai.
+base_url = ""
+
 [parity]
 # PAR2-style Reed-Solomon parity for critical blobs (PLAN §6.5). Off by default:
 # parity costs CPU and disk, and it is never created automatically. While false,

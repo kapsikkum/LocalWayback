@@ -1,0 +1,36 @@
+{% extends "base.html" %}
+{% import "partials/ui.html" as ui %}
+{% block title %}Discussions · {{ discussions.repo }} · LocalWayback{% endblock %}
+{% block content %}
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/git/{{ discussions.source }}/{{ discussions.owner }}/{{ discussions.repo }}">{{ discussions.owner }}/{{ discussions.repo }}</a><span class="sep-dot"></span><span>Discussions</span></nav>
+<div class="page-head">
+<div>
+<h1 class="t-title">Discussions</h1>
+<p class="lede"><span class="mono">{{ discussions.owner }}/{{ discussions.repo }}</span> · GitHub Discussions archived over GraphQL. Each thread keeps its opening post, its first 100 comments and the raw provider node.</p>
+</div>
+<div class="row"><a class="btn" href="/git/{{ discussions.source }}/{{ discussions.owner }}/{{ discussions.repo }}"><svg class="i"><use href="#i-git-branch"/></svg>Repository</a></div>
+</div>
+<div class="stack-lg">
+{% if discussions.items.len() == 0 %}
+<section class="panel">
+<div class="panel-h"><h2><svg class="i"><use href="#i-comment"/></svg>No discussions</h2></div>
+<div class="panel-b"><p class="t-2">{{ discussions.note }}</p></div>
+</section>
+{% else %}
+<section class="panel">
+<div class="panel-h"><h2><svg class="i"><use href="#i-comment"/></svg>Archived discussions</h2><span class="t-xs t-3">{{ discussions.items.len() }}</span></div>
+{% if !discussions.note.is_empty() %}<div class="panel-b"><p class="t-2 t-sm">{{ discussions.note }}</p></div>{% endif %}
+<div class="tbl-wrap">
+<table class="tbl">
+<thead><tr><th>Discussion</th><th>State</th><th class="num">Comments</th><th class="num">Updated</th></tr></thead>
+<tbody>
+{% for d in discussions.items %}
+<tr class="{% if d.gone %}is-bad{% endif %}"><td><div class="row"><svg class="i"><use href="#i-comment"/></svg><a href="{{ d.href }}">{{ d.title }}</a><span class="t-3 mono t-xs">#{{ d.number }}</span></div><div class="row row-indent">{% if !d.category.is_empty() %}<span class="label dot-git">{{ d.category }}</span>{% endif %}<span class="t-xs t-3">{{ d.by_line }}</span></div></td><td>{% call ui::status(d.state_kind, d.state_label) %}</td><td class="num">{{ d.comments }}</td><td class="num"><span class="nw">{{ d.updated }}</span></td></tr>
+{% endfor %}
+</tbody>
+</table>
+</div>
+</section>
+{% endif %}
+</div>
+{% endblock %}

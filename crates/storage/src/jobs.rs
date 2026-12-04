@@ -133,7 +133,7 @@ impl JobHandler for TierReplicateHandler {
 
         let reader = match self.router.get(&payload.blob_hash, None).await {
             Ok(reader) => reader,
-            Err(StorageError::NoReplica(_)) => {
+            Err(StorageError::NoReplica(_) | StorageError::ReplicaMissing(_)) => {
                 return JobOutcome::Retry {
                     error: "no readable replica to copy from".to_string(),
                     after: None,
@@ -275,7 +275,7 @@ impl JobHandler for BlobHealHandler {
         // `get` skips corrupt replicas, so this reads from a healthy tier.
         let reader = match self.router.get(&payload.blob_hash, None).await {
             Ok(reader) => reader,
-            Err(StorageError::NoReplica(_)) => {
+            Err(StorageError::NoReplica(_) | StorageError::ReplicaMissing(_)) => {
                 return JobOutcome::Retry {
                     error: "no healthy replica available to heal from".to_string(),
                     after: None,

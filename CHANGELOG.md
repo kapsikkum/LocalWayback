@@ -3,6 +3,24 @@
 All notable changes to LocalWayback are recorded here. Phases follow `PLAN.md`
 §16; the tree stays buildable at every entry.
 
+## Unreleased — close the open audit items
+
+### Added
+- Git discussions (PLAN §9.2): opt-in GitHub GraphQL sync into `git_threads.kind = 'discussion'`
+  with comments as `git_thread_events`; `include_discussions` in `git_sources.options_json`;
+  `localwayback git sync --discussions`; `/git/{source}/{owner}/{repo}/discussions` and
+  `/discussions/{number}` pages, a Discussions tab and an index column. Skips (no token, GraphQL
+  401/403, disabled upstream) are recorded, not failures. No migration.
+- `[oai] admin_email` and `[oai] base_url` in `config.toml`.
+- `StorageRouter::check_readable`, `StorageError::ReplicaMissing`.
+
+### Fixed
+- OAI `from`/`until` accept exact RFC 3339 date-times (previously truncated to the day), datestamps
+  are second-granular, `Identify` no longer invents `adminEmail` (N-10, N-11).
+- Raw/download fail with 410 before any header when no replica can serve the blob, and fall back
+  past a missing or short replica; `HEAD` checks too (N-13).
+- Webhook delivery ignores `HTTP_PROXY`/`HTTPS_PROXY` so the pinned public-address check holds (N-14).
+
 ## Unreleased — final audit fixes
 
 ### Added

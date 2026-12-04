@@ -184,6 +184,9 @@ pub struct ThreadSyncOutcome {
     pub attachments_skipped: usize,
     pub not_modified: bool,
     pub next_cursor: Option<String>,
+    /// Why nothing was fetched when that is an expected, non-failing outcome
+    /// (feature off, no token, GraphQL refused, discussions disabled upstream).
+    pub skipped: Option<String>,
 }
 
 /// Result of mirroring `<owner>/<repo>.wiki.git`. `available = false` means the

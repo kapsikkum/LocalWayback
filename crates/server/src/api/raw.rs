@@ -365,6 +365,12 @@ async fn serve_inner(
     }
 
     if method == Method::HEAD {
+        // A HEAD must not promise a length that no replica can serve.
+        state
+            .router
+            .check_readable(&blob_hash)
+            .await
+            .map_err(read_error)?;
         let mut response = status.into_response();
         for (name, value) in response_headers {
             response.headers_mut().insert(name, value);
@@ -379,20 +385,11 @@ async fn serve_inner(
     } else {
         None
     };
-    let reader = match state.router.get(&blob_hash, range).await {
-        Ok(reader) => reader,
-        Err(StorageError::NotFound(_)) => {
-            return Err(ApiError::not_found(format!("blob {blob_hash}")));
-        }
-        Err(StorageError::NoReplica(_)) => {
-            return Err(ApiError::new(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "No Replica",
-                "no readable replica is available for this item",
-            ));
-        }
-        Err(err) => return Err(ApiError::from(err)),
-    };
+    let reader = state
+        .router
+        .get(&blob_hash, range)
+        .await
+        .map_err(read_error)?;
 
     let body = Body::from_stream(ReaderStream::new(reader));
     let mut response = Response::builder()
@@ -409,6 +406,27 @@ async fn serve_inner(
         response.headers_mut().insert(name, value);
     }
     Ok(response)
+}
+
+/// Map a failure to start a read onto a response, before any header is sent.
+///
+/// Every replica gone (file missing or wrong size) is a definite loss: 410. A
+/// transient backend failure with no usable replica is 503.
+fn read_error(err: StorageError) -> ApiError {
+    match err {
+        StorageError::NotFound(hash) => ApiError::not_found(format!("blob {hash}")),
+        StorageError::ReplicaMissing(hash) => ApiError::new(
+            StatusCode::GONE,
+            "Payload Missing",
+            format!("every stored copy of blob {hash} is missing or damaged"),
+        ),
+        StorageError::NoReplica(_) => ApiError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "No Replica",
+            "no readable replica is available for this item",
+        ),
+        other => ApiError::from(other),
+    }
 }
 
 /// RFC 3339 UTC capture time for a payload blob, when exactly one is known.

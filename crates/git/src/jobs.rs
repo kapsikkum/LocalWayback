@@ -150,6 +150,23 @@ impl JobHandler for GitThreadSyncHandler {
                             tracing::warn!(repo_id, error = %err, "git releases sync failed");
                         }
                     }
+                    match self.service.sync_discussions(repo_id).await {
+                        Ok(discussions) => match &discussions.skipped {
+                            Some(reason) => {
+                                info!(repo_id, reason = %reason, "git discussions sync skipped");
+                            }
+                            None => info!(
+                                repo_id,
+                                fetched = discussions.fetched,
+                                updated = discussions.updated,
+                                vanished = discussions.vanished,
+                                "git discussions sync finished"
+                            ),
+                        },
+                        Err(err) => {
+                            tracing::warn!(repo_id, error = %err, "git discussions sync failed");
+                        }
+                    }
                     match self.service.sync_wiki(repo_id).await {
                         Ok(wiki) => info!(
                             repo_id,

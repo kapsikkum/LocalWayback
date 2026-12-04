@@ -746,7 +746,49 @@ impl StorageRouter {
     // ----------------------------------------------------------------- reads
 
     /// Open a blob for reading with failover across replicas.
+    ///
+    /// The first replica is opened and size-checked before this returns, so a
+    /// caller can send response headers knowing the body can start.
     pub async fn get(&self, blob_hash: &str, range: Option<ByteRange>) -> Result<BlobReader> {
+        let Some((plans, start, end)) = self.open_read(blob_hash, range, true).await? else {
+            return Ok(Box::pin(tokio::io::empty()));
+        };
+
+        // Best-effort access timestamp; never fail a read for bookkeeping.
+        if let Err(err) = blobs::touch(&self.pool, blob_hash, now_ms()).await {
+            debug!(error = %err, "could not update last_accessed_at");
+        }
+
+        let (tx, rx) = mpsc::channel::<io::Result<Bytes>>(READ_CHANNEL_DEPTH);
+        tokio::spawn(failover_pump(FailoverParams {
+            plans,
+            start,
+            end,
+            blob_hash: blob_hash.to_string(),
+            pool: self.pool.clone(),
+            enqueuer: self.enqueuer.clone(),
+            health: self.health.clone(),
+            tx,
+        }));
+
+        Ok(Box::pin(StreamReader::new(ReceiverStream::new(rx))))
+    }
+
+    /// Fail now if [`Self::get`] would fail to start (same replica checks, no
+    /// body read). Used by `HEAD`, which must not advertise a length for bytes
+    /// no replica can serve.
+    pub async fn check_readable(&self, blob_hash: &str) -> Result<()> {
+        self.open_read(blob_hash, None, false).await.map(|_| ())
+    }
+
+    /// Validate the range, pick readable tiers and preflight them. `None`
+    /// means the range is empty and nothing needs reading.
+    async fn open_read(
+        &self,
+        blob_hash: &str,
+        range: Option<ByteRange>,
+        open_stream: bool,
+    ) -> Result<Option<(Vec<ReplicaPlan>, u64, u64)>> {
         let blob = blobs::get(&self.pool, blob_hash)
             .await?
             .ok_or_else(|| StorageError::NotFound(blob_hash.to_string()))?;
@@ -770,12 +812,12 @@ impl StorageRouter {
             ));
         }
         if start == end {
-            return Ok(Box::pin(tokio::io::empty()));
+            return Ok(None);
         }
 
         let candidates = replicas::read_candidates(&self.pool, blob_hash).await?;
         if candidates.is_empty() {
-            return Err(StorageError::NoReplica(blob_hash.to_string()));
+            return Err(self.no_readable_replica(blob_hash).await);
         }
 
         let healthy_tiers: HashMap<String, bool> = self
@@ -801,6 +843,7 @@ impl StorageRouter {
                 tier: candidate.tier,
                 key: candidate.backend_key,
                 backend: runtime.backend.clone(),
+                opened: None,
             });
         }
 
@@ -810,24 +853,121 @@ impl StorageRouter {
             )));
         }
 
-        // Best-effort access timestamp; never fail a read for bookkeeping.
-        if let Err(err) = blobs::touch(&self.pool, blob_hash, now_ms()).await {
-            debug!(error = %err, "could not update last_accessed_at");
+        // Callers send `Content-Length` and headers as soon as this returns, so
+        // prove now that some replica exists at the right size and opens.
+        let range = ByteRange::new(start, end)?;
+        let plans = self.preflight(blob_hash, size, range, open_stream, plans).await?;
+        Ok(Some((plans, start, end)))
+    }
+
+    /// Pick the first replica that has the expected size and opens for `range`,
+    /// and hand that open stream to the pump so no byte is read twice. With
+    /// `open_stream = false` only existence and size are checked.
+    ///
+    /// Replicas whose object is missing or the wrong size are marked corrupt
+    /// (as a failed read would) and dropped; replicas that fail for another
+    /// reason (a backend outage) stay in the list as later fallbacks. When
+    /// nothing opens the read fails *here*, before any response header exists:
+    /// [`StorageError::ReplicaMissing`] if every replica is definitely gone,
+    /// [`StorageError::NoReplica`] if at least one failed transiently.
+    async fn preflight(
+        &self,
+        blob_hash: &str,
+        size: u64,
+        range: ByteRange,
+        open_stream: bool,
+        plans: Vec<ReplicaPlan>,
+    ) -> Result<Vec<ReplicaPlan>> {
+        let mut chosen: Option<ReplicaPlan> = None;
+        let mut rest = Vec::new();
+        let mut transient = Vec::new();
+        let mut gone = 0usize;
+        for mut plan in plans {
+            if chosen.is_some() {
+                rest.push(plan);
+                continue;
+            }
+            let head = plan.backend.head(&plan.key).await;
+            let failure = match head {
+                Ok(Some(meta)) if meta.size == size && !open_stream => {
+                    chosen = Some(plan);
+                    continue;
+                }
+                Ok(Some(meta)) if meta.size == size => {
+                    let opened = plan.backend.get_stream(&plan.key, Some(range)).await;
+                    match opened {
+                        Ok(stream) => {
+                            plan.opened = Some(stream);
+                            chosen = Some(plan);
+                            continue;
+                        }
+                        Err(err) if is_missing(&err) => Failure::Gone(err.to_string()),
+                        Err(err) => Failure::Transient(err.to_string()),
+                    }
+                }
+                Ok(Some(meta)) => Failure::Gone(format!(
+                    "size mismatch: expected {size} bytes, found {}",
+                    meta.size
+                )),
+                Ok(None) => Failure::Gone("object is missing from the tier".to_string()),
+                Err(err) => Failure::Transient(err.to_string()),
+            };
+            match failure {
+                Failure::Gone(message) => {
+                    gone += 1;
+                    warn!(
+                        tier = %plan.tier,
+                        blob = %blob_hash,
+                        error = %message,
+                        "replica failed preflight"
+                    );
+                    mark_corrupt(
+                        &self.pool,
+                        &self.enqueuer,
+                        &self.health,
+                        blob_hash,
+                        &plan.tier,
+                        &message,
+                    )
+                    .await;
+                }
+                Failure::Transient(message) => {
+                    transient.push(format!("{}: {message}", plan.tier));
+                    rest.push(plan);
+                }
+            }
         }
+        match chosen {
+            Some(plan) => {
+                let mut ordered = Vec::with_capacity(rest.len() + 1);
+                ordered.push(plan);
+                ordered.extend(rest);
+                Ok(ordered)
+            }
+            None if transient.is_empty() && gone > 0 => {
+                Err(StorageError::ReplicaMissing(blob_hash.to_string()))
+            }
+            None => Err(StorageError::NoReplica(format!(
+                "{blob_hash} ({})",
+                transient.join("; ")
+            ))),
+        }
+    }
 
-        let (tx, rx) = mpsc::channel::<io::Result<Bytes>>(READ_CHANNEL_DEPTH);
-        tokio::spawn(failover_pump(FailoverParams {
-            plans,
-            start,
-            end,
-            blob_hash: blob_hash.to_string(),
-            pool: self.pool.clone(),
-            enqueuer: self.enqueuer.clone(),
-            health: self.health.clone(),
-            tx,
-        }));
-
-        Ok(Box::pin(StreamReader::new(ReceiverStream::new(rx))))
+    /// Why a blob has no readable candidate: replicas that were all marked
+    /// corrupt or missing are a definite loss, anything else is `NoReplica`.
+    async fn no_readable_replica(&self, blob_hash: &str) -> StorageError {
+        match replicas::list_for_blob(&self.pool, blob_hash).await {
+            Ok(rows)
+                if !rows.is_empty()
+                    && rows
+                        .iter()
+                        .all(|row| matches!(row.state.as_str(), "corrupt" | "missing")) =>
+            {
+                StorageError::ReplicaMissing(blob_hash.to_string())
+            }
+            _ => StorageError::NoReplica(blob_hash.to_string()),
+        }
     }
 
     // -------------------------------------------------------------- integrity
@@ -1151,6 +1291,21 @@ struct ReplicaPlan {
     tier: String,
     key: String,
     backend: Arc<dyn StorageBackend>,
+    /// Stream already opened (and size-checked) by [`StorageRouter::preflight`].
+    opened: Option<BlobReader>,
+}
+
+enum Failure {
+    Gone(String),
+    Transient(String),
+}
+
+fn is_missing(err: &StorageError) -> bool {
+    match err {
+        StorageError::NotFound(_) => true,
+        StorageError::Io(err) => err.kind() == io::ErrorKind::NotFound,
+        _ => false,
+    }
 }
 
 struct FailoverParams {
@@ -1166,7 +1321,7 @@ struct FailoverParams {
 
 async fn failover_pump(params: FailoverParams) {
     let FailoverParams {
-        plans,
+        mut plans,
         start,
         end,
         blob_hash,
@@ -1180,7 +1335,7 @@ async fn failover_pump(params: FailoverParams) {
     let mut delivered = 0u64;
     let mut last_error: Option<String> = None;
 
-    for plan in &plans {
+    for plan in &mut plans {
         let remaining_start = start.saturating_add(delivered);
         if remaining_start >= end {
             break;
@@ -1189,7 +1344,11 @@ async fn failover_pump(params: FailoverParams) {
             break;
         };
 
-        let mut stream = match plan.backend.get_stream(&plan.key, Some(range)).await {
+        let opened = match plan.opened.take() {
+            Some(stream) if delivered == 0 => Ok(stream),
+            _ => plan.backend.get_stream(&plan.key, Some(range)).await,
+        };
+        let mut stream = match opened {
             Ok(stream) => stream,
             Err(err) => {
                 last_error = Some(format!("{}: {err}", plan.tier));

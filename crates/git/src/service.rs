@@ -13,8 +13,8 @@ use tracing::{info, warn};
 
 use crate::error::{GitError, Result};
 use crate::github::{
-    AttachmentFetch, GitHubClient, JsonResponse, is_github_upstream, parse_comment, parse_issue,
-    parse_release,
+    AttachmentFetch, DiscussionPage, GitHubClient, JsonResponse, is_github_upstream,
+    parse_comment, parse_discussion, parse_issue, parse_release,
 };
 use crate::mirror::Mirror;
 use crate::model::{
@@ -34,6 +34,8 @@ struct SourceOptions {
     include_releases: bool,
     #[serde(default)]
     include_wiki: bool,
+    #[serde(default)]
+    include_discussions: bool,
 }
 
 fn source_options(source: &GitSourceRecord) -> SourceOptions {
@@ -431,6 +433,282 @@ impl GitService {
         )
         .await?;
         Ok(outcome)
+    }
+
+    /// Archive GitHub Discussions through GraphQL, with their first page of
+    /// comments stored as `git_thread_events`.
+    ///
+    /// Off unless the source sets `include_discussions`; then no request is made.
+    /// A missing token, a refused GraphQL call or disabled Discussions upstream
+    /// is a recorded skip (`git_sync_state` kind `discussions`), never a failure
+    /// of the repository mirror.
+    pub async fn sync_discussions(&self, repo_id: &str) -> Result<ThreadSyncOutcome> {
+        self.sync_discussions_with(repo_id, false).await
+    }
+
+    /// Like [`Self::sync_discussions`]; `force` overrides the source option for
+    /// this one run (used by `localwayback git sync --discussions`).
+    pub async fn sync_discussions_with(
+        &self,
+        repo_id: &str,
+        force: bool,
+    ) -> Result<ThreadSyncOutcome> {
+        let repo = self.repo(repo_id).await?;
+        let source = self.source(&repo.source_id).await?;
+        if !force && !source_options(&source).include_discussions {
+            store::put_sync_state(
+                &self.pool,
+                repo_id,
+                "discussions",
+                None,
+                None,
+                None,
+                "disabled",
+                None,
+                None,
+            )
+            .await?;
+            return Ok(ThreadSyncOutcome {
+                skipped: Some("include_discussions is off for this source".to_string()),
+                ..ThreadSyncOutcome::default()
+            });
+        }
+        if !is_github_upstream(&repo.upstream_url) {
+            return self
+                .skip_discussions(
+                    repo_id,
+                    format!(
+                        "{} is not a GitHub repository; discussion archival needs GitHub GraphQL",
+                        repo.upstream_url
+                    ),
+                )
+                .await;
+        }
+        let token = self.token_for_source(&source).await?;
+        let client = GitHubClient::new(
+            &self.settings.github_api_base,
+            token,
+            self.settings.max_attachment_bytes,
+        );
+        if !client.has_token() {
+            return self
+                .skip_discussions(
+                    repo_id,
+                    "include_discussions is set but no token is configured; \
+                     GitHub GraphQL needs one (GIT_TOKEN or the source secret)"
+                        .to_string(),
+                )
+                .await;
+        }
+
+        let mut outcome = ThreadSyncOutcome::default();
+        let mut seen_numbers = Vec::new();
+        let mut cursor: Option<String> = None;
+        let mut last_rate = serde_json::Value::Null;
+        let mut complete = false;
+        for _ in 0..PAGE_LIMIT {
+            let page = client
+                .discussions(&repo.owner, &repo.name, cursor.as_deref())
+                .await?;
+            match page {
+                DiscussionPage::Skipped { reason } => {
+                    return self.skip_discussions(repo_id, reason).await;
+                }
+                DiscussionPage::Disabled => {
+                    return self
+                        .skip_discussions(
+                            repo_id,
+                            "the repository has Discussions disabled upstream; \
+                             archived discussions are kept"
+                                .to_string(),
+                        )
+                        .await;
+                }
+                DiscussionPage::NotFound => {
+                    store::put_sync_state(
+                        &self.pool,
+                        repo_id,
+                        "discussions",
+                        None,
+                        None,
+                        None,
+                        "not_found",
+                        Some("GraphQL returned no repository for this token"),
+                        None,
+                    )
+                    .await?;
+                    outcome.skipped =
+                        Some("GraphQL returned no repository for this token".to_string());
+                    return Ok(outcome);
+                }
+                DiscussionPage::Ok {
+                    nodes,
+                    next_cursor,
+                    rate,
+                } => {
+                    last_rate = rate.to_json();
+                    outcome.fetched += nodes.len();
+                    for node in &nodes {
+                        let Some((parsed, comments)) = parse_discussion(node) else {
+                            continue;
+                        };
+                        seen_numbers.push(parsed.number);
+                        if let Err(err) = self
+                            .archive_discussion(&client, &repo, &parsed, &comments, &mut outcome)
+                            .await
+                        {
+                            warn!(
+                                repo_id,
+                                number = parsed.number,
+                                error = %err,
+                                "git discussion sync failed for one item"
+                            );
+                        }
+                    }
+                    match next_cursor {
+                        Some(next) if cursor.as_deref() != Some(next.as_str()) => {
+                            cursor = Some(next);
+                        }
+                        _ => {
+                            complete = true;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
+        // A walk cut short by the page cap cannot tell "gone" from "not reached".
+        if complete {
+            for thread in store::threads(&self.pool, repo_id, "discussion").await? {
+                if seen_numbers.contains(&thread.number) || thread.vanished_upstream != 0 {
+                    continue;
+                }
+                store::mark_vanished(&self.pool, &thread.id).await?;
+                outcome.vanished += 1;
+                let detail = serde_json::json!({
+                    "number": thread.number,
+                    "title": thread.title,
+                    "kind": "discussion",
+                })
+                .to_string();
+                let _ = audit::append(
+                    &self.pool,
+                    "git_sync",
+                    "git_thread_vanished",
+                    Some("git_thread"),
+                    Some(&thread.id),
+                    Some(&detail),
+                    None,
+                )
+                .await;
+            }
+        }
+        store::put_sync_state(
+            &self.pool,
+            repo_id,
+            "discussions",
+            None,
+            Some(now_ms()),
+            None,
+            if complete { "ok" } else { "truncated" },
+            if complete {
+                None
+            } else {
+                Some("page limit reached; vanished detection skipped")
+            },
+            Some(&last_rate.to_string()),
+        )
+        .await?;
+        Ok(outcome)
+    }
+
+    async fn skip_discussions(&self, repo_id: &str, reason: String) -> Result<ThreadSyncOutcome> {
+        warn!(repo_id, reason = %reason, "git discussion sync skipped");
+        store::put_sync_state(
+            &self.pool,
+            repo_id,
+            "discussions",
+            None,
+            None,
+            None,
+            "skipped",
+            Some(&reason),
+            None,
+        )
+        .await?;
+        Ok(ThreadSyncOutcome {
+            skipped: Some(reason),
+            ..ThreadSyncOutcome::default()
+        })
+    }
+
+    async fn archive_discussion(
+        &self,
+        client: &GitHubClient,
+        repo: &GitRepoRecord,
+        parsed: &ParsedThread,
+        comments: &[crate::model::ParsedComment],
+        outcome: &mut ThreadSyncOutcome,
+    ) -> Result<()> {
+        let snapshot_at = now_ms();
+        let (thread_id, _) = store::upsert_thread(
+            &self.pool,
+            &repo.id,
+            parsed,
+            parsed.body.as_deref(),
+            snapshot_at,
+        )
+        .await?;
+        if let Some(body) = parsed.body.as_deref() {
+            let (rewritten, archived, skipped) = self
+                .process_attachments(client, repo, &thread_id, None, body)
+                .await?;
+            outcome.attachments_archived += archived;
+            outcome.attachments_skipped += skipped;
+            if rewritten != body {
+                store::upsert_thread(&self.pool, &repo.id, parsed, Some(&rewritten), snapshot_at)
+                    .await?;
+            }
+            store::upsert_event(
+                &self.pool,
+                &thread_id,
+                "body",
+                "body",
+                parsed.author.as_deref(),
+                Some(&rewritten),
+                None,
+                parsed.created_at,
+                snapshot_at,
+                0,
+            )
+            .await?;
+        }
+        let mut ordered: Vec<&crate::model::ParsedComment> = comments.iter().collect();
+        ordered.sort_by_key(|comment| (comment.created_at, comment.external_id.clone()));
+        for (index, comment) in ordered.iter().enumerate() {
+            let raw_body = comment.body.as_deref().unwrap_or_default();
+            let (rewritten, archived, skipped) = self
+                .process_attachments(client, repo, &thread_id, None, raw_body)
+                .await?;
+            outcome.attachments_archived += archived;
+            outcome.attachments_skipped += skipped;
+            store::upsert_event(
+                &self.pool,
+                &thread_id,
+                "comment",
+                &format!("comment:{}", comment.external_id),
+                comment.author.as_deref(),
+                Some(&rewritten),
+                None,
+                comment.created_at,
+                snapshot_at,
+                i64::try_from(index).unwrap_or(0) + 1,
+            )
+            .await?;
+        }
+        outcome.updated += 1;
+        Ok(())
     }
 
     /// Archive GitHub releases and (subject to the attachment policy) their assets.

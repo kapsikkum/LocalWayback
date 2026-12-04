@@ -1,8 +1,10 @@
 //! Best-effort webhook delivery for operator notifications.
 //!
 //! Delivery never runs on the inserting request's path. Redirects are disabled
-//! outright, and the target must be `http(s)` and resolve only to public
-//! addresses, so a webhook cannot be used to probe the host's private network.
+//! outright, proxies are ignored, and the target must be `http(s)` and resolve
+//! only to public addresses, so a webhook cannot be used to probe the host's
+//! private network. A proxy would resolve the name itself and bypass the
+//! pinned-address check, which is why `HTTP_PROXY`/`HTTPS_PROXY` do not apply.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::OnceLock;
@@ -184,17 +186,12 @@ async fn deliver(config: &NotificationsConfig, payload: &WebhookPayload) -> Deli
 
     while attempts < config.max_attempts.clamp(1, 10) {
         attempts += 1;
-        let mut builder = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .timeout(timeout)
-            .user_agent(concat!(
-                "LocalWayback/",
-                env!("CARGO_PKG_VERSION"),
-                " notification-webhook"
-            ));
-        if let Some(address) = addresses.first() {
-            builder = builder.resolve(&host, *address);
-        }
+        let builder = harden_webhook_client(
+            reqwest::Client::builder(),
+            timeout,
+            &host,
+            addresses.first().copied(),
+        );
         let client = match builder.build() {
             Ok(client) => client,
             Err(_) => {
@@ -246,6 +243,33 @@ async fn deliver(config: &NotificationsConfig, payload: &WebhookPayload) -> Deli
         attempts,
         error: last_error,
     }
+}
+
+/// Apply the webhook delivery rules to a client builder.
+///
+/// Proxies are disabled outright (`HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY` and any
+/// proxy already set on `builder`): a proxy would resolve the target name itself
+/// and so bypass the public-address check and the pinned address below. Redirects
+/// are never followed for the same reason.
+fn harden_webhook_client(
+    builder: reqwest::ClientBuilder,
+    timeout: Duration,
+    host: &str,
+    pinned: Option<SocketAddr>,
+) -> reqwest::ClientBuilder {
+    let mut builder = builder
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(timeout)
+        .user_agent(concat!(
+            "LocalWayback/",
+            env!("CARGO_PKG_VERSION"),
+            " notification-webhook"
+        ));
+    if let Some(address) = pinned {
+        builder = builder.resolve(host, address);
+    }
+    builder
 }
 
 /// Resolve a URL to public addresses or reject it. The caller pins the first
@@ -364,6 +388,8 @@ pub fn rfc3339(ms: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[test]
     fn payload_shape_is_stable() {
@@ -384,6 +410,89 @@ mod tests {
         assert_eq!(json["code"], "job_failed");
         assert_eq!(json["detail"]["job_id"], "abc");
         assert_eq!(json["created_at"], "2023-11-14T22:13:20Z");
+    }
+
+    async fn count_connections(listener: tokio::net::TcpListener, hits: Arc<AtomicUsize>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        while let Ok((mut stream, _)) = listener.accept().await {
+            hits.fetch_add(1, Ordering::SeqCst);
+            let mut buffer = [0u8; 1024];
+            let _ = stream.read(&mut buffer).await;
+            let _ = stream
+                .write_all(b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                .await;
+        }
+    }
+
+    #[tokio::test]
+    async fn webhook_client_ignores_configured_proxies_and_uses_the_pinned_address() {
+        let target = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let target_addr = target.local_addr().unwrap();
+        let proxy = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy_addr = proxy.local_addr().unwrap();
+        let target_hits = Arc::new(AtomicUsize::new(0));
+        let proxy_hits = Arc::new(AtomicUsize::new(0));
+        tokio::spawn(count_connections(target, target_hits.clone()));
+        tokio::spawn(count_connections(proxy, proxy_hits.clone()));
+
+        // A proxy configured on the builder (as HTTP_PROXY would) must be dropped.
+        let builder = reqwest::Client::builder()
+            .proxy(reqwest::Proxy::all(format!("http://{proxy_addr}")).unwrap());
+        let client = harden_webhook_client(
+            builder,
+            Duration::from_secs(5),
+            "webhook.example.test",
+            Some(target_addr),
+        )
+        .build()
+        .unwrap();
+        let response = client
+            .post(format!(
+                "http://webhook.example.test:{}/hook",
+                target_addr.port()
+            ))
+            .body("{}")
+            .send()
+            .await
+            .expect("delivered directly to the pinned address");
+        assert_eq!(response.status().as_u16(), 204);
+        assert_eq!(target_hits.load(Ordering::SeqCst), 1, "pinned target hit");
+        assert_eq!(
+            proxy_hits.load(Ordering::SeqCst),
+            0,
+            "the proxy must never see webhook traffic"
+        );
+    }
+
+    #[tokio::test]
+    async fn webhook_client_does_not_follow_redirects() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let mut buffer = [0u8; 1024];
+                let _ = stream.read(&mut buffer).await;
+                let _ = stream
+                    .write_all(b"HTTP/1.1 302 Found\r\nLocation: http://169.254.169.254/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                    .await;
+            }
+        });
+        let client = harden_webhook_client(
+            reqwest::Client::builder(),
+            Duration::from_secs(5),
+            "webhook.example.test",
+            Some(addr),
+        )
+        .build()
+        .unwrap();
+        let response = client
+            .post(format!("http://webhook.example.test:{}/", addr.port()))
+            .body("{}")
+            .send()
+            .await
+            .expect("response");
+        assert_eq!(response.status().as_u16(), 302);
     }
 
     #[test]

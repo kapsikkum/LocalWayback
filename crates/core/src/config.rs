@@ -99,6 +99,8 @@ pub struct Config {
     pub notifications: NotificationsConfig,
     #[serde(default)]
     pub parity: ParityConfig,
+    #[serde(default)]
+    pub oai: OaiConfig,
 }
 
 impl Config {
@@ -180,6 +182,7 @@ impl Config {
         self.crawl.validate()?;
         self.notifications.validate()?;
         self.parity.validate()?;
+        self.oai.validate()?;
         if !self.auth.enabled && !self.bind_addr()?.ip().is_loopback() {
             return Err(CoreError::Config(format!(
                 "auth.enabled = false is only allowed on a loopback bind; \
@@ -1598,6 +1601,75 @@ impl UploadConfig {
     }
 }
 
+/// OAI-PMH `Identify` settings.
+///
+/// `admin_email` is whatever the operator configures; an empty value omits the
+/// `adminEmail` element rather than inventing an address. `base_url` overrides
+/// `server.base_url` for the advertised `baseURL` only (useful when the server
+/// binds one address and is published at another).
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct OaiConfig {
+    pub admin_email: String,
+    pub base_url: String,
+}
+
+impl OaiConfig {
+    pub fn validate(&self) -> Result<()> {
+        let email = self.admin_email.trim();
+        if !email.is_empty() {
+            let valid = email.matches('@').count() == 1
+                && !email.starts_with('@')
+                && !email.ends_with('@')
+                && !email.chars().any(|c| c.is_whitespace() || c.is_control());
+            if !valid {
+                return Err(CoreError::Config(
+                    "oai.admin_email must be an address containing a single @, \
+                     with no whitespace or control characters"
+                        .to_string(),
+                ));
+            }
+        }
+        let base = self.base_url.trim();
+        if !base.is_empty() {
+            if !(base.starts_with("http://") || base.starts_with("https://")) {
+                return Err(CoreError::Config(
+                    "oai.base_url must start with http:// or https://".to_string(),
+                ));
+            }
+            if base.chars().any(|c| c.is_whitespace() || c.is_control()) {
+                return Err(CoreError::Config(
+                    "oai.base_url must not contain whitespace or control characters".to_string(),
+                ));
+            }
+            if base
+                .split_once("://")
+                .map(|(_, rest)| rest.split('/').next().unwrap_or_default())
+                .unwrap_or_default()
+                .contains('@')
+            {
+                return Err(CoreError::Config(
+                    "oai.base_url must not embed credentials".to_string(),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// The configured admin address, or `None` when the operator left it empty.
+    pub fn admin_email(&self) -> Option<&str> {
+        let email = self.admin_email.trim();
+        (!email.is_empty()).then_some(email)
+    }
+
+    /// The `baseURL` to advertise: `oai.base_url`, else `<server.base_url>/oai`.
+    pub fn endpoint_url(&self, server_base_url: &str) -> String {
+        let base = self.base_url.trim();
+        let base = if base.is_empty() { server_base_url } else { base };
+        format!("{}/oai", base.trim_end_matches('/'))
+    }
+}
+
 /// Operator notification settings.
 ///
 /// A notification row is always written; the webhook is an optional,
@@ -1901,6 +1973,47 @@ default = { write = ["hot"], replicate = [], mode = "hot_then_replicate" }
         assert!(!json.contains("AKIA"));
         assert!(!json.contains("SECRET"));
         assert!(json.contains("\"has_credentials\":true"));
+    }
+
+    #[test]
+    fn oai_config_defaults_omit_admin_email_and_validate_input() {
+        let defaults = OaiConfig::default();
+        assert!(defaults.admin_email().is_none());
+        assert!(defaults.validate().is_ok());
+        assert_eq!(
+            defaults.endpoint_url("http://archive.test/"),
+            "http://archive.test/oai"
+        );
+
+        let good = OaiConfig {
+            admin_email: "ops@example.org".to_string(),
+            base_url: "https://wayback.example.org/".to_string(),
+        };
+        assert!(good.validate().is_ok());
+        assert_eq!(good.admin_email(), Some("ops@example.org"));
+        assert_eq!(
+            good.endpoint_url("http://127.0.0.1:8420"),
+            "https://wayback.example.org/oai"
+        );
+
+        for bad in ["no-at-sign", "a b@example.org", "a@b@c", "@example.org", "ops@", "a@b\n.org"] {
+            let config = OaiConfig {
+                admin_email: bad.to_string(),
+                base_url: String::new(),
+            };
+            assert!(config.validate().is_err(), "{bad:?} must be rejected");
+        }
+        for bad in ["ftp://x", "http://u:p@host/", "https://a b/"] {
+            let config = OaiConfig {
+                admin_email: String::new(),
+                base_url: bad.to_string(),
+            };
+            assert!(config.validate().is_err(), "{bad:?} must be rejected");
+        }
+        let bad = format!("{MINIMAL}\n[oai]\nadmin_email = \"bad\"\n");
+        assert!(Config::from_toml_str(&bad).is_err());
+        let ok = format!("{MINIMAL}\n[oai]\nadmin_email = \"ops@example.org\"\n");
+        assert!(Config::from_toml_str(&ok).is_ok());
     }
 
     #[test]

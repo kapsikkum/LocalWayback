@@ -430,3 +430,92 @@ async fn direct_to_tier_skips_hot_tier() {
     );
     assert!(env.queue.list(10).await.expect("jobs").is_empty());
 }
+
+fn replica_path(env: &localwayback_testing::TestEnv, tier: &str, hash: &str) -> std::path::PathBuf {
+    env.dir
+        .path()
+        .join(tier)
+        .join(localwayback_storage::key::blob_key(hash).expect("key"))
+}
+
+#[tokio::test]
+async fn get_fails_before_streaming_when_every_replica_file_is_gone() {
+    use localwayback_storage::StorageError;
+
+    let env = test_env_with(&["hot", "warm"], PlacementMode::SimultaneousFanout, |_| {}).await;
+    let data = vec![7u8; 4096];
+    let receipt = env.put_bytes(&data, "default").await;
+
+    for tier in ["hot", "warm"] {
+        std::fs::remove_file(replica_path(&env, tier, &receipt.blob_hash)).expect("remove");
+    }
+    match env.router.get(&receipt.blob_hash, None).await {
+        Err(StorageError::ReplicaMissing(_)) => {}
+        Err(other) => panic!("expected ReplicaMissing, got {other}"),
+        Ok(_) => panic!("a blob with no files must not open"),
+    }
+    // The failed preflight marked both rows, so the answer is stable.
+    assert!(matches!(
+        env.router.get(&receipt.blob_hash, None).await,
+        Err(StorageError::ReplicaMissing(_))
+    ));
+    assert!(matches!(
+        env.router.check_readable(&receipt.blob_hash).await,
+        Err(StorageError::ReplicaMissing(_))
+    ));
+}
+
+#[tokio::test]
+async fn get_skips_a_missing_or_short_replica_and_reads_the_good_one() {
+    let env = test_env_with(&["hot", "warm"], PlacementMode::SimultaneousFanout, |_| {}).await;
+    let data: Vec<u8> = (0..10_000u32).map(|value| (value % 251) as u8).collect();
+    let receipt = env.put_bytes(&data, "default").await;
+
+    std::fs::remove_file(replica_path(&env, "hot", &receipt.blob_hash)).expect("remove hot");
+    let reader = env.router.get(&receipt.blob_hash, None).await.expect("get");
+    let (digests, _, _) = drain_counted(reader).await;
+    assert_eq!(digests.blake3_hex, receipt.blob_hash);
+
+    let range = localwayback_storage::ByteRange::new(100, 200).expect("range");
+    let mut reader = env
+        .router
+        .get(&receipt.blob_hash, Some(range))
+        .await
+        .expect("ranged get");
+    let mut bytes = Vec::new();
+    tokio::io::AsyncReadExt::read_to_end(&mut reader, &mut bytes)
+        .await
+        .expect("read");
+    assert_eq!(bytes, &data[100..200]);
+
+    // Now truncate the warm copy and restore a short hot copy: neither is whole.
+    let hot_path = replica_path(&env, "hot", &receipt.blob_hash);
+    std::fs::create_dir_all(hot_path.parent().expect("parent")).expect("dirs");
+    std::fs::write(&hot_path, &data[..10]).expect("short hot");
+    replicas::set_state(
+        &env.pool,
+        &receipt.blob_hash,
+        "hot",
+        localwayback_core::domain::ReplicaState::Present,
+        None,
+        now_ms(),
+    )
+    .await
+    .expect("present");
+    let warm_path = replica_path(&env, "warm", &receipt.blob_hash);
+    std::fs::write(&warm_path, &data[..20]).expect("short warm");
+    replicas::set_state(
+        &env.pool,
+        &receipt.blob_hash,
+        "warm",
+        localwayback_core::domain::ReplicaState::Present,
+        None,
+        now_ms(),
+    )
+    .await
+    .expect("present");
+    assert!(matches!(
+        env.router.get(&receipt.blob_hash, None).await,
+        Err(localwayback_storage::StorageError::ReplicaMissing(_))
+    ));
+}

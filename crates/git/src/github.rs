@@ -31,6 +31,33 @@ pub enum JsonResponse {
     },
 }
 
+/// One page of the GraphQL `discussions` connection, or the reason there is none.
+#[derive(Debug)]
+pub enum DiscussionPage {
+    Ok {
+        nodes: Vec<Value>,
+        next_cursor: Option<String>,
+        rate: RateLimit,
+    },
+    /// The repository exists but has Discussions switched off.
+    Disabled,
+    NotFound,
+    /// GraphQL is unusable for this token/host (no token, 401, 403, no endpoint).
+    Skipped { reason: String },
+}
+
+/// One GraphQL request per page of up to 100 discussions, each with its first
+/// 100 top-level comments. `totalCount` and `pageInfo` stay in the stored node
+/// so a truncated comment list is visible later.
+pub const DISCUSSIONS_QUERY: &str = "query($owner:String!,$name:String!,$after:String){\
+repository(owner:$owner,name:$name){hasDiscussionsEnabled \
+discussions(first:100,after:$after,orderBy:{field:UPDATED_AT,direction:DESC}){\
+pageInfo{hasNextPage endCursor} \
+nodes{id number title body createdAt updatedAt closed closedAt \
+author{login} category{name emoji} \
+comments(first:100){totalCount pageInfo{hasNextPage endCursor} \
+nodes{id body createdAt author{login}}}}}}}";
+
 #[derive(Debug)]
 pub enum AttachmentFetch {
     Archived { bytes: Vec<u8> },
@@ -67,6 +94,19 @@ impl GitHubClient {
             token: token.filter(|value| !value.trim().is_empty()),
             http,
             max_attachment_bytes,
+        }
+    }
+
+    pub fn has_token(&self) -> bool {
+        self.token.is_some()
+    }
+
+    /// `https://api.github.com` -> `/graphql`; GitHub Enterprise's `/api/v3`
+    /// REST root maps to its sibling `/api/graphql`.
+    pub fn graphql_url(&self) -> String {
+        match self.base.strip_suffix("/api/v3") {
+            Some(root) => format!("{root}/api/graphql"),
+            None => format!("{}/graphql", self.base),
         }
     }
 
@@ -177,6 +217,73 @@ impl GitHubClient {
     ) -> Result<JsonResponse> {
         let path = format!("/repos/{owner}/{repo}/releases?per_page=100&page={page}");
         self.json_response(self.get(&path, etag).await?, true).await
+    }
+
+    /// Fetch one page of discussions. GraphQL always needs a token, so a missing
+    /// one is reported as a skip without any network request.
+    pub async fn discussions(
+        &self,
+        owner: &str,
+        repo: &str,
+        after: Option<&str>,
+    ) -> Result<DiscussionPage> {
+        if !self.has_token() {
+            return Ok(DiscussionPage::Skipped {
+                reason: "GitHub GraphQL needs a token; none is configured".to_string(),
+            });
+        }
+        let payload = serde_json::json!({
+            "query": DISCUSSIONS_QUERY,
+            "variables": { "owner": owner, "name": repo, "after": after },
+        });
+        let url = self.graphql_url();
+        debug!(url, "github graphql request");
+        let response = self
+            .http
+            .post(&url)
+            .headers(self.headers(None))
+            .json(&payload)
+            .send()
+            .await
+            .map_err(|err| GitError::Provider(format!("graphql request failed: {err}")))?;
+        let status = response.status();
+        let headers = response.headers().clone();
+        let rate = rate_limit(&headers);
+        match status {
+            StatusCode::UNAUTHORIZED => {
+                return Ok(DiscussionPage::Skipped {
+                    reason: "GitHub GraphQL returned 401: the token was rejected".to_string(),
+                });
+            }
+            StatusCode::NOT_FOUND => {
+                return Ok(DiscussionPage::Skipped {
+                    reason: format!("no GraphQL endpoint at {url} (HTTP 404)"),
+                });
+            }
+            StatusCode::FORBIDDEN | StatusCode::TOO_MANY_REQUESTS => {
+                if rate.remaining == Some(0) || status == StatusCode::TOO_MANY_REQUESTS {
+                    return Err(GitError::RateLimited {
+                        reset_at: rate.reset_at.unwrap_or_else(|| now_ms() + 60_000),
+                    });
+                }
+                return Ok(DiscussionPage::Skipped {
+                    reason: "GitHub GraphQL returned 403: token may lack access".to_string(),
+                });
+            }
+            StatusCode::OK => {}
+            other => {
+                let body = response.text().await.unwrap_or_default();
+                return Err(GitError::Http {
+                    status: other.as_u16(),
+                    body: body.chars().take(500).collect(),
+                });
+            }
+        }
+        let body = response
+            .json::<Value>()
+            .await
+            .map_err(|err| GitError::Provider(format!("invalid GraphQL JSON: {err}")))?;
+        parse_discussion_page(&body, rate)
     }
 
     async fn json_response(
@@ -305,6 +412,93 @@ impl GitHubClient {
     pub fn max_attachment_bytes(&self) -> u64 {
         self.max_attachment_bytes
     }
+}
+
+/// Interpret a GraphQL discussions response body.
+pub fn parse_discussion_page(body: &Value, rate: RateLimit) -> Result<DiscussionPage> {
+    let error_types: Vec<&str> = body
+        .get("errors")
+        .and_then(Value::as_array)
+        .map(|errors| {
+            errors
+                .iter()
+                .filter_map(|error| error.get("type").and_then(Value::as_str))
+                .collect()
+        })
+        .unwrap_or_default();
+    let first_message = body
+        .get("errors")
+        .and_then(Value::as_array)
+        .and_then(|errors| errors.first())
+        .and_then(|error| error.get("message"))
+        .and_then(Value::as_str)
+        .unwrap_or("unknown GraphQL error");
+    let repository = body.get("data").and_then(|data| data.get("repository"));
+    if error_types.contains(&"RATE_LIMITED") {
+        return Err(GitError::RateLimited {
+            reset_at: rate.reset_at.unwrap_or_else(|| now_ms() + 60_000),
+        });
+    }
+    if error_types
+        .iter()
+        .any(|kind| matches!(*kind, "FORBIDDEN" | "INSUFFICIENT_SCOPES" | "UNAUTHORIZED"))
+    {
+        return Ok(DiscussionPage::Skipped {
+            reason: format!("GitHub GraphQL refused the request: {first_message}"),
+        });
+    }
+    let repository = match repository {
+        Some(Value::Object(map)) => map,
+        Some(Value::Null) | None if error_types.contains(&"NOT_FOUND") => {
+            return Ok(DiscussionPage::NotFound);
+        }
+        Some(Value::Null) => return Ok(DiscussionPage::NotFound),
+        _ => {
+            return Err(GitError::Provider(format!(
+                "GraphQL response had no repository: {first_message}"
+            )));
+        }
+    };
+    if repository.get("hasDiscussionsEnabled").and_then(Value::as_bool) == Some(false) {
+        return Ok(DiscussionPage::Disabled);
+    }
+    let connection = repository
+        .get("discussions")
+        .filter(|value| value.is_object())
+        .ok_or_else(|| {
+            GitError::Provider(format!(
+                "GraphQL response had no discussions: {first_message}"
+            ))
+        })?;
+    let nodes = connection
+        .get("nodes")
+        .and_then(Value::as_array)
+        .map(|nodes| {
+            nodes
+                .iter()
+                .filter(|node| node.is_object())
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default();
+    let page_info = connection.get("pageInfo");
+    let has_next = page_info
+        .and_then(|info| info.get("hasNextPage"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let next_cursor = if has_next {
+        page_info
+            .and_then(|info| info.get("endCursor"))
+            .and_then(Value::as_str)
+            .map(str::to_string)
+    } else {
+        None
+    };
+    Ok(DiscussionPage::Ok {
+        nodes,
+        next_cursor,
+        rate,
+    })
 }
 
 pub fn is_github_upstream(url: &str) -> bool {
@@ -436,6 +630,74 @@ pub fn parse_release(value: &Value) -> Option<ParsedThread> {
         comment_count: 0,
         raw: value.clone(),
     })
+}
+
+/// A GraphQL discussion node plus its (first page of) comments.
+///
+/// `number` is the discussion number and `external_id` the GraphQL node id.
+/// `raw` is the node verbatim, including `comments.totalCount` and `pageInfo`.
+pub fn parse_discussion(node: &Value) -> Option<(ParsedThread, Vec<ParsedComment>)> {
+    let number = node.get("number")?.as_i64()?;
+    let closed = node.get("closed").and_then(Value::as_bool).unwrap_or(false);
+    let comment_nodes: Vec<&Value> = node
+        .get("comments")
+        .and_then(|comments| comments.get("nodes"))
+        .and_then(Value::as_array)
+        .map(|nodes| nodes.iter().filter(|node| node.is_object()).collect())
+        .unwrap_or_default();
+    let comments: Vec<ParsedComment> = comment_nodes
+        .iter()
+        .filter_map(|comment| {
+            Some(ParsedComment {
+                external_id: comment.get("id").and_then(Value::as_str)?.to_string(),
+                author: comment
+                    .get("author")
+                    .and_then(|author| author.get("login"))
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+                body: comment
+                    .get("body")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+                created_at: parse_time(comment.get("createdAt")),
+            })
+        })
+        .collect();
+    let comment_count = node
+        .get("comments")
+        .and_then(|comments| comments.get("totalCount"))
+        .and_then(Value::as_i64)
+        .unwrap_or(i64::try_from(comments.len()).unwrap_or(0));
+    let category = node
+        .get("category")
+        .and_then(|category| category.get("name"))
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let thread = ParsedThread {
+        number,
+        external_id: node.get("id").and_then(Value::as_str).map(str::to_string),
+        kind: "discussion".to_string(),
+        title: node
+            .get("title")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        body: node.get("body").and_then(Value::as_str).map(str::to_string),
+        state: Some(if closed { "closed" } else { "open" }.to_string()),
+        author: node
+            .get("author")
+            .and_then(|author| author.get("login"))
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        labels: category.into_iter().collect(),
+        milestone: None,
+        created_at: parse_time(node.get("createdAt")),
+        updated_at: parse_time(node.get("updatedAt")),
+        closed_at: parse_time(node.get("closedAt")),
+        comment_count,
+        raw: node.clone(),
+    };
+    Some((thread, comments))
 }
 
 pub fn parse_comment(value: &Value) -> Option<ParsedComment> {

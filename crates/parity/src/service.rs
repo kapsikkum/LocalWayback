@@ -808,6 +808,7 @@ impl ParityService {
             // Absent from every tier: a real loss, not a transient failure.
             Err(StorageError::NotFound(_))
             | Err(StorageError::NoReplica(_))
+            | Err(StorageError::ReplicaMissing(_))
             | Err(StorageError::InvalidRange(_)) => {
                 slot.problem = Some("no readable replica".to_string());
             }
@@ -849,7 +850,16 @@ impl ParityService {
     }
 
     async fn read_verified_blob(&self, blob_hash: &str, expected_size: u64) -> Result<Vec<u8>> {
-        let mut reader = self.router.get(blob_hash, None).await?;
+        let mut reader = match self.router.get(blob_hash, None).await {
+            Ok(reader) => reader,
+            Err(StorageError::ReplicaMissing(_)) => {
+                return Err(ParityError::Inconsistent(
+                    blob_hash.to_string(),
+                    "source blob could not be read from any replica".to_string(),
+                ));
+            }
+            Err(err) => return Err(err.into()),
+        };
         let mut bytes = Vec::new();
         let mut buffer = vec![0u8; READ_CHUNK];
         loop {
@@ -898,6 +908,7 @@ impl ParityService {
             Ok(_) => Ok(true),
             Err(ParityError::Storage(StorageError::NotFound(_)))
             | Err(ParityError::Storage(StorageError::NoReplica(_)))
+            | Err(ParityError::Storage(StorageError::ReplicaMissing(_)))
             | Err(ParityError::Inconsistent(_, _)) => Ok(false),
             Err(err) => Err(err),
         }

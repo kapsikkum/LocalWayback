@@ -46,6 +46,10 @@ async fn env(api_base: Option<String>) -> Env {
 }
 
 async fn env_with(api_base: Option<String>, allow_local: bool) -> Env {
+    env_full(api_base, allow_local, None).await
+}
+
+async fn env_full(api_base: Option<String>, allow_local: bool, token: Option<&str>) -> Env {
     let dir = tempfile::tempdir().expect("tempdir");
     let mut config = Config::default();
     config.database.url = format!("sqlite://{}", dir.path().join("db.sqlite").display());
@@ -73,11 +77,13 @@ async fn env_with(api_base: Option<String>, allow_local: bool) -> Env {
             .await
             .expect("router"),
     );
+    let mut settings = GitSettings::from_config(&config);
+    settings.token = token.map(str::to_string);
     let service = GitService::new(
         pool.clone(),
         router.clone(),
         config.storage.data_dir.clone(),
-        GitSettings::from_config(&config),
+        settings,
     );
     Env {
         _dir: dir,
@@ -859,4 +865,356 @@ async fn git_allow_protocol_blocks_local_clone_even_when_called_directly() {
 }
 
 #[allow(dead_code)]
+// ------------------------------------------------------------ discussions
+
+#[derive(Clone)]
+struct GraphqlMock {
+    nodes: Arc<Mutex<Vec<Value>>>,
+    requests: Arc<AtomicUsize>,
+    auth: Arc<Mutex<Vec<String>>>,
+    page_size: usize,
+    status: StatusCode,
+    enabled: bool,
+}
+
+async fn mock_graphql(
+    State(mock): State<GraphqlMock>,
+    headers: HeaderMap,
+    Json(request): Json<Value>,
+) -> Response {
+    mock.requests.fetch_add(1, Ordering::SeqCst);
+    mock.auth.lock().unwrap().push(
+        headers
+            .get(header::AUTHORIZATION)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default()
+            .to_string(),
+    );
+    assert!(
+        request["query"]
+            .as_str()
+            .is_some_and(|query| query.contains("discussions(first:100")),
+        "query must page 100 discussions at a time"
+    );
+    if mock.status != StatusCode::OK {
+        return (mock.status, Json(json!({ "message": "Bad credentials" }))).into_response();
+    }
+    if !mock.enabled {
+        return Json(json!({ "data": { "repository": { "hasDiscussionsEnabled": false,
+            "discussions": { "pageInfo": { "hasNextPage": false, "endCursor": null }, "nodes": [] } } } }))
+        .into_response();
+    }
+    let offset: usize = request["variables"]["after"]
+        .as_str()
+        .and_then(|cursor| cursor.parse().ok())
+        .unwrap_or(0);
+    let nodes = mock.nodes.lock().unwrap().clone();
+    let end = (offset + mock.page_size).min(nodes.len());
+    let page: Vec<Value> = nodes[offset.min(end)..end].to_vec();
+    let has_next = end < nodes.len();
+    Json(json!({ "data": { "repository": {
+        "hasDiscussionsEnabled": true,
+        "discussions": {
+            "pageInfo": { "hasNextPage": has_next, "endCursor": end.to_string() },
+            "nodes": page,
+        }
+    } } }))
+    .into_response()
+}
+
+struct Graphql {
+    base: String,
+    nodes: Arc<Mutex<Vec<Value>>>,
+    requests: Arc<AtomicUsize>,
+    auth: Arc<Mutex<Vec<String>>>,
+}
+
+async fn graphql_server(nodes: Vec<Value>, status: StatusCode, enabled: bool) -> Graphql {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let nodes = Arc::new(Mutex::new(nodes));
+    let requests = Arc::new(AtomicUsize::new(0));
+    let auth = Arc::new(Mutex::new(Vec::new()));
+    let mock = GraphqlMock {
+        nodes: nodes.clone(),
+        requests: requests.clone(),
+        auth: auth.clone(),
+        page_size: 2,
+        status,
+        enabled,
+    };
+    let app = Router::new()
+        .route("/graphql", axum::routing::post(mock_graphql))
+        .with_state(mock);
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    Graphql {
+        base,
+        nodes,
+        requests,
+        auth,
+    }
+}
+
+fn discussion_node(number: i64, title: &str, body: &str, comments: &[(&str, &str)]) -> Value {
+    json!({
+        "id": format!("D_node_{number}"),
+        "number": number,
+        "title": title,
+        "body": body,
+        "createdAt": "2026-01-01T00:00:00Z",
+        "updatedAt": "2026-01-02T00:00:00Z",
+        "closed": false,
+        "closedAt": null,
+        "author": { "login": "octocat" },
+        "category": { "name": "Ideas", "emoji": ":bulb:" },
+        "comments": {
+            "totalCount": comments.len(),
+            "pageInfo": { "hasNextPage": false, "endCursor": null },
+            "nodes": comments.iter().enumerate().map(|(index, (id, text))| json!({
+                "id": id,
+                "body": text,
+                "createdAt": format!("2026-01-03T00:00:0{index}Z"),
+                "author": { "login": "hubot" },
+            })).collect::<Vec<_>>(),
+        }
+    })
+}
+
+fn three_discussions() -> Vec<Value> {
+    vec![
+        discussion_node(3, "Third", "c", &[]),
+        discussion_node(2, "Second", "b", &[("DC_2a", "one"), ("DC_2b", "two")]),
+        discussion_node(1, "First", "a", &[("DC_1a", "only")]),
+    ]
+}
+
+async fn discussions_env(server: &Graphql, token: Option<&str>) -> (Env, String) {
+    let env = env_full(Some(server.base.clone()), true, token).await;
+    let (repo_id, _) = env
+        .service
+        .add_repository("https://github.com/acme/widgets", "gh")
+        .await
+        .unwrap();
+    (env, repo_id)
+}
+
+#[tokio::test]
+async fn discussions_flag_off_makes_zero_requests() {
+    let server = graphql_server(three_discussions(), StatusCode::OK, true).await;
+    let (env, repo_id) = discussions_env(&server, Some("tok")).await;
+
+    let outcome = env.service.sync_discussions(&repo_id).await.expect("off");
+    assert_eq!(server.requests.load(Ordering::SeqCst), 0);
+    assert_eq!(outcome.fetched, 0);
+    assert!(outcome.skipped.is_some());
+    assert!(
+        store::threads(&env.pool, &repo_id, "discussion")
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let state = store::sync_state(&env.pool, &repo_id, "discussions")
+        .await
+        .unwrap();
+    assert_eq!(state.last_status.as_deref(), Some("disabled"));
+}
+
+#[tokio::test]
+async fn discussions_are_stored_with_comments_and_paged() {
+    let server = graphql_server(three_discussions(), StatusCode::OK, true).await;
+    let (env, repo_id) = discussions_env(&server, Some("secret-token")).await;
+    enable_source_options(&env, &repo_id, r#"{"include_discussions":true}"#).await;
+
+    let outcome = env.service.sync_discussions(&repo_id).await.expect("sync");
+    assert_eq!(outcome.fetched, 3);
+    assert_eq!(outcome.updated, 3);
+    assert_eq!(outcome.skipped, None);
+    assert_eq!(
+        server.requests.load(Ordering::SeqCst),
+        2,
+        "page size 2 means two GraphQL pages for three discussions"
+    );
+    assert!(
+        server
+            .auth
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|value| value == "Bearer secret-token")
+    );
+
+    let second = store::thread_by_number(&env.pool, &repo_id, "discussion", 2)
+        .await
+        .unwrap()
+        .expect("discussion 2");
+    assert_eq!(second.title, "Second");
+    assert_eq!(second.external_id.as_deref(), Some("D_node_2"));
+    assert_eq!(second.state.as_deref(), Some("open"));
+    assert_eq!(second.author.as_deref(), Some("octocat"));
+    assert_eq!(second.comment_count, 2);
+    assert_eq!(second.labels_json, r#"["Ideas"]"#);
+    assert!(second.updated_at_upstream.is_some());
+    let raw: Value = serde_json::from_str(second.raw_json.as_deref().unwrap()).unwrap();
+    assert_eq!(raw["id"], "D_node_2");
+    assert_eq!(raw["comments"]["totalCount"], 2);
+
+    let events = store::thread_events(&env.pool, &second.id).await.unwrap();
+    assert_eq!(events.len(), 3, "opening post plus two comments");
+    assert_eq!(events[0].kind, "body");
+    assert_eq!(events[1].kind, "comment");
+    assert_eq!(events[1].body_md.as_deref(), Some("one"));
+    assert_eq!(events[1].author.as_deref(), Some("hubot"));
+    assert_eq!(events[2].body_md.as_deref(), Some("two"));
+
+    let third = store::thread_by_number(&env.pool, &repo_id, "discussion", 3)
+        .await
+        .unwrap()
+        .expect("discussion 3");
+    assert_eq!(third.comment_count, 0);
+    let state = store::sync_state(&env.pool, &repo_id, "discussions")
+        .await
+        .unwrap();
+    assert_eq!(state.last_status.as_deref(), Some("ok"));
+}
+
+#[tokio::test]
+async fn discussions_update_in_place_and_vanished_ones_are_kept_and_flagged() {
+    let server = graphql_server(three_discussions(), StatusCode::OK, true).await;
+    let (env, repo_id) = discussions_env(&server, Some("tok")).await;
+    enable_source_options(&env, &repo_id, r#"{"include_discussions":true}"#).await;
+    env.service.sync_discussions(&repo_id).await.expect("first");
+
+    {
+        let mut nodes = server.nodes.lock().unwrap();
+        nodes.clear();
+        nodes.push(discussion_node(
+            2,
+            "Second, edited",
+            "b2",
+            &[("DC_2a", "one"), ("DC_2b", "two"), ("DC_2c", "three")],
+        ));
+        nodes.push(discussion_node(1, "First", "a", &[("DC_1a", "only")]));
+    }
+    let outcome = env.service.sync_discussions(&repo_id).await.expect("second");
+    assert_eq!(outcome.fetched, 2);
+    assert_eq!(outcome.vanished, 1);
+    let all = store::threads(&env.pool, &repo_id, "discussion")
+        .await
+        .unwrap();
+    assert_eq!(all.len(), 3, "no row is duplicated or deleted");
+
+    let edited = store::thread_by_number(&env.pool, &repo_id, "discussion", 2)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(edited.title, "Second, edited");
+    assert_eq!(edited.body_md.as_deref(), Some("b2"));
+    assert_eq!(edited.comment_count, 3);
+    assert_eq!(
+        store::thread_events(&env.pool, &edited.id)
+            .await
+            .unwrap()
+            .len(),
+        4
+    );
+
+    let gone = store::thread_by_number(&env.pool, &repo_id, "discussion", 3)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(gone.vanished_upstream, 1);
+    assert_eq!(gone.title, "Third");
+
+    // It comes back: the flag clears and the row is reused.
+    server
+        .nodes
+        .lock()
+        .unwrap()
+        .push(discussion_node(3, "Third", "c", &[]));
+    env.service.sync_discussions(&repo_id).await.expect("third");
+    let back = store::thread_by_number(&env.pool, &repo_id, "discussion", 3)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(back.vanished_upstream, 0);
+}
+
+#[tokio::test]
+async fn discussions_without_a_token_record_a_skip_and_make_no_request() {
+    let server = graphql_server(three_discussions(), StatusCode::OK, true).await;
+    let (env, repo_id) = discussions_env(&server, None).await;
+    enable_source_options(&env, &repo_id, r#"{"include_discussions":true}"#).await;
+
+    let outcome = env.service.sync_discussions(&repo_id).await.expect("skip");
+    assert_eq!(server.requests.load(Ordering::SeqCst), 0);
+    let reason = outcome.skipped.expect("skip reason");
+    assert!(reason.contains("no token"), "{reason}");
+    let state = store::sync_state(&env.pool, &repo_id, "discussions")
+        .await
+        .unwrap();
+    assert_eq!(state.last_status.as_deref(), Some("skipped"));
+    assert!(state.last_error.unwrap().contains("no token"));
+}
+
+#[tokio::test]
+async fn discussions_graphql_401_and_disabled_upstream_are_skips_not_failures() {
+    let denied = graphql_server(three_discussions(), StatusCode::UNAUTHORIZED, true).await;
+    let (env, repo_id) = discussions_env(&denied, Some("bad")).await;
+    enable_source_options(&env, &repo_id, r#"{"include_discussions":true}"#).await;
+    let outcome = env
+        .service
+        .sync_discussions(&repo_id)
+        .await
+        .expect("401 must not fail");
+    assert!(outcome.skipped.as_deref().unwrap().contains("401"));
+    assert_eq!(denied.requests.load(Ordering::SeqCst), 1);
+    let state = store::sync_state(&env.pool, &repo_id, "discussions")
+        .await
+        .unwrap();
+    assert_eq!(state.last_status.as_deref(), Some("skipped"));
+
+    let off = graphql_server(Vec::new(), StatusCode::OK, false).await;
+    let (env, repo_id) = discussions_env(&off, Some("tok")).await;
+    enable_source_options(&env, &repo_id, r#"{"include_discussions":true}"#).await;
+    let outcome = env.service.sync_discussions(&repo_id).await.expect("off");
+    assert!(
+        outcome
+            .skipped
+            .as_deref()
+            .unwrap()
+            .contains("Discussions disabled")
+    );
+}
+
+#[tokio::test]
+async fn discussions_force_overrides_the_option_for_one_run() {
+    let server = graphql_server(three_discussions(), StatusCode::OK, true).await;
+    let (env, repo_id) = discussions_env(&server, Some("tok")).await;
+    let outcome = env
+        .service
+        .sync_discussions_with(&repo_id, true)
+        .await
+        .expect("forced");
+    assert_eq!(outcome.fetched, 3);
+    // The stored option is untouched, so the scheduled job stays off.
+    let again = env.service.sync_discussions(&repo_id).await.unwrap();
+    assert!(again.skipped.is_some());
+    assert_eq!(server.requests.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn graphql_url_follows_enterprise_rest_root() {
+    use localwayback_git::github::GitHubClient;
+    assert_eq!(
+        GitHubClient::new("https://api.github.com", None, 1).graphql_url(),
+        "https://api.github.com/graphql"
+    );
+    assert_eq!(
+        GitHubClient::new("https://ghe.example/api/v3/", None, 1).graphql_url(),
+        "https://ghe.example/api/graphql"
+    );
+}
+
 fn _unused(_: Duration) {}
