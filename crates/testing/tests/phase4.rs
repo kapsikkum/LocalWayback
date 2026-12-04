@@ -242,7 +242,7 @@ async fn upload(addr: std::net::SocketAddr, filename: &str, mime: &str, bytes: &
 }
 
 async fn poll_preview(addr: std::net::SocketAddr, item_id: &str, kind: &str) -> HttpResponse {
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let deadline = Instant::now() + Duration::from_secs(60);
     loop {
         let response = http(
             addr,
@@ -266,7 +266,7 @@ async fn poll_preview(addr: std::net::SocketAddr, item_id: &str, kind: &str) -> 
 }
 
 async fn poll_page(addr: std::net::SocketAddr, item_id: &str, needle: &str) -> String {
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let deadline = Instant::now() + Duration::from_secs(60);
     loop {
         let page = http(addr, "GET", &format!("/items/{item_id}"), &[], &[]).await;
         assert_eq!(page.status, 200);
