@@ -77,6 +77,42 @@ rejects.
 - Nothing is physically deleted by a takedown. Replica bytes and metadata stay
   in the database. Removing bytes is a separate, two-phase trash/GC operation.
 
+## Parity (PAR2-style)
+
+Parity is off unless `[parity] enabled = true`. It is never created
+automatically; every set is an explicit choice about CPU and disk.
+
+```sh
+# What would this cost? (reads metadata only)
+localwayback parity create <blake3> --dry-run
+
+# Write data + parity shards for a small, irreplaceable blob
+localwayback parity create <blake3> --collection zines
+
+# Re-read every shard and check the set
+localwayback parity verify <set-id-or-blake3>
+
+# Rebuild missing or corrupt shards (and the blob, if it is gone)
+localwayback parity repair <set-id-or-blake3> --dry-run
+localwayback parity repair <set-id-or-blake3>
+
+# List sets and their states
+localwayback parity status
+```
+
+The same operations exist as `parity_create`, `parity_verify` and
+`parity_repair` jobs and under `/admin/integrity`. Repair refuses more than
+`parity.parity_shards` losses and never deletes the source blob; deleting a set
+removes parity only. A parity set never marks a blob healthy — `blob_replicas`
+stays the only health record, so keep the scrubber running.
+
+Cost: every shard, data and parity, is its own blob, so a set stores
+`(data_shards + parity_shards) / data_shards` times the blob size in shard
+bytes (1.25× with the 8 + 2 defaults) on top of the original blob. Shards are
+content-addressed, so identical chunks are stored once. The default
+`max_blob_bytes` (256 MiB) also bounds repair memory: the whole blob is read to
+encode or repair it.
+
 ## Logs
 
 `Admin → Logs` reads a bounded in-memory ring buffer (10,000 lines) fed by the

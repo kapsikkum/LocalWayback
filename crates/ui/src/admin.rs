@@ -121,6 +121,10 @@ pub fn router(state: Arc<AppState>) -> Router {
             "/admin/notifications/read-all",
             post(mark_all_notifications),
         )
+        .route("/admin/integrity/parity", post(create_parity))
+        .route("/admin/integrity/parity/{id}/verify", post(verify_parity))
+        .route("/admin/integrity/parity/{id}/repair", post(repair_parity))
+        .route("/admin/integrity/parity/{id}/delete", post(delete_parity))
         .route("/admin/torrents", get(torrents))
         .route("/admin/takedowns", get(takedowns).post(create_takedown))
         .route("/admin/takedowns/{id}/apply", post(apply_takedown))
@@ -497,6 +501,8 @@ struct IntegrityPage {
     quarantine: Vec<QuarantineView>,
     trash: Vec<TrashView>,
     doctor: Option<DoctorView>,
+    parity_enabled: bool,
+    parity: Vec<ParityView>,
     verify_sample: String,
     retention_days: String,
 }
@@ -577,6 +583,18 @@ struct QuarantineView {
     reason: String,
     size: String,
     found: String,
+}
+
+struct ParityView {
+    id: String,
+    blob: String,
+    short: String,
+    state_class: &'static str,
+    state_label: String,
+    geometry: String,
+    shards: String,
+    size: String,
+    updated: String,
 }
 
 struct TrashView {
@@ -906,6 +924,35 @@ fn status_view(status: &str) -> (&'static str, String) {
         "dead" => ("bad", "dead-lettered".to_string()),
         "cancelled" => ("none", "cancelled".to_string()),
         other => ("none", other.to_string()),
+    }
+}
+
+fn parity_status(state: &str) -> (&'static str, String) {
+    match state {
+        "ready" => ("ok", "ready".to_string()),
+        "degraded" => ("warn", "degraded".to_string()),
+        "repairing" => ("run", "repairing".to_string()),
+        "creating" => ("run", "creating".to_string()),
+        "failed" => ("bad", "failed".to_string()),
+        other => ("none", other.to_string()),
+    }
+}
+
+fn parity_view(summary: &localwayback_core::repos::parity::ParitySetSummary) -> ParityView {
+    let (state_class, state_label) = parity_status(&summary.state);
+    ParityView {
+        id: summary.id.clone(),
+        blob: summary.blob_hash.clone(),
+        short: short_hash(&summary.blob_hash),
+        state_class,
+        state_label,
+        geometry: format!(
+            "{} data + {} parity",
+            summary.data_shards, summary.parity_shards
+        ),
+        shards: format!("{} recorded", summary.shard_rows),
+        size: format_bytes(summary.total_bytes),
+        updated: date_label(summary.updated_at),
     }
 }
 
@@ -2807,10 +2854,11 @@ async fn integrity(
         let quarantine = queries::quarantined(&admin.pool, 100).await?;
         let trash = queries::trash_entries(&admin.pool, 100).await?;
         let at_risk = formats::at_risk_report(&admin.pool, Access::PRIVILEGED, None, 6, 0).await?;
-        Ok((summary, problems, quarantine, trash, at_risk))
+        let parity = queries::parity_sets(&admin.pool, 100).await?;
+        Ok((summary, problems, quarantine, trash, at_risk, parity))
     }
     .await;
-    let (summary, problems, quarantine, trash, at_risk) = match result {
+    let (summary, problems, quarantine, trash, at_risk, parity) = match result {
         Ok(values) => values,
         Err(err) => return error_response(err),
     };
@@ -2871,6 +2919,8 @@ async fn integrity(
                 expires: date_label(entry.expires_at),
             })
             .collect(),
+        parity_enabled: app.config.parity.enabled,
+        parity: parity.iter().map(parity_view).collect(),
         doctor,
         verify_sample: app.config.storage.verify_sample_pct_per_day.to_string(),
         retention_days: app.config.storage.trash_retention_days.to_string(),
@@ -3174,6 +3224,70 @@ async fn run_doctor(
 ) -> Response {
     let admin = admin.with_actor(&actor);
     match commands::enqueue_doctor(&admin).await {
+        Ok(_) => redirect_to(form.next, "/admin/integrity"),
+        Err(err) => error_response(err),
+    }
+}
+
+#[derive(Deserialize)]
+struct ParityCreateForm {
+    blob_hash: String,
+    #[serde(default)]
+    collection: Option<String>,
+    #[serde(default)]
+    next: Option<String>,
+}
+
+async fn create_parity(
+    State(admin): State<Arc<AdminState>>,
+    actor: Actor,
+    Form(form): Form<ParityCreateForm>,
+) -> Response {
+    let admin = admin.with_actor(&actor);
+    let collection = form
+        .collection
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty());
+    match commands::parity_create(&admin, form.blob_hash.trim(), collection, false).await {
+        Ok(_) => redirect_to(form.next, "/admin/integrity"),
+        Err(err) => error_response(err),
+    }
+}
+
+async fn verify_parity(
+    State(admin): State<Arc<AdminState>>,
+    actor: Actor,
+    Path(id): Path<String>,
+    Form(form): Form<ActionForm>,
+) -> Response {
+    let admin = admin.with_actor(&actor);
+    match commands::parity_verify(&admin, &id, false).await {
+        Ok(_) => redirect_to(form.next, "/admin/integrity"),
+        Err(err) => error_response(err),
+    }
+}
+
+async fn repair_parity(
+    State(admin): State<Arc<AdminState>>,
+    actor: Actor,
+    Path(id): Path<String>,
+    Form(form): Form<ActionForm>,
+) -> Response {
+    let admin = admin.with_actor(&actor);
+    match commands::parity_repair(&admin, &id, false).await {
+        Ok(_) => redirect_to(form.next, "/admin/integrity"),
+        Err(err) => error_response(err),
+    }
+}
+
+async fn delete_parity(
+    State(admin): State<Arc<AdminState>>,
+    actor: Actor,
+    Path(id): Path<String>,
+    Form(form): Form<ActionForm>,
+) -> Response {
+    let admin = admin.with_actor(&actor);
+    match commands::parity_delete(&admin, &id).await {
         Ok(_) => redirect_to(form.next, "/admin/integrity"),
         Err(err) => error_response(err),
     }

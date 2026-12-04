@@ -83,6 +83,28 @@ pub struct MarkNotificationsRequest {
 }
 
 #[derive(Debug, Default, Deserialize)]
+pub struct ParityQuery {
+    pub limit: Option<i64>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct CreateParityRequest {
+    /// Full or unique-prefix BLAKE3 hash. `blob` is accepted as an alias.
+    #[serde(default, alias = "blob")]
+    pub blob_hash: String,
+    #[serde(default)]
+    pub collection: Option<String>,
+    #[serde(default)]
+    pub dry_run: bool,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct ParityActionRequest {
+    #[serde(default)]
+    pub dry_run: bool,
+}
+
+#[derive(Debug, Default, Deserialize)]
 pub struct LogQuery {
     pub level: Option<String>,
     pub module: Option<String>,
@@ -138,6 +160,10 @@ pub fn router(state: Arc<AdminState>) -> Router {
         .route("/api/v1/admin/integrity/trash", get(trash))
         .route("/api/v1/admin/integrity/scrub", post(scrub))
         .route("/api/v1/admin/integrity/doctor", post(doctor))
+        .route("/api/v1/admin/parity", get(list_parity).post(create_parity))
+        .route("/api/v1/admin/parity/{id}", delete(delete_parity))
+        .route("/api/v1/admin/parity/{id}/verify", post(verify_parity))
+        .route("/api/v1/admin/parity/{id}/repair", post(repair_parity))
         .route(
             "/api/v1/admin/integrity/quarantine/{id}/adopt",
             post(adopt_quarantine),
@@ -395,6 +421,77 @@ async fn doctor(
 ) -> Result<Json<commands::EnqueuedJob>, AdminError> {
     let state = state.with_actor(&actor);
     Ok(Json(commands::enqueue_doctor(&state).await?))
+}
+
+async fn list_parity(
+    State(state): State<Arc<AdminState>>,
+    Query(query): Query<ParityQuery>,
+) -> Result<Json<Value>, AdminError> {
+    let enabled = state
+        .config
+        .as_ref()
+        .map(|config| config.parity.enabled)
+        .unwrap_or(false);
+    let sets = queries::parity_sets(&state.pool, query.limit.unwrap_or(100)).await?;
+    Ok(Json(json!({"enabled": enabled, "sets": sets})))
+}
+
+async fn create_parity(
+    State(state): State<Arc<AdminState>>,
+    actor: Actor,
+    body: Option<Json<CreateParityRequest>>,
+) -> Result<Json<commands::ParityCreateAction>, AdminError> {
+    let state = state.with_actor(&actor);
+    let request = body.map(|Json(value)| value).unwrap_or_default();
+    if request.blob_hash.trim().is_empty() {
+        return Err(AdminError::Invalid(
+            "blob_hash is required to create a parity set".to_string(),
+        ));
+    }
+    Ok(Json(
+        commands::parity_create(
+            &state,
+            &request.blob_hash,
+            request.collection,
+            request.dry_run,
+        )
+        .await?,
+    ))
+}
+
+async fn verify_parity(
+    State(state): State<Arc<AdminState>>,
+    actor: Actor,
+    Path(id): Path<String>,
+    body: Option<Json<ParityActionRequest>>,
+) -> Result<Json<localwayback_parity::VerifyReport>, AdminError> {
+    let state = state.with_actor(&actor);
+    let request = body.map(|Json(value)| value).unwrap_or_default();
+    Ok(Json(
+        commands::parity_verify(&state, &id, request.dry_run).await?,
+    ))
+}
+
+async fn repair_parity(
+    State(state): State<Arc<AdminState>>,
+    actor: Actor,
+    Path(id): Path<String>,
+    body: Option<Json<ParityActionRequest>>,
+) -> Result<Json<localwayback_parity::RepairReport>, AdminError> {
+    let state = state.with_actor(&actor);
+    let request = body.map(|Json(value)| value).unwrap_or_default();
+    Ok(Json(
+        commands::parity_repair(&state, &id, request.dry_run).await?,
+    ))
+}
+
+async fn delete_parity(
+    State(state): State<Arc<AdminState>>,
+    actor: Actor,
+    Path(id): Path<String>,
+) -> Result<Json<localwayback_parity::DeleteReport>, AdminError> {
+    let state = state.with_actor(&actor);
+    Ok(Json(commands::parity_delete(&state, &id).await?))
 }
 
 async fn adopt_quarantine(

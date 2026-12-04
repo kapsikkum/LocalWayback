@@ -129,6 +129,32 @@ string_enum! {
 }
 
 string_enum! {
+    /// Lifecycle of a PAR2-style parity set (§6.5).
+    ///
+    /// `failed` means more shards are missing than the parity shards can
+    /// reconstruct; it never implies the source blob is unhealthy.
+    ParityState {
+        Creating => "creating",
+        Ready => "ready",
+        Degraded => "degraded",
+        Repairing => "repairing",
+        Failed => "failed",
+    }
+}
+
+impl ParityState {
+    /// True while a set cannot yet be used for repair.
+    pub const fn is_incomplete(self) -> bool {
+        matches!(self, Self::Creating | Self::Repairing)
+    }
+
+    /// True when at least one shard is missing or corrupt.
+    pub const fn needs_attention(self) -> bool {
+        matches!(self, Self::Degraded | Self::Failed)
+    }
+}
+
+string_enum! {
     /// Operational role of a storage tier.
     TierRole {
         Hot => "hot",

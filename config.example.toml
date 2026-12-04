@@ -241,3 +241,21 @@ webhook_url = ""
 min_level = "warn"
 timeout_ms = 5000
 max_attempts = 3
+[parity]
+# PAR2-style Reed-Solomon parity for critical blobs (PLAN §6.5). Off by default:
+# parity costs CPU and disk, and it is never created automatically. While false,
+# `localwayback parity create|verify|repair` refuses and the parity jobs fail
+# with a message naming this key.
+enabled = false
+# The blob is split into this many equal data shards.
+data_shards = 8
+# Extra parity shards written beside the data shards. Up to this many shards may
+# be lost and still be reconstructed.
+parity_shards = 2
+# Largest blob eligible for parity, before sharding (256 MiB).
+max_blob_bytes = 268435456
+# Largest allowed shard. A blob whose chunk would exceed this is refused.
+shard_max_bytes = 67108864
+# Collection slugs marked as parity-worthy. This is a declaration only: no job
+# scans collections and no set is created behind the operator's back.
+auto_for_collections = []

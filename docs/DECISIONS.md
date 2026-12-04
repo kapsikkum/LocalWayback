@@ -553,3 +553,25 @@ The format-risk report is deliberately conservative: it matches a static list
 of obsolete formats by filename extension or stored MIME. It does not claim
 magic-byte detection or a Siegfried sidecar yet; an item with neither field is
 not classified rather than guessed.
+## D052 — Parity is an explicit, opt-in set of ordinary blobs
+
+`[parity] enabled` defaults to false and no background job creates a set: every
+`parity_sets` row comes from `localwayback parity create`, the admin action or a
+`parity_create` job. `parity.auto_for_collections` records which collections are
+considered parity-worthy but does not scan or encode anything on its own.
+
+The code is self-contained Reed–Solomon over GF(256) (Cauchy generator
+`[I | C]`, any `data_shards` of `data_shards + parity_shards` reconstruct the
+blob). It is not the `reed-solomon-erasure` crate: adding that crate would have
+required new `Cargo.lock` entries that cannot be produced without running cargo,
+and the plan allows a stated deviation over a build that might not resolve. The
+API, geometry and MDS guarantee are the same; the encoder lives in
+`crates/parity/src/rs.rs` with round-trip and loss tests.
+
+Shards are stored as ordinary blobs through the storage router, so they get the
+same staging, fsync, rename, replication and audit as any other blob. A set
+never deletes or rewrites the source blob except to restore it after the
+reconstruction hashes back to `parity_sets.blob_hash`, and a set's `state` never
+substitutes for `blob_replicas` health. Deleting a set removes parity only; the
+source and any shard content referenced by an item, trash row or another set
+are left in place.

@@ -19,6 +19,7 @@ hex.workspace = true
 localwayback-core = { path = "../core" }
 localwayback-auth = { path = "../auth" }
 localwayback-crawl = { path = "../crawl" }
+localwayback-parity = { path = "../parity" }
 localwayback-storage = { path = "../storage" }
 parking_lot.workspace = true
 serde.workspace = true

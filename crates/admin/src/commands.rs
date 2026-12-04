@@ -12,8 +12,10 @@ use localwayback_core::ids::now_ms;
 use localwayback_core::repos::audit;
 use localwayback_core::repos::blobs::{self, NewBlob};
 use localwayback_core::repos::items::{self, NewItem};
+use localwayback_core::repos::parity::ParitySetRecord;
 use localwayback_core::repos::quarantine::{self, QuarantineRecord};
 use localwayback_core::repos::replicas;
+use localwayback_parity::{CreateRequest, ParityService};
 use localwayback_storage::integrity::hash_reader;
 use localwayback_storage::key::blob_key;
 use serde::Serialize;
@@ -42,6 +44,18 @@ pub struct JobKindAction {
 pub struct EnqueuedJob {
     pub job_id: String,
     pub kind: String,
+}
+
+/// Response for a parity create (real or dry run).
+#[derive(Debug, Clone, Serialize)]
+pub struct ParityCreateAction {
+    pub dry_run: bool,
+    /// Present on a dry run: the shard geometry and cost.
+    pub plan: Option<localwayback_parity::ParityPlan>,
+    /// Present when the set exists (created now or earlier).
+    pub set: Option<ParitySetRecord>,
+    pub created: bool,
+    pub stored_bytes: u64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -315,6 +329,84 @@ pub async fn enqueue_blob_verify(state: &AdminState, hash: &str) -> Result<Enque
         job_id,
         kind: "blob_verify".to_string(),
     })
+}
+
+// ---------------------------------------------------------------- parity
+
+/// Build the parity engine from the admin state. The engine audits its own
+/// mutations with the actor carried by `state`.
+fn parity_service(state: &AdminState) -> Result<ParityService> {
+    let router = state.storage()?.clone();
+    let config = state.config()?.parity.clone();
+    Ok(ParityService::new(config, router))
+}
+
+/// Create parity for one blob. `dry_run` returns the geometry without writing.
+pub async fn parity_create(
+    state: &AdminState,
+    blob_hash: &str,
+    collection: Option<String>,
+    dry_run: bool,
+) -> Result<ParityCreateAction> {
+    state.ensure_enabled()?;
+    let service = parity_service(state)?;
+    let request = CreateRequest {
+        blob_hash: blob_hash.to_string(),
+        collection,
+    };
+    if dry_run {
+        let plan = service.plan(&request).await?;
+        return Ok(ParityCreateAction {
+            dry_run: true,
+            stored_bytes: plan.stored_bytes,
+            plan: Some(plan),
+            set: None,
+            created: false,
+        });
+    }
+    let outcome = service.create(&request, &state.actor).await?;
+    Ok(ParityCreateAction {
+        dry_run: false,
+        plan: None,
+        set: Some(outcome.set),
+        created: outcome.created,
+        stored_bytes: outcome.stored_bytes,
+    })
+}
+
+/// Re-read every shard of a set. `dry_run` skips the recorded state change.
+pub async fn parity_verify(
+    state: &AdminState,
+    reference: &str,
+    dry_run: bool,
+) -> Result<localwayback_parity::VerifyReport> {
+    state.ensure_enabled()?;
+    Ok(parity_service(state)?
+        .verify(reference, dry_run, &state.actor)
+        .await?)
+}
+
+/// Reconstruct lost shards of a set.
+pub async fn parity_repair(
+    state: &AdminState,
+    reference: &str,
+    dry_run: bool,
+) -> Result<localwayback_parity::RepairReport> {
+    state.ensure_enabled()?;
+    Ok(parity_service(state)?
+        .repair(reference, dry_run, &state.actor)
+        .await?)
+}
+
+/// Delete the parity set only. The source blob and its replicas are untouched.
+pub async fn parity_delete(
+    state: &AdminState,
+    reference: &str,
+) -> Result<localwayback_parity::DeleteReport> {
+    state.ensure_enabled()?;
+    Ok(parity_service(state)?
+        .delete(reference, &state.actor)
+        .await?)
 }
 
 async fn open_quarantine(state: &AdminState, id: &str) -> Result<QuarantineRecord> {

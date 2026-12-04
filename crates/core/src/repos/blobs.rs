@@ -73,6 +73,19 @@ pub async fn get(pool: &SqlitePool, blake3_hex: &str) -> Result<Option<BlobRecor
     Ok(row)
 }
 
+/// Hashes matching a hex prefix, newest first. At most two are returned so the
+/// caller can tell "no match" from "ambiguous prefix".
+pub async fn hashes_by_prefix(pool: &SqlitePool, prefix: &str) -> Result<Vec<String>> {
+    let rows = sqlx::query_scalar(
+        "SELECT blake3_hex FROM blobs WHERE blake3_hex LIKE ?
+         ORDER BY created_at DESC, blake3_hex ASC LIMIT 2",
+    )
+    .bind(format!("{prefix}%"))
+    .fetch_all(pool)
+    .await?;
+    Ok(rows)
+}
+
 /// Record a read access (best effort; does not fail the read path).
 pub async fn touch(pool: &SqlitePool, blake3_hex: &str, now: i64) -> Result<()> {
     sqlx::query("UPDATE blobs SET last_accessed_at = ? WHERE blake3_hex = ?")
@@ -104,6 +117,7 @@ pub async fn unreferenced_hashes(pool: &SqlitePool) -> Result<Vec<String>> {
          WHERE blake3_hex NOT IN (
                  SELECT primary_blob_hash FROM items WHERE primary_blob_hash IS NOT NULL
              )
+           AND blake3_hex NOT IN (SELECT blob_hash FROM parity_shards)
            AND NOT EXISTS (
                  SELECT 1 FROM blob_replicas r
                  WHERE r.blob_hash = blobs.blake3_hex AND r.state = 'present'
@@ -126,6 +140,7 @@ pub async fn delete_if_unreferenced(pool: &SqlitePool, blake3_hex: &str) -> Resu
            AND blake3_hex NOT IN (
                  SELECT primary_blob_hash FROM items WHERE primary_blob_hash IS NOT NULL
              )
+           AND blake3_hex NOT IN (SELECT blob_hash FROM parity_shards)
            AND NOT EXISTS (
                  SELECT 1 FROM blob_replicas r
                  WHERE r.blob_hash = blobs.blake3_hex AND r.state = 'present'
@@ -149,6 +164,7 @@ pub async fn delete_unreferenced(pool: &SqlitePool) -> Result<u64> {
          WHERE blake3_hex NOT IN (
                  SELECT primary_blob_hash FROM items WHERE primary_blob_hash IS NOT NULL
              )
+           AND blake3_hex NOT IN (SELECT blob_hash FROM parity_shards)
            AND NOT EXISTS (
                  SELECT 1 FROM blob_replicas r
                  WHERE r.blob_hash = blobs.blake3_hex AND r.state = 'present'

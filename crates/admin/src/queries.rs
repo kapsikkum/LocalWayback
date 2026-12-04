@@ -10,6 +10,7 @@ use localwayback_core::ids::now_ms;
 use localwayback_core::jobs::{JobQueue, JobRecord};
 use localwayback_core::repos::blobs::{self, BlobRecord};
 use localwayback_core::repos::items::{self, ItemRecord, OriginCheckRecord};
+use localwayback_core::repos::parity::{self, ParitySetSummary};
 use localwayback_core::repos::quarantine::{self, QuarantineRecord};
 use localwayback_core::repos::replicas::{self, ReplicaRecord};
 use localwayback_core::repos::tiers::{self, TierRecord};
@@ -965,6 +966,14 @@ pub async fn waiting_jobs(pool: &SqlitePool) -> Result<i64> {
 /// A handle-friendly watcher used by tests and future SSE counters.
 pub fn queue_present(state: &AdminState) -> Option<&Arc<JobQueue>> {
     state.jobs.as_ref()
+}
+
+// ---------------------------------------------------------------- parity
+
+/// Parity sets with their recorded shard count. No bytes are read: this is the
+/// list view, not a verification.
+pub async fn parity_sets(pool: &SqlitePool, limit: i64) -> Result<Vec<ParitySetSummary>> {
+    Ok(parity::list_with_counts(pool, limit).await?)
 }
 
 #[cfg(test)]

@@ -97,6 +97,8 @@ pub struct Config {
     pub crawl: CrawlConfig,
     #[serde(default)]
     pub notifications: NotificationsConfig,
+    #[serde(default)]
+    pub parity: ParityConfig,
 }
 
 impl Config {
@@ -177,6 +179,7 @@ impl Config {
         self.wayback.validate()?;
         self.crawl.validate()?;
         self.notifications.validate()?;
+        self.parity.validate()?;
         if !self.auth.enabled && !self.bind_addr()?.ip().is_loopback() {
             return Err(CoreError::Config(format!(
                 "auth.enabled = false is only allowed on a loopback bind; \
@@ -1428,6 +1431,89 @@ pub fn parse_crawl_window(value: &str) -> Option<(u16, u16)> {
         (hour < 24 && minute < 60).then_some(hour * 60 + minute)
     };
     Some((parse(start)?, parse(end)?))
+}
+
+/// Optional PAR2-style parity for critical blobs (§6.5).
+///
+/// Disabled by default: Reed–Solomon encoding and repair cost CPU, so parity is
+/// only ever written when an operator asks for it (or names a collection in
+/// `auto_for_collections`). Enabling the section is not consent to encode
+/// anything by itself; every create is explicit.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ParityConfig {
+    /// Master switch. When false, create/verify/repair all refuse to run.
+    pub enabled: bool,
+    /// Number of equal data chunks a blob is split into.
+    pub data_shards: usize,
+    /// Number of Reed–Solomon parity chunks written beside the data chunks.
+    pub parity_shards: usize,
+    /// Largest blob eligible for parity, before sharding.
+    pub max_blob_bytes: u64,
+    /// Largest allowed chunk. A blob whose chunk would exceed this is refused.
+    pub shard_max_bytes: u64,
+    /// Collection slugs that opt in automatically. Empty by default.
+    ///
+    /// Declarative only: nothing scans collections or creates a set from this
+    /// list. It records which collections are considered parity-worthy so an
+    /// operator (or a future ingest hook) can act on it explicitly.
+    pub auto_for_collections: Vec<String>,
+}
+
+impl Default for ParityConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            data_shards: 8,
+            parity_shards: 2,
+            max_blob_bytes: 256 * 1024 * 1024,
+            shard_max_bytes: 64 * 1024 * 1024,
+            auto_for_collections: Vec::new(),
+        }
+    }
+}
+
+impl ParityConfig {
+    fn validate(&self) -> Result<()> {
+        if self.data_shards == 0 || self.data_shards > 128 {
+            return Err(CoreError::Config(
+                "parity.data_shards must be between 1 and 128".to_string(),
+            ));
+        }
+        if self.parity_shards == 0 || self.parity_shards > 64 {
+            return Err(CoreError::Config(
+                "parity.parity_shards must be between 1 and 64".to_string(),
+            ));
+        }
+        // Reed–Solomon over GF(256) addresses at most 255 distinct shards.
+        if self.data_shards.saturating_add(self.parity_shards) > 255 {
+            return Err(CoreError::Config(format!(
+                "parity.data_shards + parity.parity_shards must not exceed 255 \
+                 (got {} + {})",
+                self.data_shards, self.parity_shards
+            )));
+        }
+        if self.max_blob_bytes == 0 {
+            return Err(CoreError::Config(
+                "parity.max_blob_bytes must be greater than zero".to_string(),
+            ));
+        }
+        if self.shard_max_bytes == 0 {
+            return Err(CoreError::Config(
+                "parity.shard_max_bytes must be greater than zero".to_string(),
+            ));
+        }
+        if self.enabled && !self.auto_for_collections.is_empty() {
+            for slug in &self.auto_for_collections {
+                if slug.trim().is_empty() || slug.trim() != slug {
+                    return Err(CoreError::Config(
+                        "parity.auto_for_collections entries must be non-empty slugs".to_string(),
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Resumable upload limits.

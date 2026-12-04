@@ -91,6 +91,11 @@ enum Command {
         #[command(subcommand)]
         command: BlobCommand,
     },
+    /// PAR2-style Reed-Solomon parity for critical blobs.
+    Parity {
+        #[command(subcommand)]
+        command: ParityCommand,
+    },
     /// Storage tier maintenance.
     Tier {
         #[command(subcommand)]
@@ -343,6 +348,42 @@ enum BlobCommand {
 }
 
 #[derive(Debug, Subcommand)]
+enum ParityCommand {
+    /// Create parity shards for one blob (off unless `[parity] enabled`).
+    Create {
+        /// Full or unique-prefix BLAKE3 hash.
+        blob: String,
+        /// Collection slug recorded as the reason for the cost.
+        #[arg(long)]
+        collection: Option<String>,
+        /// Print the shard geometry without writing anything.
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Re-read every shard of a set or blob and repair nothing.
+    Verify {
+        /// Set id or blob hash.
+        reference: String,
+        /// Report only; do not update the recorded set state.
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Reconstruct missing or corrupt shards from the survivors.
+    Repair {
+        /// Set id or blob hash.
+        reference: String,
+        /// Report what would be rebuilt without writing.
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// List parity sets and their states.
+    Status {
+        #[arg(long, default_value_t = 50)]
+        limit: i64,
+    },
+}
+
+#[derive(Debug, Subcommand)]
 enum TierCommand {
     /// Write/read/delete a canary object on each tier.
     Probe {
@@ -523,6 +564,7 @@ async fn run() -> Result<()> {
         Command::Blob {
             command: BlobCommand::Verify { tier, hash, limit },
         } => blob_verify(cli.config.as_deref(), tier, hash, limit).await,
+        Command::Parity { command } => parity_cmd(cli.config.as_deref(), command).await,
         Command::Tier {
             command: TierCommand::Probe { tier },
         } => tier_probe(cli.config.as_deref(), tier).await,
@@ -836,6 +878,13 @@ async fn serve(config_path: Option<&Path>, bind_override: Option<String>) -> Res
     let mut registry = JobRegistry::new();
     register_storage_jobs(&mut registry, router.clone());
     register_admin_jobs(&mut registry, router.clone());
+    localwayback_parity::register_parity_jobs(
+        &mut registry,
+        Arc::new(localwayback_parity::ParityService::new(
+            config.parity.clone(),
+            router.clone(),
+        )),
+    );
     register_ingest_jobs(&mut registry, ingest.clone());
     let git = Arc::new(GitService::new(
         pool.clone(),
@@ -899,6 +948,9 @@ async fn serve(config_path: Option<&Path>, bind_override: Option<String>) -> Res
     per_kind.insert(localwayback_crawl::CRAWL_RUN.to_string(), 1usize);
     per_kind.insert(localwayback_crawl::CRAWL_SEED_EXPAND.to_string(), 1usize);
     per_kind.insert(localwayback_crawl::CRAWL_ROBOTS_REFRESH.to_string(), 1usize);
+    per_kind.insert(localwayback_parity::PARITY_CREATE.to_string(), 1usize);
+    per_kind.insert(localwayback_parity::PARITY_VERIFY.to_string(), 1usize);
+    per_kind.insert(localwayback_parity::PARITY_REPAIR.to_string(), 1usize);
     let jobs = queue.clone();
     let runner = Arc::new(JobRunner::new(
         queue,
@@ -1138,6 +1190,154 @@ async fn blob_verify(
     );
     if failures > 0 {
         bail!("{failures} replica(s) failed verification");
+    }
+    Ok(())
+}
+
+async fn parity_cmd(config_path: Option<&Path>, command: ParityCommand) -> Result<()> {
+    let config = load_config(config_path)?;
+    prepare_dirs(&config)?;
+    let pool = open_pool(&config).await?;
+    let router = build_router(&config, &pool, None).await?;
+    let service = localwayback_parity::ParityService::new(config.parity.clone(), router);
+
+    if !service.enabled() && !matches!(&command, ParityCommand::Status { .. }) {
+        bail!(
+            "parity is disabled (parity.enabled = false in config.toml); \
+             no parity shards are written or repaired"
+        );
+    }
+
+    match command {
+        ParityCommand::Create {
+            blob,
+            collection,
+            dry_run,
+        } => {
+            let request = localwayback_parity::CreateRequest {
+                blob_hash: blob,
+                collection,
+            };
+            if dry_run {
+                let plan = service
+                    .plan(&request)
+                    .await
+                    .map_err(|err| anyhow!("{err}"))?;
+                println!(
+                    "dry run: blob {} ({} bytes)",
+                    plan.blob_hash, plan.size_bytes
+                );
+                println!(
+                    "  shards: {} data + {} parity, {} bytes each",
+                    plan.data_shards, plan.parity_shards, plan.shard_bytes
+                );
+                println!("  stored: {} bytes before dedupe", plan.stored_bytes);
+                if let Some(id) = &plan.existing_set {
+                    println!("  parity already exists: {id}");
+                }
+                return Ok(());
+            }
+            let outcome = service
+                .create(&request, "admin")
+                .await
+                .map_err(|err| anyhow!("{err}"))?;
+            if outcome.created {
+                println!("created parity set {}", outcome.set.id);
+            } else {
+                println!("parity set {} already exists", outcome.set.id);
+            }
+            println!("  blob: {}", outcome.set.blob_hash);
+            println!("  state: {}", outcome.set.state);
+            println!(
+                "  shards: {} data + {} parity, {} bytes each",
+                outcome.set.data_shards, outcome.set.parity_shards, outcome.set.shard_bytes
+            );
+            println!("  stored: {} bytes", outcome.stored_bytes);
+        }
+        ParityCommand::Verify { reference, dry_run } => {
+            let report = service
+                .verify(&reference, dry_run, "admin")
+                .await
+                .map_err(|err| anyhow!("{err}"))?;
+            println!(
+                "set {} · blob {} · {} · {} present, {} lost",
+                report.set_id,
+                report.blob_hash,
+                report.state.as_str(),
+                report.present,
+                report.lost
+            );
+            for shard in &report.shards {
+                let kind = if shard.is_parity { "parity" } else { "data" };
+                let verdict = if shard.present { "ok" } else { "LOST" };
+                match &shard.problem {
+                    Some(problem) => println!(
+                        "  {:<3} {kind:<6} {verdict:<4} {} ({problem})",
+                        shard.index, shard.blob_hash
+                    ),
+                    None => println!(
+                        "  {:<3} {kind:<6} {verdict:<4} {}",
+                        shard.index, shard.blob_hash
+                    ),
+                }
+            }
+            if !report.repairable {
+                bail!(
+                    "{} shard(s) lost; this set carries parity for at most {}",
+                    report.lost,
+                    report.parity_shards
+                );
+            }
+            if report.lost > 0 {
+                bail!("{} shard(s) lost; run `parity repair`", report.lost);
+            }
+        }
+        ParityCommand::Repair { reference, dry_run } => {
+            let report = service
+                .repair(&reference, dry_run, "admin")
+                .await
+                .map_err(|err| anyhow!("{err}"))?;
+            if dry_run {
+                println!(
+                    "dry run: would rebuild {} shard(s) of set {}",
+                    report.rebuilt_shards.len(),
+                    report.set_id
+                );
+            } else {
+                println!(
+                    "repaired set {}: {} shard(s) rebuilt, {} bytes written",
+                    report.set_id,
+                    report.rebuilt_shards.len(),
+                    report.bytes_written
+                );
+            }
+            println!("  state: {}", report.state.as_str());
+            println!("  source restored: {}", report.source_restored);
+        }
+        ParityCommand::Status { limit } => {
+            let sets = service
+                .status(limit)
+                .await
+                .map_err(|err| anyhow!("{err}"))?;
+            if sets.is_empty() {
+                println!("no parity sets");
+                return Ok(());
+            }
+            println!(
+                "{:<28} {:<12} {:>4} {:<10} size",
+                "set", "state", "shards", "blob"
+            );
+            for summary in sets {
+                println!(
+                    "{:<28} {:<12} {:>4} {:<10} {} bytes",
+                    summary.id,
+                    summary.state,
+                    summary.shard_rows,
+                    &summary.blob_hash[..summary.blob_hash.len().min(10)],
+                    summary.total_bytes
+                );
+            }
+        }
     }
     Ok(())
 }

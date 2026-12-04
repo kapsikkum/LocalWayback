@@ -38,6 +38,8 @@ pub enum AdminError {
     Core(#[from] CoreError),
     #[error("crawl error: {0}")]
     Crawl(#[from] localwayback_crawl::CrawlError),
+    #[error("parity error: {0}")]
+    Parity(#[from] localwayback_parity::ParityError),
     #[error("serialisation error: {0}")]
     Json(#[from] serde_json::Error),
 }
@@ -56,6 +58,22 @@ impl AdminError {
                 | localwayback_crawl::CrawlError::RunNotFound(_) => StatusCode::NOT_FOUND,
                 _ => StatusCode::UNPROCESSABLE_ENTITY,
             },
+            Self::Parity(err) => match err {
+                localwayback_parity::ParityError::Disabled => StatusCode::CONFLICT,
+                localwayback_parity::ParityError::NotFound(_) => StatusCode::NOT_FOUND,
+                localwayback_parity::ParityError::Invalid(_)
+                | localwayback_parity::ParityError::TooLarge { .. }
+                | localwayback_parity::ParityError::ShardTooLarge { .. } => {
+                    StatusCode::UNPROCESSABLE_ENTITY
+                }
+                localwayback_parity::ParityError::TooManyLosses { .. }
+                | localwayback_parity::ParityError::InsufficientShards { .. }
+                | localwayback_parity::ParityError::Inconsistent(_, _)
+                | localwayback_parity::ParityError::Incomplete(_) => StatusCode::CONFLICT,
+                localwayback_parity::ParityError::Core(_)
+                | localwayback_parity::ParityError::Storage(_)
+                | localwayback_parity::ParityError::Io(_) => StatusCode::INTERNAL_SERVER_ERROR,
+            },
             Self::Database(_) | Self::Storage(_) | Self::Core(_) | Self::Json(_) => {
                 StatusCode::INTERNAL_SERVER_ERROR
             }
@@ -69,6 +87,7 @@ impl AdminError {
             Self::Conflict(_) => "Conflict",
             Self::NoJobQueue | Self::NoStorage | Self::NoConfig => "Unavailable",
             Self::Crawl(_) => "Crawl Error",
+            Self::Parity(_) => "Parity Error",
             Self::Database(_) | Self::Storage(_) | Self::Core(_) | Self::Json(_) => "Internal",
         }
     }

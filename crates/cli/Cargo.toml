@@ -22,6 +22,7 @@ localwayback-git = { path = "../git" }
 localwayback-export = { path = "../export" }
 localwayback-ingest = { path = "../ingest" }
 localwayback-ia = { path = "../ia" }
+localwayback-parity = { path = "../parity" }
 localwayback-server = { path = "../server" }
 localwayback-storage = { path = "../storage" }
 localwayback-torrent = { path = "../torrent" }

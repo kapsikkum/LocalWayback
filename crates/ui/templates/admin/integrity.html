@@ -49,6 +49,43 @@
 {% endif %}
 </div>
 <div class="panel-f">Migration is a curation decision: keep the original bytes, record the target format, and never replace a payload silently.</div>
+<div class="panel-h"><h2><svg class="i"><use href="#i-shield"/></svg>Parity sets</h2><span class="mono t-xs t-3">{{ parity.len() }}</span></div>
+<div class="panel-b stack">
+{% if !parity_enabled %}
+<p class="t-2">Parity is disabled (<span class="mono">parity.enabled = false</span>). Enable the <span class="mono">[parity]</span> section in config.toml before creating sets. Existing sets are still listed.</p>
+{% else %}
+<form method="post" action="/admin/integrity/parity" class="row">
+<input type="hidden" name="next" value="/admin/integrity">
+<div class="field"><label class="label-t" for="parity-blob">Blob hash</label><input class="input mono" id="parity-blob" name="blob_hash" placeholder="blake3 hex or prefix" required></div>
+<div class="field"><label class="label-t" for="parity-collection">Collection (optional)</label><input class="input" id="parity-collection" name="collection" placeholder="slug"></div>
+<div class="field"><label class="label-t" for="parity-submit">&nbsp;</label><button class="btn" id="parity-submit" type="submit">Create parity</button></div>
+</form>
+{% endif %}
+<div class="tbl-wrap">
+<table class="tbl compact">
+<thead><tr><th>Set</th><th>Blob</th><th>State</th><th>Shards</th><th class="num">Source</th><th>Updated</th><th></th></tr></thead>
+<tbody>
+{% for p in parity %}
+<tr>
+<td class="mono t-xs">{{ p.id }}</td>
+<td><a class="mono" href="/admin/blobs/{{ p.blob }}">{{ p.short }}</a></td>
+<td>{% call ui::status(p.state_class, p.state_label) %}</td>
+<td class="t-xs">{{ p.geometry }}<span class="t-3"> · {{ p.shards }}</span></td>
+<td class="num">{{ p.size }}</td>
+<td class="t-xs">{{ p.updated }}</td>
+<td><div class="row">
+<form method="post" action="/admin/integrity/parity/{{ p.id }}/verify"><input type="hidden" name="next" value="/admin/integrity"><button class="btn btn-sm" type="submit">Verify</button></form>
+<form method="post" action="/admin/integrity/parity/{{ p.id }}/repair"><input type="hidden" name="next" value="/admin/integrity"><button class="btn btn-sm" type="submit">Repair</button></form>
+<form method="post" action="/admin/integrity/parity/{{ p.id }}/delete" data-confirm="Delete this parity set and its shard blobs? The source blob is not touched."><input type="hidden" name="next" value="/admin/integrity"><button class="btn btn-sm btn-danger" type="submit">Delete</button></form>
+</div></td>
+</tr>
+{% endfor %}
+</tbody>
+</table>
+</div>
+{% if parity.is_empty() %}<p class="t-2">No parity sets. Parity is opt-in per blob and costs CPU plus shard bytes; it is never created automatically.</p>{% endif %}
+</div>
+<div class="panel-f">Shards are ordinary blobs. A set never makes a blob healthy: replica state still comes from verification. Deleting a set removes parity only.</div>
 </section>
 <div class="cols-aside">
 <div class="stack">

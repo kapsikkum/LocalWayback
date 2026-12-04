@@ -3,6 +3,35 @@
 All notable changes to LocalWayback are recorded here. Phases follow `PLAN.md`
 §16; the tree stays buildable at every entry.
 
+## Unreleased — PAR2-style parity (§6.5)
+
+### Added
+- New `localwayback-parity` crate: self-contained Reed–Solomon over GF(256)
+  (Cauchy `[I | C]` generator, systematic, MDS), shard split/pad/assemble, and a
+  service that creates, verifies and repairs parity sets through
+  `StorageRouter`.
+- Migration `0013_parity.sql`: `parity_sets` (`creating|ready|degraded|
+  repairing|failed`) and `parity_shards`, with `blob_hash` and `set_id` indexes.
+  Shards are ordinary content-addressed blobs, not a separate tier.
+- Config `[parity]`: `enabled = false`, `data_shards = 8`, `parity_shards = 2`,
+  `max_blob_bytes = 268435456`, `shard_max_bytes = 67108864`,
+  `auto_for_collections = []`. Nothing is encoded automatically.
+- Jobs `parity_create`, `parity_verify`, `parity_repair`, each with `dry_run`.
+- CLI `parity create <blob> [--collection slug] [--dry-run]`,
+  `parity verify <blob|set>`, `parity repair <set>` and `parity status`.
+- Admin JSON: `GET/POST /api/v1/admin/parity`,
+  `POST /api/v1/admin/parity/{id}/verify`, `POST .../repair`,
+  `DELETE /api/v1/admin/parity/{id}`. `/admin/integrity` lists sets with
+  create / verify / repair / delete actions.
+- Repair refuses more than `parity_shards` losses, restores the source blob only
+  after the reconstruction hashes to the recorded BLAKE3, and writes shards with
+  temp + fsync + rename through the backend. Every mutation is audited.
+- Without the `reed-solomon-erasure` dependency (see D049), the encoder is
+  tested in-crate: GF arithmetic, encode/decode round-trip, parity-only
+  reconstruction, two-loss recovery, three-loss refusal, shard padding, missing
+  data/parity shard repair, corruption detection, source restoration, delete,
+  disabled path and job dry-run/failure.
+
 ## Unreleased — Wayback replay
 
 ### Added — `/web` replay
