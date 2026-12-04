@@ -430,24 +430,24 @@ async fn git_index(
     Extension(Theme(theme)): Extension<Theme>,
 ) -> Response {
     let mut rows = Vec::new();
-    if let Some(app) = state.app() {
-        if let Ok(repos) = git_store::list_repos(&app.pool).await {
-            rows = repos
-                .into_iter()
-                .map(|repo| GitIndexRow {
-                    source_name: repo.source_name,
-                    source_kind: repo.source_kind,
-                    owner: repo.owner,
-                    name: repo.name,
-                    description: repo.description.unwrap_or_default(),
-                    head: repo
-                        .last_commit_sha
-                        .map(|sha| sha.chars().take(8).collect())
-                        .unwrap_or_default(),
-                    last_fetch: repo.last_fetch_at,
-                })
-                .collect();
-        }
+    if let Some(app) = state.app()
+        && let Ok(repos) = git_store::list_repos(&app.pool).await
+    {
+        rows = repos
+            .into_iter()
+            .map(|repo| GitIndexRow {
+                source_name: repo.source_name,
+                source_kind: repo.source_kind,
+                owner: repo.owner,
+                name: repo.name,
+                description: repo.description.unwrap_or_default(),
+                head: repo
+                    .last_commit_sha
+                    .map(|sha| sha.chars().take(8).collect())
+                    .unwrap_or_default(),
+                last_fetch: repo.last_fetch_at,
+            })
+            .collect();
     }
     render(GitIndexTmpl {
         theme,
@@ -1006,11 +1006,7 @@ async fn git_pull_live(
             continue;
         }
         view_events.push(LivePrEvent {
-            kind: if event.kind == "body" {
-                "comment".to_string()
-            } else {
-                "comment".to_string()
-            },
+            kind: "comment".to_string(),
             actor: event
                 .author
                 .clone()

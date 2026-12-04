@@ -440,27 +440,26 @@ impl GitService {
             .await?;
         }
 
-        if parsed.kind == "pull_request" {
-            if let Ok(JsonResponse::Ok { body, .. }) =
+        if parsed.kind == "pull_request"
+            && let Ok(JsonResponse::Ok { body, .. }) =
                 client.pull(&repo.owner, &repo.name, parsed.number).await
-            {
-                let meta = serde_json::json!({
-                    "pull_request": body,
-                });
-                store::upsert_event(
-                    &self.pool,
-                    &thread_id,
-                    "pull_meta",
-                    "pull_meta",
-                    parsed.author.as_deref(),
-                    None,
-                    Some(&meta.to_string()),
-                    parsed.created_at,
-                    snapshot_at,
-                    1,
-                )
-                .await?;
-            }
+        {
+            let meta = serde_json::json!({
+                "pull_request": body,
+            });
+            store::upsert_event(
+                &self.pool,
+                &thread_id,
+                "pull_meta",
+                "pull_meta",
+                parsed.author.as_deref(),
+                None,
+                Some(&meta.to_string()),
+                parsed.created_at,
+                snapshot_at,
+                1,
+            )
+            .await?;
         }
 
         if let JsonResponse::Ok { body, .. } = client

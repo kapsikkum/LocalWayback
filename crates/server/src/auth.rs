@@ -268,6 +268,7 @@ fn status_title(status: StatusCode) -> &'static str {
     }
 }
 
+#[allow(clippy::too_many_arguments)] // one call site; a struct would obscure the mapping
 fn error_response(
     request_headers: &HeaderMap,
     path: &str,
