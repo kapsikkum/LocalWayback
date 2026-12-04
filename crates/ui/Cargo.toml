@@ -22,6 +22,7 @@ localwayback-ingest = { path = "../ingest" }
 localwayback-ia = { path = "../ia" }
 localwayback-preview = { path = "../preview" }
 localwayback-storage = { path = "../storage" }
+localwayback-torrent = { path = "../torrent" }
 mime_guess.workspace = true
 rust-embed.workspace = true
 serde.workspace = true
@@ -39,6 +40,7 @@ url.workspace = true
 blake3.workspace = true
 hex.workspace = true
 http-body-util = "0.1"
+localwayback-testing = { path = "../testing" }
 sha2.workspace = true
 tempfile.workspace = true
 tower = { workspace = true, features = ["util"] }

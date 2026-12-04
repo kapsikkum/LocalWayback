@@ -130,8 +130,7 @@ const ROUTES: &[&str] = &[
     "/git/github/mrk-dev/zinepress/pulls/77",
     "/git/github/mrk-dev/zinepress/releases",
     "/git/github/mrk-dev/zinepress/wiki/installation",
-    "/torrents",
-    "/torrents/e7712a0c3b4d5e6f7a8b9c0d1e2f3a4b5c6d41fe",
+
     "/ingest",
 ];
 
@@ -172,13 +171,13 @@ async fn fixture_markup_is_escaped() {
 
 #[tokio::test]
 async fn theme_override_and_cookie() {
-    let (_, html, _) = get("/torrents?theme=dark").await;
+    let (_, html, _) = get("/ingest?theme=dark").await;
     assert!(html.contains("data-theme=\"dark\""));
 
     let res = router()
         .oneshot(
             Request::builder()
-                .uri("/torrents")
+                .uri("/ingest")
                 .header(header::COOKIE, "lw_theme=dark")
                 .body(Body::empty())
                 .unwrap(),
@@ -197,7 +196,6 @@ async fn unknown_records_are_404_with_chrome() {
         "/git/github/mrk-dev/zinepress/issues/999",
         "/git/github/mrk-dev/zinepress/pulls/1",
         "/git/github/mrk-dev/zinepress/wiki/elsewhere",
-        "/torrents/0000000000000000000000000000000000000000",
     ] {
         let (status, html, _) = get(path).await;
         assert_eq!(status, StatusCode::NOT_FOUND, "{path}");

@@ -8,6 +8,7 @@ pub mod preview;
 pub mod raw;
 pub mod search;
 pub mod tags;
+pub mod torrents;
 pub mod uploads;
 
 use std::sync::Arc;
@@ -22,6 +23,7 @@ use localwayback_core::domain::{MediaKind, Origin, Visibility};
 use localwayback_core::repos::{collections as collections_repo, tags as tags_repo};
 use localwayback_ingest::IngestError;
 use localwayback_storage::StorageError;
+use localwayback_torrent::TorrentError;
 use serde_json::json;
 use sqlx::SqlitePool;
 
@@ -115,6 +117,31 @@ impl From<StorageError> for ApiError {
     }
 }
 
+impl From<TorrentError> for ApiError {
+    fn from(err: TorrentError) -> Self {
+        match err {
+            TorrentError::Core(core) => ApiError::from(core),
+            other => {
+                let status = match &other {
+                    TorrentError::Invalid(_) | TorrentError::InvalidMagnet(_) => {
+                        StatusCode::UNPROCESSABLE_ENTITY
+                    }
+                    TorrentError::NotFound(_) => StatusCode::NOT_FOUND,
+                    TorrentError::TooLarge => StatusCode::PAYLOAD_TOO_LARGE,
+                    TorrentError::Remote(_) => StatusCode::BAD_GATEWAY,
+                    TorrentError::Core(_)
+                    | TorrentError::Database(_)
+                    | TorrentError::Io(_)
+                    | TorrentError::Ingest(_)
+                    | TorrentError::Storage(_)
+                    | TorrentError::Serialization(_) => StatusCode::INTERNAL_SERVER_ERROR,
+                };
+                Self::new(status, "Torrent Error", other.to_string())
+            }
+        }
+    }
+}
+
 impl From<IngestError> for ApiError {
     fn from(err: IngestError) -> Self {
         let err = match err {
@@ -172,6 +199,21 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/api/v1/collections/{id}", delete(collections::delete))
         .route("/api/v1/tags", get(tags::list))
         .route("/api/v1/search", get(search::search))
+        .route(
+            "/api/v1/torrents",
+            get(torrents::list).post(torrents::upload),
+        )
+        .route("/api/v1/torrents/magnet", post(torrents::add_magnet))
+        .route("/api/v1/torrents/ia", post(torrents::add_ia))
+        .route("/api/v1/torrents/{infohash}", get(torrents::detail))
+        .route(
+            "/api/v1/torrents/{infohash}/policy",
+            patch(torrents::set_policy),
+        )
+        .route(
+            "/api/v1/torrents/{infohash}/torrent",
+            get(torrents::torrent_file),
+        )
         .route("/api/v1/uploads", post(uploads::create))
         .route("/api/v1/uploads/{id}", get(uploads::detail))
         .route("/api/v1/uploads/{id}", patch(uploads::append))

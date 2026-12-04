@@ -1,0 +1,102 @@
+{% extends "base.html" %}
+{% import "partials/ui.html" as ui %}
+{% block title %}Torrents · LocalWayback{% endblock %}
+{% block content %}
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/">Browse</a><span class="sep-dot"></span><span>Torrents</span></nav>
+<div class="page-head">
+  <div>
+    <h1 class="t-title">Torrents</h1>
+    <p class="lede">Distribution metadata we have indexed. A .torrent is archived as soon as it is seen; payload fetch is opt-in and this page never invents a peer or a piece map.</p>
+  </div>
+  <div class="row"><a class="btn" href="/ingest"><svg class="i"><use href="#i-plus"/></svg>Add torrent</a><a class="btn btn-primary" href="/admin/torrents"><svg class="i"><use href="#i-network"/></svg>Torrent admin</a></div>
+</div>
+
+<div class="grid-4 mb-5">
+  {% for stat in stats %}
+  <div class="stat">
+    <div class="lbl">{{ stat.label }}</div>
+    <div class="fig t-fig">{{ stat.figure }}</div>
+    <div class="delta">{{ stat.note }}</div>
+  </div>
+  {% endfor %}
+</div>
+
+<div class="cols-side">
+  <aside class="stack">
+    <section class="panel">
+      <div class="panel-h"><h2><svg class="i"><use href="#i-filter"/></svg>Filters</h2></div>
+      <div class="panel-b facets">
+        <form method="get" action="/torrents" class="stack-sm">
+          <label class="field"><span class="label-t">Source</span>
+            <select class="input" name="source">
+              <option value="">All sources</option>
+              {% for facet in facets.sources %}<option value="{{ facet.key }}"{% if active_source == facet.key %} selected{% endif %}>{{ facet.label }} ({{ facet.count_label }})</option>{% endfor %}
+            </select>
+          </label>
+          <label class="field"><span class="label-t">State</span>
+            <select class="input" name="state">
+              <option value="">All states</option>
+              {% for facet in facets.states %}<option value="{{ facet.key }}"{% if active_state == facet.key %} selected{% endif %}>{{ facet.label }} ({{ facet.count_label }})</option>{% endfor %}
+            </select>
+          </label>
+          <label class="field"><span class="label-t">Kind</span>
+            <select class="input" name="kind">
+              <option value="">All kinds</option>
+              {% for facet in facets.kinds %}<option value="{{ facet.key }}"{% if active_kind == facet.key %} selected{% endif %}>{{ facet.label }} ({{ facet.count_label }})</option>{% endfor %}
+            </select>
+          </label>
+          <label class="field"><span class="label-t">Size</span>
+            <select class="input" name="size">
+              <option value="">Any size</option>
+              <option value="small"{% if active_size == "small" %} selected{% endif %}>Under 1 GiB</option>
+              <option value="medium"{% if active_size == "medium" %} selected{% endif %}>1–10 GiB</option>
+              <option value="large"{% if active_size == "large" %} selected{% endif %}>10–100 GiB</option>
+              <option value="huge"{% if active_size == "huge" %} selected{% endif %}>100 GiB and up</option>
+            </select>
+          </label>
+          <button class="btn btn-primary" type="submit">Apply filters</button>
+        </form>
+      </div>
+      <div class="panel-f">Facets count indexed metadata only. They work before any payload has been fetched.</div>
+    </section>
+    <section class="panel">
+      <div class="panel-h"><h2><svg class="i"><use href="#i-shield"/></svg>Policy</h2></div>
+      <div class="panel-b stack">
+        <p class="hint">Download policy defaults to metadata. Changing a torrent's policy records intent; it does not start a swarm fetch in this build.</p>
+        <dl class="kv"><dt>default</dt><dd>metadata</dd><dt>seeding</dt><dd>off</dd><dt>DHT</dt><dd>off</dd></dl>
+      </div>
+    </section>
+  </aside>
+
+  <div class="stack-lg">
+    <section class="panel">
+      <div class="panel-h"><h2><svg class="i"><use href="#i-network"/></svg>Torrent index</h2><span class="t-xs t-3">{{ total_label }} matching</span></div>
+      <div class="panel-b stack">
+        {% if !has_rows %}
+        <p class="t-sm t-2">No torrents match these filters. Import a .torrent or a magnet link to index metadata.</p>
+        {% else %}
+        <div class="tbl-wrap">
+          <table class="tbl">
+            <thead><tr><th>Name</th><th>Source</th><th>Kind</th><th class="num">Size</th><th class="num">Files</th><th>Availability</th><th>State</th></tr></thead>
+            <tbody>
+              {% for row in rows %}
+              <tr>
+                <td><a href="/torrents/{{ row.hash }}"><b>{{ row.name }}</b></a><span class="sub mono">{{ row.short }}{% if row.has_v2 %} · v2 {{ row.v2_short }}{% endif %}</span></td>
+                <td><span class="origin o-torrent">{{ row.source_label }}</span></td>
+                <td>{{ row.kind_label }}</td>
+                <td class="num">{{ row.size }}</td>
+                <td class="num">{{ row.file_count }}</td>
+                <td>{% call ui::meter(row.availability_pct, false) %}<span class="t-xs t-3">{{ row.availability_label }}</span></td>
+                <td>{% call ui::status(row.state_css, row.state_label) %}</td>
+              </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+        {% endif %}
+      </div>
+      <div class="panel-f">{{ total_label }} torrent(s). Availability is computed from verified file bytes in the blob store, not from peers.</div>
+    </section>
+  </div>
+</div>
+{% endblock %}

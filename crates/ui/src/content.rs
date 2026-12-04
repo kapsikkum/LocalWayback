@@ -1,4 +1,4 @@
-//! Content shard: git browsing, torrents, ingest and upload.
+//! Content shard: git browsing, ingest and upload.
 //!
 //! `router()` is the whole shard. It owns `ContentState` (fixtures today, a
 //! repository handle later) and every handler. Templates extend
@@ -27,10 +27,7 @@ use tower_http::set_header::SetResponseHeaderLayer;
 
 use serde::Serialize;
 
-use fixture_data::{
-    ContentState as Fixtures, GitRepo, Ingest, Issue, Pull, Releases, TorrentDetail, TorrentIndex,
-    Wiki,
-};
+use fixture_data::{ContentState as Fixtures, GitRepo, Ingest, Issue, Pull, Releases, Wiki};
 use localwayback_ia::{IaService, ItemRequest, repo as ia_repo, url_key_variants};
 use serde::Deserialize;
 
@@ -139,8 +136,6 @@ fn build(app: Option<Arc<AppState>>) -> Router {
             "/git/{source}/{owner}/{repo}/attachments/{id}",
             get(git_attachment),
         )
-        .route("/torrents", get(torrents))
-        .route("/torrents/{infohash}", get(torrent))
         .route("/web", get(web))
         .route("/web/{timestamp}/{*url}", get(web_replay))
         .route("/web/timemap/{url}", get(timemap))
@@ -1358,54 +1353,6 @@ async fn git_wiki(
         nav: "git",
         wiki: &state.data.wiki,
     })
-}
-
-// -------------------------------------------------------------------- torrents
-
-#[derive(Template)]
-#[template(path = "content/torrents.html")]
-struct TorrentsTmpl<'a> {
-    theme: &'static str,
-    nav: &'static str,
-    index: &'a TorrentIndex,
-}
-
-async fn torrents(
-    State(state): State<Arc<ContentState>>,
-    Extension(Theme(theme)): Extension<Theme>,
-) -> Response {
-    render(TorrentsTmpl {
-        theme,
-        nav: "torrents",
-        index: &state.data.index,
-    })
-}
-
-#[derive(Template)]
-#[template(path = "content/torrent.html")]
-struct TorrentTmpl<'a> {
-    theme: &'static str,
-    nav: &'static str,
-    t: &'a TorrentDetail,
-}
-
-async fn torrent(
-    State(state): State<Arc<ContentState>>,
-    Extension(Theme(theme)): Extension<Theme>,
-    Path(infohash): Path<String>,
-) -> Response {
-    match state.data.torrents.iter().find(|t| t.hash == infohash) {
-        Some(t) => render(TorrentTmpl {
-            theme,
-            nav: "torrents",
-            t,
-        }),
-        None => not_found(
-            theme,
-            "Torrent not indexed",
-            "No torrent with that info hash is in this archive.",
-        ),
-    }
 }
 
 // ---------------------------------------------------------- export and ingest

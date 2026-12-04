@@ -25,6 +25,7 @@ localwayback-export = { path = "../export" }
 localwayback-ingest = { path = "../ingest" }
 localwayback-preview = { path = "../preview" }
 localwayback-storage = { path = "../storage" }
+localwayback-torrent = { path = "../torrent" }
 localwayback-ui = { path = "../ui" }
 serde.workspace = true
 serde_json.workspace = true

@@ -23,6 +23,7 @@ localwayback-ingest = { path = "../ingest" }
 localwayback-ia = { path = "../ia" }
 localwayback-server = { path = "../server" }
 localwayback-storage = { path = "../storage" }
+localwayback-torrent = { path = "../torrent" }
 serde_json.workspace = true
 sqlx.workspace = true
 tokio.workspace = true

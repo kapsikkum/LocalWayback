@@ -1,0 +1,134 @@
+{% extends "base.html" %}
+{% import "partials/ui.html" as ui %}
+{% block title %}{{ t.name }} · Torrents · LocalWayback{% endblock %}
+{% block head %}<script src="/static/torrents.js" defer></script>{% endblock %}
+{% block content %}
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/">Browse</a><span class="sep-dot"></span><a href="/torrents">Torrents</a><span class="sep-dot"></span><span>{{ t.name }}</span></nav>
+<div class="page-head">
+  <div>
+    <h1 class="t-title">{{ t.name }}</h1>
+    <p class="lede"><span class="mono">{{ t.short }}</span> · {{ t.size }} · {{ t.file_count }} file(s) · {{ t.availability_label }}</p>
+  </div>
+  <div class="row">
+    <button type="button" class="btn" data-copy-magnet data-magnet="{{ t.magnet }}"><svg class="i"><use href="#i-copy"/></svg>Copy magnet</button>
+    {% if t.has_torrent %}<a class="btn btn-primary" href="{{ t.torrent_url }}"><svg class="i"><use href="#i-download"/></svg>Download .torrent</a>{% endif %}
+  </div>
+</div>
+
+{% if t.nothing_held %}
+<div class="alert s-info-box"><svg class="i"><use href="#i-info"/></svg>
+  <div><b>Content not archived.</b> This archive holds the .torrent metadata and its file list, not the payload bytes. Availability is truthfully 0% until a policy-gated fetch verifies and stores individual files.</div>
+</div>
+{% endif %}
+
+<div class="cols-aside">
+  <div class="stack">
+    <section class="panel">
+      <div class="panel-h"><h2><svg class="i"><use href="#i-file"/></svg>Files</h2><span class="t-xs t-3">{{ t.held_files }}</span></div>
+      <div class="panel-b stack">
+        {% if t.files.len() == 0 %}
+        <p class="t-sm t-2">No file list is indexed for this torrent yet. A magnet stays metadata-only until its info dictionary is resolved.</p>
+        {% else %}
+        <div class="tbl-wrap">
+          <table class="tbl">
+            <thead><tr><th class="num">#</th><th>File</th><th class="num">Size</th><th>State</th><th></th></tr></thead>
+            <tbody>
+              {% for file in t.files %}
+              <tr>
+                <td class="num"><span class="mono t-3">{{ file.idx }}</span></td>
+                <td><span class="mono">{{ file.path }}</span></td>
+                <td class="num">{{ file.size }}</td>
+                <td>{% call ui::status(file.state_css, file.state_label) %}</td>
+                <td>{% match file.download_url %}{% when Some with (url) %}<a class="btn btn-sm" href="{{ url }}"><svg class="i"><use href="#i-download"/></svg>Download</a>{% when None %}<span class="t-xs t-3">not archived</span>{% endmatch %}</td>
+              </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+        {% endif %}
+      </div>
+      <div class="panel-f">A file only gains a blob link after its pieces are verified and stored. Paths are sanitised relative paths from the info dictionary.</div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-h"><h2><svg class="i"><use href="#i-shield"/></svg>Download policy</h2></div>
+      <div class="panel-b stack">
+        <form method="post" action="/torrents/{{ t.hash }}/policy" class="row-wrap">
+          <label class="field"><span class="label-t">Payload fetch</span>
+            <select class="input" name="download_policy">
+              {% for policy in t.policies %}<option value="{{ policy.value }}"{% if policy.selected %} selected{% endif %}>{{ policy.label }}</option>{% endfor %}
+            </select>
+          </label>
+          <button class="btn btn-primary" type="submit">Save policy</button>
+        </form>
+        <p class="hint">Current policy: <span class="mono">{{ t.policy }}</span>. Metadata-only is the default. A policy change is recorded here; swarm fetching, web seeds and seeding are not implemented in this build.</p>
+      </div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-h"><h2><svg class="i"><use href="#i-info"/></svg>Overview</h2></div>
+      <div class="panel-b">
+        <dl class="kv">
+          <dt>info hash v1</dt><dd>{% call ui::hash(t.hash) %}</dd>
+          {% if t.has_v2 %}<dt>info hash v2</dt><dd>{% call ui::hash(t.v2) %}</dd>{% endif %}
+          <dt>source</dt><dd><span class="origin o-torrent">{{ t.source_label }}</span></dd>
+          {% if t.source_ref != "" %}<dt>source ref</dt><dd><span class="mono">{{ t.source_ref }}</span></dd>{% endif %}
+          <dt>state</dt><dd>{% call ui::status(t.state_css, t.state_label) %}</dd>
+          <dt>kind</dt><dd>{{ t.kind_label }}</dd>
+          <dt>size</dt><dd>{{ t.size }}</dd>
+          <dt>files</dt><dd>{{ t.file_count }}</dd>
+          <dt>piece length</dt><dd>{{ t.piece_length }}</dd>
+          <dt>private</dt><dd>{% if t.private %}yes{% else %}no{% endif %}</dd>
+          <dt>hybrid</dt><dd>{% if t.is_hybrid %}v1 + v2{% else %}single version{% endif %}</dd>
+          <dt>created by</dt><dd>{{ t.created_by }}</dd>
+          <dt>created</dt><dd>{{ t.creation_date }}</dd>
+          <dt>first seen</dt><dd>{{ t.first_seen }}</dd>
+          <dt>last seen</dt><dd>{{ t.last_seen }}</dd>
+          <dt>indexed</dt><dd>{{ t.indexed }}</dd>
+        </dl>
+        {% if t.comment != "" %}<p class="hint">{{ t.comment }}</p>{% endif %}
+      </div>
+    </section>
+  </div>
+
+  <aside class="stack">
+    <section class="panel">
+      <div class="panel-h"><h2><svg class="i"><use href="#i-hard-drive"/></svg>Availability</h2></div>
+      <div class="panel-b stack">
+        {% call ui::meter(t.availability_pct, false) %}
+        <p class="t-sm"><b>{{ t.availability_label }}</b></p>
+        <dl class="kv"><dt>bytes held</dt><dd>{{ t.bytes_held }}</dd><dt>files present</dt><dd>{{ t.held_files }}</dd></dl>
+        <p class="hint">There is no piece map and no peer list here, because this instance has not fetched any payload pieces. The meter is file bytes we actually hold.</p>
+      </div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-h"><h2><svg class="i"><use href="#i-network"/></svg>Trackers and web seeds</h2></div>
+      <div class="panel-b stack">
+        {% if t.trackers.len() == 0 %}<p class="t-sm t-2">No trackers in the metadata.</p>{% else %}
+        <div class="stack-sm t-sm">
+          {% for tracker in t.trackers %}<div><span class="mono">{{ tracker.url }}</span><span class="sub">tier {{ tracker.tier }} · {{ tracker.kind }}</span></div>{% endfor %}
+        </div>
+        {% endif %}
+        {% if t.webseeds.len() > 0 %}
+        <div class="panel-h"><h2>Web seeds</h2></div>
+        <div class="stack-sm t-sm">{% for webseed in t.webseeds %}<div class="mono">{{ webseed }}</div>{% endfor %}</div>
+        {% endif %}
+        <p class="hint">Trackers are shown as metadata only; this build does not scrape or contact them.</p>
+      </div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-h"><h2><svg class="i"><use href="#i-layers"/></svg>Sources</h2></div>
+      <div class="panel-b stack">
+        {% if t.sources.len() == 0 %}<p class="t-sm t-2">No source rows.</p>{% else %}
+        <div class="stack-sm t-sm">
+          {% for source in t.sources %}<div><span class="mono">{{ source.kind }}</span><span class="sub">{{ source.value }}</span><span class="sub">policy {{ source.policy }}</span></div>{% endfor %}
+        </div>
+        {% endif %}
+        <p class="hint">Duplicate info hashes merge sources here instead of downloading the same metadata again.</p>
+      </div>
+    </section>
+  </aside>
+</div>
+{% endblock %}

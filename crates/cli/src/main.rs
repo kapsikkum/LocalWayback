@@ -23,6 +23,7 @@ use localwayback_ingest::jobs::register_ingest_jobs;
 use localwayback_ingest::{ImportOptions, IngestService, import_dir};
 use localwayback_storage::StorageRouter;
 use localwayback_storage::jobs::{BlobGcHandler, register_storage_jobs};
+use localwayback_torrent::TorrentService;
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 use tracing_subscriber::EnvFilter;
@@ -65,6 +66,11 @@ enum Command {
     },
     /// Rebuild the full-text index from canonical tables.
     Reindex,
+    /// Torrent metadata archive (no swarm or DHT traffic).
+    Torrent {
+        #[command(subcommand)]
+        command: TorrentCommand,
+    },
     /// Upload maintenance.
     Upload {
         #[command(subcommand)]
@@ -293,6 +299,23 @@ enum ImportCommand {
 }
 
 #[derive(Debug, Subcommand)]
+enum TorrentCommand {
+    /// Index one .torrent file, a magnet URI, or an Internet Archive torrent.
+    Add {
+        /// Path to a .torrent file.
+        file: Option<PathBuf>,
+        /// Magnet URI to index (metadata-only until resolved).
+        #[arg(long, value_name = "URI")]
+        magnet: Option<String>,
+        /// Internet Archive identifier whose _archive.torrent should be fetched.
+        #[arg(long, value_name = "IDENTIFIER")]
+        ia: Option<String>,
+    },
+    /// Show the indexed metadata for one info hash.
+    Show { infohash: String },
+}
+
+#[derive(Debug, Subcommand)]
 enum UploadCommand {
     /// Expire stale upload sessions and remove their temp files.
     Sweep,
@@ -340,6 +363,14 @@ async fn run() -> Result<()> {
             }
         },
         Command::Reindex => reindex(cli.config.as_deref()).await,
+        Command::Torrent { command } => match command {
+            TorrentCommand::Add { file, magnet, ia } => {
+                torrent_add_cmd(cli.config.as_deref(), file, magnet, ia).await
+            }
+            TorrentCommand::Show { infohash } => {
+                torrent_show_cmd(cli.config.as_deref(), &infohash).await
+            }
+        },
         Command::Upload {
             command: UploadCommand::Sweep,
         } => upload_sweep(cli.config.as_deref()).await,
@@ -1443,6 +1474,92 @@ async fn import_dir_cmd(
     );
     if report.errors > 0 {
         bail!("{} file(s) failed to import", report.errors);
+    }
+    Ok(())
+}
+
+async fn torrent_add_cmd(
+    config_path: Option<&Path>,
+    file: Option<PathBuf>,
+    magnet: Option<String>,
+    ia: Option<String>,
+) -> Result<()> {
+    let choices = [file.is_some(), magnet.is_some(), ia.is_some()]
+        .into_iter()
+        .filter(|chosen| *chosen)
+        .count();
+    if choices != 1 {
+        bail!("torrent add needs exactly one of <file>, --magnet <uri> or --ia <identifier>");
+    }
+    let config = load_config(config_path)?;
+    prepare_dirs(&config)?;
+    let pool = open_pool(&config).await?;
+    let router = build_router(&config, &pool, None).await?;
+    let ingest = open_ingest(&config, &pool, router).await?;
+    let service = TorrentService::new(pool, ingest);
+
+    let result = if let Some(path) = file {
+        service.add_file(&path).await?
+    } else if let Some(uri) = magnet {
+        service.add_magnet(&uri).await?
+    } else if let Some(identifier) = ia {
+        service.add_ia(&identifier).await?
+    } else {
+        unreachable!("choice count was checked")
+    };
+
+    println!("info_hash: {}", result.info_hash);
+    if let Some(v2) = &result.info_hash_v2 {
+        println!("info_hash_v2: {v2}");
+    }
+    println!("name: {}", result.name);
+    println!("state: {}", result.state);
+    println!("files: {}", result.file_count);
+    println!("bytes: {}", result.total_bytes);
+    if let Some(blob) = &result.torrent_blob_hash {
+        println!("torrent_blob: {blob}");
+    }
+    if result.deduplicated {
+        println!("duplicate: existing info hash; sources and last_seen_at updated");
+    }
+    Ok(())
+}
+
+async fn torrent_show_cmd(config_path: Option<&Path>, infohash: &str) -> Result<()> {
+    let config = load_config(config_path)?;
+    let pool = open_pool(&config).await?;
+    let Some(detail) = localwayback_torrent::repo::detail(&pool, infohash).await? else {
+        bail!("torrent {infohash} is not indexed");
+    };
+    let t = &detail.torrent;
+    println!("name: {}", t.name);
+    println!("info_hash: {}", t.info_hash);
+    if let Some(v2) = &t.info_hash_v2 {
+        println!("info_hash_v2: {v2}");
+    }
+    println!("state: {}", t.state);
+    println!("source: {}{}", t.source, t.source_ref.as_deref().map(|v| format!(" ({v})")).unwrap_or_default());
+    println!("download_policy: {}", t.download_policy);
+    println!("files: {}", t.file_count);
+    println!("bytes: {}", t.total_bytes);
+    println!("bytes_held: {}", t.bytes_held);
+    if let Some(blob) = &t.torrent_blob_hash {
+        println!("torrent_blob: {blob}");
+    }
+    if let Some(magnet) = &t.magnet {
+        println!("magnet: {magnet}");
+    }
+    for file in &detail.files {
+        println!("file {} {} {} {}", file.idx, file.state, file.size_bytes, file.path);
+    }
+    for tracker in &detail.trackers {
+        println!("tracker {} tier={} {}", tracker.kind, tracker.tier, tracker.url);
+    }
+    for webseed in &detail.webseeds {
+        println!("webseed {}", webseed.url);
+    }
+    for source in &detail.sources {
+        println!("source_row {} {} policy={}", source.kind, source.value, source.policy);
     }
     Ok(())
 }

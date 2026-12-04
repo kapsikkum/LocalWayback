@@ -9,6 +9,7 @@ pub mod auth;
 pub mod content;
 pub mod fixtures;
 pub mod routes;
+pub mod torrents;
 pub mod upload;
 pub mod view;
 pub mod web;
@@ -24,6 +25,7 @@ pub use routes::fallback;
 /// Build the HTML router. Callers mount this beside the JSON API.
 pub fn router(state: Arc<AppState>) -> Router {
     routes::router()
+        .merge(torrents::router())
         .with_state(state.clone())
         .merge(auth::router().with_state(state.clone()))
         .merge(admin::router(state.clone()))
