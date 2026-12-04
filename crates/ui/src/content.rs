@@ -120,6 +120,7 @@ pub fn router_with_state(app: Arc<AppState>) -> Router {
 
 fn with_state(state: Arc<ContentState>) -> Router {
     Router::new()
+        .route("/git", get(git_index))
         .route("/git/{source}/{owner}/{repo}", get(git_repo))
         .route(
             "/git/{source}/{owner}/{repo}/issues/{number}",
@@ -403,6 +404,56 @@ struct LiveGitRepoTmpl<'a> {
     theme: &'static str,
     nav: &'static str,
     repo: &'a LiveGitRepo,
+}
+
+#[derive(serde::Serialize)]
+struct GitIndexRow {
+    source_name: String,
+    source_kind: String,
+    owner: String,
+    name: String,
+    description: String,
+    head: String,
+    last_fetch: Option<i64>,
+}
+
+#[derive(Template)]
+#[template(path = "content/git_index.html")]
+struct GitIndexTmpl<'a> {
+    theme: &'static str,
+    nav: &'static str,
+    repos: &'a [GitIndexRow],
+}
+
+async fn git_index(
+    State(state): State<Arc<ContentState>>,
+    Extension(Theme(theme)): Extension<Theme>,
+) -> Response {
+    let mut rows = Vec::new();
+    if let Some(app) = state.app() {
+        if let Ok(repos) = git_store::list_repos(&app.pool).await {
+            rows = repos
+                .into_iter()
+                .map(|repo| GitIndexRow {
+                    source_name: repo.source_name,
+                    source_kind: repo.source_kind,
+                    owner: repo.owner,
+                    name: repo.name,
+                    description: repo.description.unwrap_or_default(),
+                    head: repo
+                        .last_commit_sha
+                        .map(|sha| sha.chars().take(8).collect())
+                        .unwrap_or_default(),
+                    last_fetch: repo.last_fetch_at,
+                })
+                .collect();
+        }
+    }
+    render(GitIndexTmpl {
+        theme,
+        nav: "git",
+        repos: &rows,
+    })
 }
 
 #[derive(Template)]

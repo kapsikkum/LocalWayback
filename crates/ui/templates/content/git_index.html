@@ -1,0 +1,42 @@
+{% extends "base.html" %}
+{% block title %}Git repositories · LocalWayback{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1 class="t-title">Git repositories</h1>
+    <p class="lede">Mirrored repositories and their archived issues. A mirror is a bare clone plus content-addressed bundles; issues are stored as raw provider payloads with a rendered snapshot.</p>
+  </div>
+  <div class="row"><a class="btn" href="/ingest">Add a repository</a></div>
+</div>
+
+{% if repos.len() == 0 %}
+<section class="panel">
+  <div class="panel-h"><h2>No repositories yet</h2></div>
+  <div class="panel-b">
+    <p class="t-2">Nothing is mirrored on this instance. Register a remote with
+      <span class="mono">localwayback git add &lt;url&gt; --source &lt;name&gt;</span>, or schedule the
+      <span class="mono">git_repo_sync</span> job.</p>
+  </div>
+</section>
+{% else %}
+<section class="panel">
+  <div class="panel-h"><h2>Mirrored</h2><span class="t-xs t-3">{{ repos.len() }} repositories</span></div>
+  <div class="tbl-wrap">
+    <table class="tbl">
+      <thead><tr><th>Repository</th><th>Source</th><th>Head</th><th>Last fetch</th></tr></thead>
+      <tbody>
+      {% for repo in repos %}
+        <tr>
+          <td><a href="/git/{{ repo.source_name }}/{{ repo.owner }}/{{ repo.name }}"><b>{{ repo.owner }}/{{ repo.name }}</b></a>
+            {% if !repo.description.is_empty() %}<span class="sub">{{ repo.description }}</span>{% endif %}</td>
+          <td><span class="mono">{{ repo.source_kind }}</span></td>
+          <td><span class="sha">{{ repo.head }}</span></td>
+          <td class="t-3">{% if let Some(ts) = repo.last_fetch %}<span class="mono">{{ ts }}</span>{% else %}never{% endif %}</td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+{% endif %}
+{% endblock %}

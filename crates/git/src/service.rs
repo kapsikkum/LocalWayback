@@ -755,9 +755,7 @@ fn attachment_urls(body: &str) -> Vec<String> {
             continue;
         }
         let end = tail
-            .find(|ch: char| {
-                ch.is_whitespace() || matches!(ch, ')' | ']' | '>' | '"' | '\'' | '<')
-            })
+            .find(|ch: char| ch.is_whitespace() || matches!(ch, ')' | ']' | '>' | '"' | '\'' | '<'))
             .unwrap_or(tail.len());
         let url = &tail[..end];
         if is_attachment_url(url) && !urls.iter().any(|existing| existing == url) {

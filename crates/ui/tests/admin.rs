@@ -41,6 +41,7 @@ const CORE_HREFS: &[&str] = &[
     "/",
     "/web",
     "/web/",
+    "/git",
     "/git/",
     "/torrents",
     "/ingest",

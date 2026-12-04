@@ -91,6 +91,7 @@ enum Command {
     Token {
         #[command(subcommand)]
         command: TokenCommand,
+    },
     /// Mirror repositories and archive their issues and pull requests.
     Git {
         #[command(subcommand)]
