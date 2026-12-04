@@ -44,11 +44,10 @@ pub async fn block_tx(
 }
 
 pub async fn is_blocked(pool: &SqlitePool, blake3_hex: &str) -> Result<bool> {
-    let found: Option<i64> =
-        sqlx::query_scalar("SELECT 1 FROM blocked_blobs WHERE blake3_hex = ?")
-            .bind(blake3_hex)
-            .fetch_optional(pool)
-            .await?;
+    let found: Option<i64> = sqlx::query_scalar("SELECT 1 FROM blocked_blobs WHERE blake3_hex = ?")
+        .bind(blake3_hex)
+        .fetch_optional(pool)
+        .await?;
     Ok(found.is_some())
 }
 

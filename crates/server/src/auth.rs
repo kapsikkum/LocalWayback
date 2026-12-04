@@ -45,7 +45,9 @@ pub async fn middleware(
     next: Next,
 ) -> Response {
     let path = request.uri().path().to_string();
-    let api = path.starts_with("/api/");
+    // /oai is a machine-readable metadata surface and accepts bearer tokens
+    // like the JSON API; ordinary HTML routes use the session cookie.
+    let api = path.starts_with("/api/") || path == "/oai" || path == "/metrics";
     let method = request.method().clone();
     let headers = request.headers().clone();
 
@@ -678,10 +680,7 @@ mod tests {
             assert_eq!(need_for(path, &Method::GET), Need::Read, "{path}");
         }
         // The item itself is editable by its uploader; the handler checks owner.
-        assert_eq!(
-            need_for("/api/v1/items/01ABC", &Method::PATCH),
-            Need::Write
-        );
+        assert_eq!(need_for("/api/v1/items/01ABC", &Method::PATCH), Need::Write);
         assert_eq!(
             need_for("/api/v1/items/01ABC", &Method::DELETE),
             Need::Write

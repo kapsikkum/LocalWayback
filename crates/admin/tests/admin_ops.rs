@@ -414,7 +414,13 @@ async fn applying_a_takedown_blocks_the_blob_until_an_admin_unblocks_it() {
     assert_eq!(listed["blocked"][0]["blake3_hex"], hash.as_str());
     assert_eq!(listed["blocked"][0]["takedown_id"], takedown_id.as_str());
 
-    let (status, _) = request(&app, "DELETE", "/api/v1/admin/blocked-blobs/not-a-hash", None).await;
+    let (status, _) = request(
+        &app,
+        "DELETE",
+        "/api/v1/admin/blocked-blobs/not-a-hash",
+        None,
+    )
+    .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     let (status, body) = request(
         &app,

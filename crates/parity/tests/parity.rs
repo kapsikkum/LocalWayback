@@ -469,7 +469,10 @@ async fn delete_keeps_a_shard_blob_that_a_web_capture_still_uses() {
         .expect("delete");
 
     assert!(
-        blobs::get(&env.pool, &shared).await.expect("lookup").is_some(),
+        blobs::get(&env.pool, &shared)
+            .await
+            .expect("lookup")
+            .is_some(),
         "a blob another table references is not released"
     );
     assert!(

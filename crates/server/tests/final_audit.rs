@@ -39,7 +39,7 @@ async fn fixture(public_read: bool) -> Fixture {
 
     let mut config = Config::default();
     config.auth.enabled = true;
-    config.auth.public_read = public_read;
+    config.server.public_read = public_read;
     config.server.base_url = "http://archive.test".to_string();
     config.storage.data_dir = dir.path().join("data");
     config.storage.tiers[0].root = Some(dir.path().join("hot"));
@@ -78,7 +78,12 @@ async fn fixture(public_read: bool) -> Fixture {
 }
 
 /// Create a user and return `(user id, bearer token)`.
-async fn user_with_token(state: &AppState, name: &str, role: &str, scope: &str) -> (String, String) {
+async fn user_with_token(
+    state: &AppState,
+    name: &str,
+    role: &str,
+    scope: &str,
+) -> (String, String) {
     let hash = hash_password(PASSWORD).expect("hash").into_string();
     let id = users::create(&state.pool, name, Some(&hash), role)
         .await
@@ -133,7 +138,10 @@ async fn json_call(
         Body::from(payload.to_string()),
     )
     .await;
-    (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
 }
 
 async fn direct_upload(
@@ -155,7 +163,10 @@ async fn direct_upload(
         Body::from(body),
     )
     .await;
-    (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
 }
 
 #[tokio::test]
@@ -177,12 +188,42 @@ async fn uploader_edits_only_their_own_items() {
     );
 
     let uri = format!("/api/v1/items/{item}");
-    let (status, _) = json_call(&fixture.app, "PATCH", &uri, Some(&up2), json!({"title": "x"})).await;
-    assert_eq!(status, StatusCode::FORBIDDEN, "another uploader cannot edit");
-    let (status, _, _) = call(&fixture.app, "DELETE", &uri, Some(&up2), None, Body::empty()).await;
-    assert_eq!(status, StatusCode::FORBIDDEN, "another uploader cannot delete");
+    let (status, _) = json_call(
+        &fixture.app,
+        "PATCH",
+        &uri,
+        Some(&up2),
+        json!({"title": "x"}),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "another uploader cannot edit"
+    );
+    let (status, _, _) = call(
+        &fixture.app,
+        "DELETE",
+        &uri,
+        Some(&up2),
+        None,
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "another uploader cannot delete"
+    );
 
-    let (status, body) = json_call(&fixture.app, "PATCH", &uri, Some(&up1), json!({"title": "renamed"})).await;
+    let (status, body) = json_call(
+        &fixture.app,
+        "PATCH",
+        &uri,
+        Some(&up1),
+        json!({"title": "renamed"}),
+    )
+    .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["title"], "renamed");
 
@@ -195,12 +236,31 @@ async fn uploader_edits_only_their_own_items() {
         Body::empty(),
     )
     .await;
-    assert_eq!(status, StatusCode::FORBIDDEN, "pinning stays a curator action");
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "pinning stays a curator action"
+    );
 
-    let (status, _) = json_call(&fixture.app, "PATCH", &uri, Some(&curator), json!({"title": "curated"})).await;
+    let (status, _) = json_call(
+        &fixture.app,
+        "PATCH",
+        &uri,
+        Some(&curator),
+        json!({"title": "curated"}),
+    )
+    .await;
     assert_eq!(status, StatusCode::OK, "a curator edits any item");
 
-    let (status, _, _) = call(&fixture.app, "DELETE", &uri, Some(&up1), None, Body::empty()).await;
+    let (status, _, _) = call(
+        &fixture.app,
+        "DELETE",
+        &uri,
+        Some(&up1),
+        None,
+        Body::empty(),
+    )
+    .await;
     assert_eq!(status, StatusCode::NO_CONTENT, "the owner may delete");
     let (status, _, _) = call(&fixture.app, "GET", &uri, Some(&up1), None, Body::empty()).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
@@ -220,9 +280,23 @@ async fn uploader_edits_only_their_own_items() {
         .expect("ingest")
         .item_id;
     let uri = format!("/api/v1/items/{orphan}");
-    let (status, _) = json_call(&fixture.app, "PATCH", &uri, Some(&up1), json!({"title": "x"})).await;
+    let (status, _) = json_call(
+        &fixture.app,
+        "PATCH",
+        &uri,
+        Some(&up1),
+        json!({"title": "x"}),
+    )
+    .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
-    let (status, _) = json_call(&fixture.app, "PATCH", &uri, Some(&curator), json!({"title": "ok"})).await;
+    let (status, _) = json_call(
+        &fixture.app,
+        "PATCH",
+        &uri,
+        Some(&curator),
+        json!({"title": "ok"}),
+    )
+    .await;
     assert_eq!(status, StatusCode::OK);
 }
 
@@ -263,15 +337,48 @@ async fn oai_metrics_and_openapi_follow_access_rules() {
 
     for uri in ["/oai?verb=Identify", "/api/v1/openapi.json", "/metrics"] {
         let (status, _, _) = call(&fixture.app, "GET", uri, None, None, Body::empty()).await;
-        assert_eq!(status, StatusCode::UNAUTHORIZED, "{uri} needs sign-in when public_read = false");
+        assert_eq!(
+            status,
+            StatusCode::UNAUTHORIZED,
+            "{uri} needs sign-in when public_read = false"
+        );
     }
-    let (status, _, body) = call(&fixture.app, "GET", "/oai?verb=Identify", Some(&reader), None, Body::empty()).await;
-    assert_eq!(status, StatusCode::OK);
+    let (status, _, body) = call(
+        &fixture.app,
+        "GET",
+        "/oai?verb=Identify",
+        Some(&reader),
+        None,
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "body={}",
+        String::from_utf8_lossy(&body)
+    );
     assert!(String::from_utf8_lossy(&body).contains("<Identify>"));
 
-    let (status, _, _) = call(&fixture.app, "GET", "/metrics", Some(&reader), None, Body::empty()).await;
+    let (status, _, _) = call(
+        &fixture.app,
+        "GET",
+        "/metrics",
+        Some(&reader),
+        None,
+        Body::empty(),
+    )
+    .await;
     assert_eq!(status, StatusCode::FORBIDDEN, "metrics need an admin");
-    let (status, _, _) = call(&fixture.app, "GET", "/metrics", Some(&admin), None, Body::empty()).await;
+    let (status, _, _) = call(
+        &fixture.app,
+        "GET",
+        "/metrics",
+        Some(&admin),
+        None,
+        Body::empty(),
+    )
+    .await;
     assert_eq!(status, StatusCode::OK);
 
     let (status, headers, body) = call(
@@ -285,7 +392,9 @@ async fn oai_metrics_and_openapi_follow_access_rules() {
     .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
-        headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()),
+        headers
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok()),
         Some("application/json")
     );
     let doc: Value = serde_json::from_slice(&body).expect("json");
@@ -301,10 +410,20 @@ async fn signed_in_json_and_html_are_never_stored_by_caches() {
     let (_, token) = user_with_token(&fixture.state, "viewer", "viewer", "read").await;
     let (_, admin) = user_with_token(&fixture.state, "root", "admin", "admin").await;
 
-    let (status, headers, _) = call(&fixture.app, "GET", "/api/v1/items", Some(&token), None, Body::empty()).await;
+    let (status, headers, _) = call(
+        &fixture.app,
+        "GET",
+        "/api/v1/items",
+        Some(&token),
+        None,
+        Body::empty(),
+    )
+    .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
-        headers.get(header::CACHE_CONTROL).and_then(|v| v.to_str().ok()),
+        headers
+            .get(header::CACHE_CONTROL)
+            .and_then(|v| v.to_str().ok()),
         Some("no-store")
     );
 
@@ -320,7 +439,9 @@ async fn signed_in_json_and_html_are_never_stored_by_caches() {
     .await;
     assert_eq!(status, StatusCode::CREATED);
     assert_eq!(
-        headers.get(header::CACHE_CONTROL).and_then(|v| v.to_str().ok()),
+        headers
+            .get(header::CACHE_CONTROL)
+            .and_then(|v| v.to_str().ok()),
         Some("no-store"),
         "the response carrying a raw token must not be cacheable"
     );

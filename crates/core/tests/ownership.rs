@@ -32,7 +32,9 @@ async fn created_by_is_set_once_and_defaults_to_none() {
     let id = items::insert(&pool, &item).await.expect("insert");
 
     assert_eq!(items::created_by(&pool, &id).await.expect("owner"), None);
-    items::set_created_by(&pool, &id, &first).await.expect("set");
+    items::set_created_by(&pool, &id, &first)
+        .await
+        .expect("set");
     items::set_created_by(&pool, &id, &second)
         .await
         .expect("second call is a no-op");
@@ -53,7 +55,11 @@ async fn created_by_is_set_once_and_defaults_to_none() {
 async fn blocked_blobs_block_list_and_unblock() {
     let (_dir, pool) = pool().await;
     let hash = "a".repeat(64);
-    assert!(!blocked_blobs::is_blocked(&pool, &hash).await.expect("check"));
+    assert!(
+        !blocked_blobs::is_blocked(&pool, &hash)
+            .await
+            .expect("check")
+    );
 
     let mut tx = pool.begin().await.expect("tx");
     blocked_blobs::block_tx(&mut tx, &hash, "notice one", Some("td-1"), "alice")
@@ -64,7 +70,11 @@ async fn blocked_blobs_block_list_and_unblock() {
         .expect("re-block keeps the first row");
     tx.commit().await.expect("commit");
 
-    assert!(blocked_blobs::is_blocked(&pool, &hash).await.expect("check"));
+    assert!(
+        blocked_blobs::is_blocked(&pool, &hash)
+            .await
+            .expect("check")
+    );
     let rows = blocked_blobs::list(&pool, 10).await.expect("list");
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].reason, "notice one");
@@ -73,5 +83,9 @@ async fn blocked_blobs_block_list_and_unblock() {
 
     assert!(blocked_blobs::unblock(&pool, &hash).await.expect("unblock"));
     assert!(!blocked_blobs::unblock(&pool, &hash).await.expect("again"));
-    assert!(!blocked_blobs::is_blocked(&pool, &hash).await.expect("check"));
+    assert!(
+        !blocked_blobs::is_blocked(&pool, &hash)
+            .await
+            .expect("check")
+    );
 }

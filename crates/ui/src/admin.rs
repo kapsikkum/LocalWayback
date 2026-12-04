@@ -1372,7 +1372,11 @@ fn error_response(err: AdminError) -> Response {
         nav: "admin",
         active: "overview",
         heading: heading.to_string(),
-        status: format!("{} {}", status.as_u16(), status.canonical_reason().unwrap_or("")),
+        status: format!(
+            "{} {}",
+            status.as_u16(),
+            status.canonical_reason().unwrap_or("")
+        ),
         message: message.clone(),
     };
     match page.render() {

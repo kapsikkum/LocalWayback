@@ -636,7 +636,10 @@ async fn failed_admin_forms_render_the_console_with_a_way_back() {
     )
     .await;
     assert_eq!(status, StatusCode::CONFLICT);
-    assert!(body.contains("<!doctype html>"), "error keeps the page chrome");
+    assert!(
+        body.contains("<!doctype html>"),
+        "error keeps the page chrome"
+    );
     assert!(body.contains("Skip to content"));
     assert!(body.contains("cannot disable or demote the last enabled admin"));
     assert!(body.contains("data-history-back"), "a back link is offered");

@@ -335,7 +335,9 @@ async fn control_characters_in_titles_cannot_break_the_xml() {
     let (status, body, _) = get(&fixture.app, "/oai?verb=ListRecords&metadataPrefix=oai_dc").await;
     assert_eq!(status, StatusCode::OK);
     assert!(
-        !body.chars().any(|c| (c as u32) < 0x20 && !matches!(c, '\t' | '\n' | '\r')),
+        !body
+            .chars()
+            .any(|c| (c as u32) < 0x20 && !matches!(c, '\t' | '\n' | '\r')),
         "no XML-invalid control characters in the response"
     );
     assert!(body.contains("badtitle  &amp; &lt;x&gt;"), "{body}");
@@ -346,7 +348,11 @@ async fn control_characters_in_titles_cannot_break_the_xml() {
         "/oai?verb=ListRecords&metadataPrefix=localwayback",
     )
     .await;
-    assert!(!body.chars().any(|c| (c as u32) < 0x20 && !matches!(c, '\t' | '\n' | '\r')));
+    assert!(
+        !body
+            .chars()
+            .any(|c| (c as u32) < 0x20 && !matches!(c, '\t' | '\n' | '\r'))
+    );
 }
 
 fn forged_token(set: Option<&str>, prefix: &str) -> String {

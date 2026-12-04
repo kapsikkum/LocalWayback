@@ -23,7 +23,9 @@ pub enum IngestError {
     #[error("upload quota exceeded: {0}")]
     QuotaExceeded(String),
 
-    #[error("content {0} was taken down and is blocked; an admin must unblock it before it can be ingested again")]
+    #[error(
+        "content {0} was taken down and is blocked; an admin must unblock it before it can be ingested again"
+    )]
     BlockedBlob(String),
 
     #[error("too many open uploads: {0}")]

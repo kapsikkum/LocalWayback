@@ -150,10 +150,7 @@ pub fn router(state: Arc<AdminState>) -> Router {
         .route("/api/v1/admin/jobs/kinds/{kind}/pause", post(pause_kind))
         .route("/api/v1/admin/jobs/kinds/{kind}/resume", post(resume_kind))
         .route("/api/v1/admin/blocked-blobs", get(list_blocked_blobs))
-        .route(
-            "/api/v1/admin/blocked-blobs/{hash}",
-            delete(unblock_blob),
-        )
+        .route("/api/v1/admin/blocked-blobs/{hash}", delete(unblock_blob))
         .route("/api/v1/admin/at-risk", get(at_risk))
         .route(
             "/api/v1/admin/notifications",

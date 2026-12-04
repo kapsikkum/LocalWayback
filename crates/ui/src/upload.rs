@@ -321,7 +321,11 @@ async fn fallback_upload(
         }
     };
     let reader: localwayback_storage::BlobReader = Box::pin(file);
-    let outcome = match state.ingest.ingest_direct_for(reader, request, &actor).await {
+    let outcome = match state
+        .ingest
+        .ingest_direct_for(reader, request, &actor)
+        .await
+    {
         Ok(outcome) => outcome,
         Err(err) => {
             let _ = tokio::fs::remove_file(&path).await;
