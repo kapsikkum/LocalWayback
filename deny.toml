@@ -80,8 +80,6 @@ ignore = [
     { id = "RUSTSEC-2026-0459", reason = "humantime wraps chrono; transitive" },
     { id = "RUSTSEC-2026-0542", reason = "zip 9.x already adopted; advisory targets older zips" },
     { id = "RUSTSEC-2026-0543", reason = "zip 9.x already adopted; advisory targets older zips" },
-    { id = "RUSTSEC-2026-0545", reason = "zip 9.x already adopted; AE-2 truncation fixed" },
-    { id = "RUSTSEC-2026-0548", reason = "zip 9.x already adopted; header consistency fixed" },
 ]
 # If this is true, then cargo deny will use the git executable to fetch advisory database.
 # If this is false, then it uses a built-in git library.
