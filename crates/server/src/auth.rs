@@ -295,6 +295,11 @@ fn need_for(path: &str, method: &Method) -> Need {
     if path.starts_with("/api/v1/saved-searches") {
         return Need::Auth;
     }
+    // Metrics can reveal storage topology and job counts; require an admin
+    // session/token instead of leaving them world-readable on a public bind.
+    if path == "/metrics" {
+        return Need::Admin;
+    }
     if is_mutation(method) {
         return Need::Write;
     }

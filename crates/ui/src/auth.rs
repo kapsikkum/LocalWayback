@@ -179,7 +179,7 @@ async fn login_submit(
         ),
         Err(err) => {
             // Never include the supplied password or a hash in the response.
-            tracing::info!(error = %err, user = %form.username, "login failed");
+            tracing::info!(error = %err, "login failed");
             login_view(
                 &headers,
                 &next,

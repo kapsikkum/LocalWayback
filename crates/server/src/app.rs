@@ -124,7 +124,6 @@ async fn readyz(State(state): State<Arc<AppState>>) -> Response {
                 "healthy": tier.healthy,
                 "writable": tier.writable,
                 "readable": tier.readable,
-                "error": tier.error,
             })
         })
         .collect();
