@@ -19,7 +19,7 @@
 <div class="panel-b stack">
 <form class="stack" method="post" action="/ingest/ia" id="ia-form">
 <div class="grid-3">
-<div class="field"><label class="label-t" for="ia-item">IA identifier</label><input class="input mono" id="ia-item" name="item" value="{% match panel %}{% when Some with (panel) %}{{ panel.identifier }}{% when None %}gratefuldead1977-05-08{% endmatch %}" placeholder="gratefuldead1977-05-08"></div>
+<div class="field"><label class="label-t" for="ia-item">IA identifier</label><input class="input mono" id="ia-item" name="item" value="{% match panel %}{% when Some with (panel) %}{{ panel.identifier }}{% when None %}{% endmatch %}" placeholder="identifier"></div>
 <div class="field"><label class="label-t" for="ia-collection">Collection (slug)</label><input class="input mono" id="ia-collection" name="collection" value="{% match panel %}{% when Some with (panel) %}{{ panel.collection }}{% when None %}{% endmatch %}" placeholder="dead-tapes"></div>
 <div class="field"><label class="label-t" for="ia-files">File globs</label><input class="input mono" id="ia-files" name="files" value="*.flac,*.txt,*.pdf" placeholder="*.flac,*.txt"></div>
 </div>
@@ -59,32 +59,7 @@
 <div class="spread"><span class="t-sm t-2">{{ panel.file_count }} file(s) · {{ panel.total_bytes }} · {{ panel.skipped }} skipped</span><span class="t-xs t-3">Origin will be <span class="mono">ia_item</span>.</span></div>
 {% endif %}
 {% when None %}
-<b>Dry run (sample)</b>
-<div class="tbl-wrap">
-<table class="tbl">
-<thead>
-<tr>
-<th>Item</th>
-<th>Files selected</th>
-<th class="num">Bytes</th>
-<th>Torrent</th>
-<th>Verify</th>
-</tr>
-</thead>
-<tbody>
-{% for r in ingest.ia_rows %}
-<tr>
-<td>{{ r.item }}</td>
-<td>{{ r.files }}</td>
-<td class="num">{{ r.bytes }}</td>
-<td>{{ r.torrent }}</td>
-<td>{% call ui::status(r.verify_kind, r.verify_label) %}</td>
-</tr>
-{% endfor %}
-</tbody>
-</table>
-</div>
-<span class="t-sm t-2">Enter an identifier and run a dry run to see the real file plan.</span>
+<p class="hint">Enter an identifier and run a dry run to fetch its metadata and see the real file plan.</p>
 {% endmatch %}
 </div>
 <div class="panel-f">Origin is set to <span class="mono">ia_item</span> at ingest and cannot be edited by users.</div>
@@ -125,31 +100,7 @@
 <div>Fetching payload is opt-in and off by default on public instances. The hash blocklist is checked before anything is stored.</div>
 </div>
 <div class="hr"></div>
-<b>Dry run</b>
-<div class="tbl-wrap">
-<table class="tbl">
-<thead>
-<tr>
-<th>Magnet</th>
-<th>Name</th>
-<th class="num">Size</th>
-<th>Already in archive</th>
-<th>Action</th>
-</tr>
-</thead>
-<tbody>
-{% for r in ingest.torrent_rows %}
-<tr>
-<td><span class="mono">{{ r.short }}</span></td>
-<td>{{ r.name }}</td>
-<td class="num">{{ r.size }}</td>
-<td>{{ r.have }}</td>
-<td>{% call ui::status(r.action_kind, r.action_label) %}</td>
-</tr>
-{% endfor %}
-</tbody>
-</table>
-</div>
+<p class="hint">Dry-run rows appear here after you submit a magnet or a <span class="mono">.torrent</span> file. Nothing is fetched while torrent support is off.</p>
 </div>
 </section>
 {% endif %}
@@ -158,34 +109,10 @@
 <h2><svg class="i"><use href="#i-folder"/></svg>Folder on disk</h2>
 </div>
 <div class="panel-b stack">
-<div class="grid-3">
-<div class="field"><label class="label-t">Path</label><input class="input mono" value="/mnt/incoming/stafford-zines"></div>
-<div class="field"><label class="label-t">Collection</label><select class="select"><option>Local history</option></select></div>
-<div class="field"><label class="label-t">Tags</label><input class="input" value="project:stafford, scan:2026"></div>
+<p class="hint">Folder import is a CLI operation on this instance. It walks the tree, respects <span class="mono">.gitignore</span>/<span class="mono">.ignore</span>, skips symlinks, and shows the same dry-run plan before writing.</p>
+<pre class="code-block mono">localwayback import dir /path/to/folder --collection local-history --dry-run</pre>
+<p class="hint">Drop <span class="mono">--dry-run</span> to import for real.</p>
 </div>
-<div class="tbl-wrap">
-<table class="tbl">
-<thead>
-<tr>
-<th>Outcome</th>
-<th class="num">Files</th>
-<th>Bytes</th>
-</tr>
-</thead>
-<tbody>
-{% for r in ingest.folder_rows %}
-<tr>
-<td>{% call ui::status(r.kind, r.label) %}</td>
-<td class="num">{{ r.files }}</td>
-<td>{{ r.bytes }}</td>
-</tr>
-{% endfor %}
-</tbody>
-</table>
-</div>
-<div class="spread"><span class="t-sm t-2">504 files walked · ignore file respected · 412 items would be created</span><a class="btn btn-primary" href="#">Import 412 items</a></div>
-</div>
-<div class="panel-f">Duplicates are matched by BLAKE3 before anything is written. The 3 oversized files are listed, not silently skipped.</div>
 </section>
 </div>
 {% endblock %}

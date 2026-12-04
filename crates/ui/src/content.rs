@@ -28,7 +28,7 @@ use tower_http::set_header::SetResponseHeaderLayer;
 
 use serde::Serialize;
 
-use fixture_data::{ContentState as Fixtures, GitRepo, Ingest, Issue, Pull, Releases, Wiki};
+use fixture_data::{ContentState as Fixtures, GitRepo, Issue, Pull, Releases, Wiki};
 use localwayback_ia::{IaService, ItemRequest, repo as ia_repo, url_key_variants};
 use serde::Deserialize;
 
@@ -1606,16 +1606,14 @@ struct IngestQuery {
 
 #[derive(Template)]
 #[template(path = "content/ingest.html")]
-struct IngestTmpl<'a> {
+struct IngestTmpl {
     theme: &'static str,
     nav: &'static str,
-    ingest: &'a Ingest,
     panel: Option<IaPanel>,
     torrents_enabled: bool,
 }
 
 async fn ingest(
-    State(state): State<Arc<ContentState>>,
     Extension(Theme(theme)): Extension<Theme>,
     app: Option<Extension<Arc<AppState>>>,
     Query(query): Query<IngestQuery>,
@@ -1684,7 +1682,6 @@ async fn ingest(
     render(IngestTmpl {
         theme,
         nav: "ingest",
-        ingest: &state.data.ingest,
         panel,
         torrents_enabled,
     })
