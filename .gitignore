@@ -1,0 +1,30 @@
+# build
+/target/
+**/target/
+*.rs.bk
+
+# local runtime data (PLAN §15.1)
+/data/
+*.db
+*.db-wal
+*.db-shm
+/localwayback.db*
+/uploads/
+/derived/
+/quarantine/
+/backups/
+/logs/
+
+# config & secrets
+.env
+.env.*
+config.toml
+!config.example.toml
+*.key
+*.pem
+
+# editor / OS
+.DS_Store
+.idea/
+.vscode/
+*.swp
