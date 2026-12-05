@@ -25,6 +25,8 @@ use crate::repo::CaptureRecord;
 
 /// Hard ceiling for a WARC container read before a single record is sliced.
 const MAX_WARC_CONTAINER_BYTES: u64 = 512 * 1024 * 1024;
+/// Bounded room for the `WARC/1.1` header in front of a record block.
+const MAX_WARC_HEADER_BYTES: usize = 64 * 1024;
 /// Hard ceiling for a decoded response body, before the per-capture cap is
 /// applied. Prevents a small gzip bomb from exhausting memory.
 const MAX_DECODED_BYTES: u64 = 256 * 1024 * 1024;
@@ -426,30 +428,52 @@ pub async fn load_payload(
     Ok(payload)
 }
 
+/// Read the HTTP block of a WARC record. `offset` points at the `WARC/1.1`
+/// line (the value both the IA importer and the crawler store) and `length` is
+/// the record's `Content-Length`. The WARC header is skipped here, so replay
+/// parses the original HTTP response rather than the WARC envelope.
 fn extract_warc_record(bytes: &[u8], offset: u64, length: u64) -> Result<Vec<u8>> {
     let length = usize::try_from(length)
         .map_err(|_| IaError::Warc("record length does not fit this platform".to_string()))?;
-    if bytes.starts_with(&[0x1f, 0x8b]) {
+    let window_len = length.saturating_add(MAX_WARC_HEADER_BYTES);
+    let window: Vec<u8> = if bytes.starts_with(&[0x1f, 0x8b]) {
         let mut decoder = flate2::read::MultiGzDecoder::new(bytes);
         let mut sink = std::io::sink();
         std::io::copy(&mut decoder.by_ref().take(offset), &mut sink)?;
-        let mut record = Vec::new();
-        decoder.take(length as u64).read_to_end(&mut record)?;
-        if record.len() != length {
-            return Err(IaError::Warc(format!(
-                "truncated WARC record: wanted {length} bytes, got {}",
-                record.len()
-            )));
-        }
-        return Ok(record);
-    }
-    let offset = usize::try_from(offset)
-        .map_err(|_| IaError::Warc("record offset does not fit this platform".to_string()))?;
-    let end = offset.saturating_add(length);
-    bytes
-        .get(offset..end)
+        let mut window = Vec::new();
+        decoder.take(window_len as u64).read_to_end(&mut window)?;
+        window
+    } else {
+        let offset = usize::try_from(offset)
+            .map_err(|_| IaError::Warc("record offset does not fit this platform".to_string()))?;
+        let end = offset.saturating_add(window_len).min(bytes.len());
+        bytes
+            .get(offset..end)
+            .map(std::borrow::ToOwned::to_owned)
+            .ok_or_else(|| IaError::Warc("record lies outside the container".to_string()))?
+    };
+
+    // Compatibility for rows written before offsets were moved to the block
+    // start: if this is not a WARC header, treat the window as the block.
+    let block_start = if window.starts_with(b"WARC/") {
+        window
+            .windows(4)
+            .position(|window| window == b"\r\n\r\n")
+            .map(|position| position + 4)
+            .ok_or_else(|| IaError::Warc("WARC header has no terminator".to_string()))?
+    } else {
+        0
+    };
+    let end = block_start.saturating_add(length);
+    window
+        .get(block_start..end)
         .map(std::borrow::ToOwned::to_owned)
-        .ok_or_else(|| IaError::Warc("record lies outside the container".to_string()))
+        .ok_or_else(|| {
+            IaError::Warc(format!(
+                "truncated WARC record: wanted {length} block bytes, got {}",
+                window.len().saturating_sub(block_start)
+            ))
+        })
 }
 
 // ------------------------------------------------------------------ rewriting
@@ -1512,6 +1536,30 @@ mod tests {
             !kept
                 .iter()
                 .any(|(name, _)| name.eq_ignore_ascii_case("location"))
+        );
+    }
+
+    #[test]
+    fn warc_extraction_returns_the_http_block_not_the_envelope() {
+        let block = b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\nhello";
+        let mut warc = format!(
+            "WARC/1.1\r\nWARC-Type: response\r\nContent-Length: {}\r\n\r\n",
+            block.len()
+        )
+        .into_bytes();
+        warc.extend_from_slice(block);
+        assert_eq!(
+            extract_warc_record(&warc, 0, block.len() as u64).expect("plain"),
+            block
+        );
+
+        use std::io::Write;
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        encoder.write_all(&warc).expect("encode");
+        let compressed = encoder.finish().expect("finish");
+        assert_eq!(
+            extract_warc_record(&compressed, 0, block.len() as u64).expect("gzip"),
+            block
         );
     }
 
