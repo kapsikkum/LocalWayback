@@ -32,4 +32,4 @@ VOLUME ["/app/data"]
 EXPOSE 8420
 
 ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]
-CMD ["serve"]
+CMD ["localwayback", "serve"]
