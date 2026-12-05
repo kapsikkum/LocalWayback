@@ -626,6 +626,8 @@ a.head-user:hover { background: var(--paper-2); color: var(--ink); }
 }
 @media (max-width: 640px) {
   .grid-3 { grid-template-columns: minmax(0, 1fr); }
+  .page-head { flex-direction: column; align-items: stretch; }
+  .page-head > form, .page-head .rw-w560 { width: 100%; }
 }
 
 
