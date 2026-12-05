@@ -2091,7 +2091,7 @@ struct WebQuery {
 
 async fn load_web_view(app: Option<&Arc<AppState>>, url: &str) -> WebView {
     let mut view = WebView {
-        target: url.trim().to_string(),
+        target: normalize_web_url(url),
         ..WebView::default()
     };
     let Some(app) = app else {
@@ -2255,9 +2255,24 @@ fn web_error(url: &str, message: &str) -> Response {
     web_redirect(url, &format!("error={}", urlencode(message)))
 }
 
+/// Accept a scheme-less lookup such as `example.com/page` or `example.com:8080`
+/// by assuming `https`. Without this, `Url::parse` reads `example.com` as a
+/// scheme and the whole lookup is refused.
+fn normalize_web_url(raw: &str) -> String {
+    let url = raw.trim();
+    if url.is_empty() || url.contains("://") {
+        url.to_string()
+    } else if let Some(rest) = url.strip_prefix("//") {
+        format!("https://{rest}")
+    } else {
+        format!("https://{url}")
+    }
+}
+
 /// An http(s) URL with a host, trimmed. Anything else is refused up front.
 fn web_action_target(raw: &str) -> Result<String, String> {
-    let url = raw.trim();
+    let url = normalize_web_url(raw);
+    let url = url.as_str();
     if url.is_empty() {
         return Err("A URL is required.".to_string());
     }

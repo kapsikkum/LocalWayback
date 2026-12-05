@@ -213,6 +213,27 @@ async fn backfill_enqueues_the_exact_match_job() {
 }
 
 #[tokio::test]
+async fn scheme_less_urls_are_accepted_and_normalized() {
+    let state = state(true, true).await;
+    let router = content::router_with_state(state.clone());
+    let (status, html) = get(router.clone(), "/web?url=93.184.216.34%2Fpage").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        html.contains("https://93.184.216.34/page"),
+        "lookup should show the normalized URL: {html}"
+    );
+    assert!(!html.contains("not an http(s) URL"), "{html}");
+
+    let (status, location) = post(router, "/web/capture", "url=93.184.216.34%2Fpage").await;
+    assert!(status.is_redirection(), "{status}");
+    assert!(location.contains("queued=capture"), "{location}");
+    let created = seeds(&state).await;
+    assert_eq!(created.len(), 1);
+    let entry: serde_json::Value = serde_json::from_str(&created[0].entry_json).expect("entry");
+    assert_eq!(entry["url"], "https://93.184.216.34/page");
+}
+
+#[tokio::test]
 async fn backfill_rejects_bad_and_private_targets_without_queueing() {
     let state = state(true, true).await;
     let router = content::router_with_state(state.clone());
