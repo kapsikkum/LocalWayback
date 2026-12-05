@@ -391,8 +391,10 @@ a.chip:hover { background: var(--paper-2); color: var(--ink); }
 .alert .i { margin-top: 2px; }
 .alert.s-warn-box { background: var(--warn-bg); border-color: color-mix(in srgb, var(--warn-bar) 45%, transparent); }
 .alert.s-bad-box { background: var(--bad-bg); border-color: color-mix(in srgb, var(--bad-bar) 45%, transparent); }
+.alert.s-ok-box { background: var(--ok-bg); border-color: color-mix(in srgb, var(--ok-bar) 45%, transparent); }
 .alert.s-warn-box .i { color: var(--warn-fg); }
 .alert.s-bad-box .i { color: var(--bad-fg); }
+.alert.s-ok-box .i { color: var(--ok-fg); }
 .alert.s-info-box { background: var(--paper-2); }
 
 /* ---------- 9. Records: thumbnails, item cards, result rows ---------- */

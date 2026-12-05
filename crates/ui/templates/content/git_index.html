@@ -24,7 +24,7 @@
     <form class="stack" method="post" action="/git/add" id="git-add-form">
       <div class="grid-2">
         <div class="field"><label class="label-t" for="git-url">Repository URL</label><input class="input mono" id="git-url" name="url" type="text" placeholder="https://github.com/owner/repo" maxlength="2048" required></div>
-        <div class="field"><label class="label-t" for="git-source">Source name</label><input class="input mono" id="git-source" name="source" type="text" placeholder="default" maxlength="64"></div>
+        <div class="field"><label class="label-t" for="git-source">Source name</label><input class="input mono" id="git-source" name="source" type="text" value="default" placeholder="default" maxlength="64"></div>
       </div>
       <div class="spread">
         <span class="hint">Registers the repository and queues one <span class="mono">git_repo_sync</span> job. Nothing is cloned while this page loads.</span>
