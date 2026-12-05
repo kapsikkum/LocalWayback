@@ -50,8 +50,8 @@ async fn state(crawl_enabled: bool, with_queue: bool) -> Arc<AppState> {
         config.uploads.clone(),
     )
     .expect("ingest");
-    let jobs = with_queue
-        .then(|| Arc::new(JobQueue::new(pool.clone(), "test", Duration::from_secs(60))));
+    let jobs =
+        with_queue.then(|| Arc::new(JobQueue::new(pool.clone(), "test", Duration::from_secs(60))));
     let state = AppState::new(
         pool,
         router,
@@ -251,7 +251,10 @@ async fn capture_creates_one_seed_and_run_and_duplicates_reuse_it() {
     let (status, location) = post(router.clone(), "/web/capture", PAGE_FORM).await;
     assert!(status.is_redirection(), "{status}");
     assert!(location.starts_with(PAGE_QUERY), "{location}");
-    assert!(location.contains("queued=capture&state=started"), "{location}");
+    assert!(
+        location.contains("queued=capture&state=started"),
+        "{location}"
+    );
 
     let created = seeds(&state).await;
     assert_eq!(created.len(), 1);
@@ -313,7 +316,10 @@ async fn watch_sets_the_chosen_schedule() {
     assert!(other.contains("queued=watch"), "{other}");
     let all = seeds(&state).await;
     assert_eq!(all.len(), 2);
-    assert!(all.iter().any(|seed| seed.schedule_cron.as_deref() == Some("@daily")));
+    assert!(
+        all.iter()
+            .any(|seed| seed.schedule_cron.as_deref() == Some("@daily"))
+    );
 }
 
 #[tokio::test]
@@ -367,7 +373,8 @@ async fn capture_and_watch_refuse_private_targets() {
     let state = state(true, true).await;
     let router = content::router_with_state(state.clone());
     for path in ["/web/capture", "/web/watch"] {
-        let (_, location) = post(router.clone(), path, "url=http%3A%2F%2F127.0.0.1%3A8450%2F").await;
+        let (_, location) =
+            post(router.clone(), path, "url=http%3A%2F%2F127.0.0.1%3A8450%2F").await;
         assert!(location.contains("error="), "{path}: {location}");
     }
     assert!(seeds(&state).await.is_empty());

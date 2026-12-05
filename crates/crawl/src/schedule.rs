@@ -192,16 +192,13 @@ impl Schedule {
 
 /// Returns the value bitmask and whether the field was a bare `*`.
 fn parse_field(text: &str, min: u32, max: u32, name: &str) -> Result<(u64, bool)> {
-    let invalid = |detail: &str| {
-        CrawlError::Invalid(format!("invalid {name} field {text:?}: {detail}"))
-    };
+    let invalid =
+        |detail: &str| CrawlError::Invalid(format!("invalid {name} field {text:?}: {detail}"));
     let mut mask = 0u64;
     for part in text.split(',') {
         let (range, step) = match part.split_once('/') {
             Some((range, step)) => {
-                let step: u32 = step
-                    .parse()
-                    .map_err(|_| invalid("step is not a number"))?;
+                let step: u32 = step.parse().map_err(|_| invalid("step is not a number"))?;
                 if step == 0 {
                     return Err(invalid("step must be at least 1"));
                 }

@@ -516,7 +516,9 @@ impl CrawlService {
         let url = url.trim();
         let parsed = Url::parse(url)?;
         if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
-            return Err(CrawlError::Invalid(format!("{url:?} is not an http(s) URL")));
+            return Err(CrawlError::Invalid(format!(
+                "{url:?} is not an http(s) URL"
+            )));
         }
         let canonical = self
             .canonicalizer
@@ -532,13 +534,8 @@ impl CrawlService {
                 {
                     let promote = seed.schedule_cron.is_none();
                     let scope_json = promote.then(|| scope.to_json()).transpose()?;
-                    repo::set_seed_watch(
-                        &self.pool,
-                        &seed.id,
-                        watch.cron(),
-                        scope_json.as_deref(),
-                    )
-                    .await?;
+                    repo::set_seed_watch(&self.pool, &seed.id, watch.cron(), scope_json.as_deref())
+                        .await?;
                 }
                 let seed = self
                     .seed(&seed.id)
@@ -2562,11 +2559,22 @@ mod tests {
     async fn scheduler_starts_a_seed_only_when_due() {
         let (_dir, service) = service_with(quiet_fetcher()).await;
         let id = watched_seed(&service, "@hourly").await;
-        let created = service.seed(&id).await.expect("seed").expect("row").created_at;
+        let created = service
+            .seed(&id)
+            .await
+            .expect("seed")
+            .expect("row")
+            .created_at;
         let hourly = Schedule::parse("@hourly").expect("schedule");
         let next = hourly.next_after(created).expect("next instant");
 
-        assert!(service.run_due_schedules_at(created).await.expect("tick").is_empty());
+        assert!(
+            service
+                .run_due_schedules_at(created)
+                .await
+                .expect("tick")
+                .is_empty()
+        );
         assert!(
             service
                 .run_due_schedules_at(next - 1_000)
@@ -2580,15 +2588,26 @@ mod tests {
         assert_eq!(started[0].seed_id, id);
         let seed = service.seed(&id).await.expect("seed").expect("row");
         assert_eq!(seed.last_run_at, Some(next));
-        assert_eq!(seed.last_run_id.as_deref(), Some(started[0].run_id.as_str()));
+        assert_eq!(
+            seed.last_run_id.as_deref(),
+            Some(started[0].run_id.as_str())
+        );
 
         assert!(
-            service.run_due_schedules_at(next).await.expect("tick").is_empty(),
+            service
+                .run_due_schedules_at(next)
+                .await
+                .expect("tick")
+                .is_empty(),
             "an active run blocks another"
         );
         finish_runs(&service).await;
         assert!(
-            service.run_due_schedules_at(next).await.expect("tick").is_empty(),
+            service
+                .run_due_schedules_at(next)
+                .await
+                .expect("tick")
+                .is_empty(),
             "not due again inside the same window"
         );
         assert_eq!(
@@ -2606,12 +2625,30 @@ mod tests {
     async fn missed_windows_coalesce_into_one_catch_up_run() {
         let (_dir, service) = service_with(quiet_fetcher()).await;
         let id = watched_seed(&service, "@hourly").await;
-        let created = service.seed(&id).await.expect("seed").expect("row").created_at;
+        let created = service
+            .seed(&id)
+            .await
+            .expect("seed")
+            .expect("row")
+            .created_at;
         let outage = created + 5 * 86_400_000;
 
-        assert_eq!(service.run_due_schedules_at(outage).await.expect("tick").len(), 1);
+        assert_eq!(
+            service
+                .run_due_schedules_at(outage)
+                .await
+                .expect("tick")
+                .len(),
+            1
+        );
         finish_runs(&service).await;
-        assert!(service.run_due_schedules_at(outage).await.expect("tick").is_empty());
+        assert!(
+            service
+                .run_due_schedules_at(outage)
+                .await
+                .expect("tick")
+                .is_empty()
+        );
         assert_eq!(
             run_count(&service, &id).await,
             1,
@@ -2639,7 +2676,10 @@ mod tests {
         service.start_run(&active).await.expect("manual run");
         let far_future = now_ms() + 3 * 86_400_000;
 
-        let started = service.run_due_schedules_at(far_future).await.expect("tick");
+        let started = service
+            .run_due_schedules_at(far_future)
+            .await
+            .expect("tick");
         assert!(started.is_empty(), "nothing is eligible: {started:?}");
         assert_eq!(run_count(&service, &paused).await, 0);
         assert_eq!(run_count(&service, &disabled).await, 0);
@@ -2663,9 +2703,22 @@ mod tests {
         .await
         .expect("seed");
         let far_future = now_ms() + 3 * 86_400_000;
-        assert!(service.run_due_schedules_at(far_future).await.expect("tick").is_empty());
+        assert!(
+            service
+                .run_due_schedules_at(far_future)
+                .await
+                .expect("tick")
+                .is_empty()
+        );
         assert_eq!(run_count(&service, &id).await, 0);
-        assert!(spawn_scheduler(service.clone(), CancellationToken::new(), Duration::from_secs(60)).is_none());
+        assert!(
+            spawn_scheduler(
+                service.clone(),
+                CancellationToken::new(),
+                Duration::from_secs(60)
+            )
+            .is_none()
+        );
     }
 
     #[tokio::test]
@@ -2688,7 +2741,12 @@ mod tests {
                 .expect_err(bad);
             assert!(matches!(err, CrawlError::Invalid(_)), "{bad}: {err}");
         }
-        assert!(repo::list_seeds(&service.pool).await.expect("seeds").is_empty());
+        assert!(
+            repo::list_seeds(&service.pool)
+                .await
+                .expect("seeds")
+                .is_empty()
+        );
     }
 
     #[tokio::test]
@@ -2725,7 +2783,10 @@ mod tests {
         let third = service.queue_url_capture(url, None).await.expect("third");
         assert!(!third.created);
         assert_eq!(third.run, UrlSeedRunState::Started);
-        assert_eq!(repo::list_seeds(&service.pool).await.expect("seeds").len(), 1);
+        assert_eq!(
+            repo::list_seeds(&service.pool).await.expect("seeds").len(),
+            1
+        );
         assert_eq!(run_count(&service, &first.seed_id).await, 2);
     }
 
@@ -2738,7 +2799,11 @@ mod tests {
             .expect("watch");
         assert!(out.created);
         assert_eq!(out.schedule.as_deref(), Some("@daily"));
-        let seed = service.seed(&out.seed_id).await.expect("seed").expect("row");
+        let seed = service
+            .seed(&out.seed_id)
+            .await
+            .expect("seed")
+            .expect("row");
         assert_eq!(seed.schedule_cron.as_deref(), Some("@daily"));
         let (_, scope) = CrawlService::seed_parts(&seed).expect("parts");
         assert_eq!(scope.value, "https://example.org/");
@@ -2755,7 +2820,10 @@ mod tests {
             .expect("capture");
         assert_eq!(capture.seed_id, out.seed_id);
         assert_eq!(capture.schedule.as_deref(), Some("@daily"));
-        assert_eq!(repo::list_seeds(&service.pool).await.expect("seeds").len(), 1);
+        assert_eq!(
+            repo::list_seeds(&service.pool).await.expect("seeds").len(),
+            1
+        );
     }
 
     #[tokio::test]
@@ -2771,12 +2839,19 @@ mod tests {
         assert_eq!(watch.seed_id, first.seed_id);
         assert!(!watch.created);
         assert_eq!(watch.schedule.as_deref(), Some("@weekly"));
-        let seed = service.seed(&watch.seed_id).await.expect("seed").expect("row");
+        let seed = service
+            .seed(&watch.seed_id)
+            .await
+            .expect("seed")
+            .expect("row");
         let (_, scope) = CrawlService::seed_parts(&seed).expect("parts");
         assert!(scope.same_host);
         assert_eq!(scope.value, "https://example.org/");
         assert_eq!(scope.revisit_min_interval_h, 167);
-        assert_eq!(repo::list_seeds(&service.pool).await.expect("seeds").len(), 1);
+        assert_eq!(
+            repo::list_seeds(&service.pool).await.expect("seeds").len(),
+            1
+        );
     }
 
     #[tokio::test]
@@ -2785,7 +2860,10 @@ mod tests {
         let url = "https://example.org/page";
         let first = service.queue_url_capture(url, None).await.expect("capture");
         finish_runs(&service).await;
-        service.set_seed_paused(&first.seed_id, true).await.expect("pause");
+        service
+            .set_seed_paused(&first.seed_id, true)
+            .await
+            .expect("pause");
         let again = service.queue_url_capture(url, None).await.expect("again");
         assert_eq!(again.run, UrlSeedRunState::Blocked);
         assert_eq!(again.run_id, None);
@@ -2800,8 +2878,18 @@ mod tests {
             .await
             .expect_err("disabled");
         assert!(matches!(err, CrawlError::Disabled));
-        assert!(repo::list_seeds(&disabled.pool).await.expect("seeds").is_empty());
-        assert!(repo::list_runs(&disabled.pool, 10).await.expect("runs").is_empty());
+        assert!(
+            repo::list_seeds(&disabled.pool)
+                .await
+                .expect("seeds")
+                .is_empty()
+        );
+        assert!(
+            repo::list_runs(&disabled.pool, 10)
+                .await
+                .expect("runs")
+                .is_empty()
+        );
 
         let (_dir, service) = service_with(quiet_fetcher()).await;
         for bad in ["ftp://example.org/", "javascript:alert(1)", "not a url", ""] {
@@ -2810,6 +2898,11 @@ mod tests {
                 "{bad:?} must be rejected"
             );
         }
-        assert!(repo::list_seeds(&service.pool).await.expect("seeds").is_empty());
+        assert!(
+            repo::list_seeds(&service.pool)
+                .await
+                .expect("seeds")
+                .is_empty()
+        );
     }
 }
