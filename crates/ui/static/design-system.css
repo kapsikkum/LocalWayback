@@ -515,6 +515,22 @@ body.replay-mode .replay-sub { border-right: 0; border-left-width: 0; }
 body.replay-mode .replay-frame { flex: 1; min-height: 0; display: flex; border: 0; border-radius: 0; }
 body.replay-mode .replay-frame iframe { flex: 1; height: 100%; min-height: 0; }
 
+/* A phone cannot afford a 650px banner. Keep the bar to three compact rows and
+   let the controls and metadata scroll sideways instead of wrapping. */
+@media (max-width: 760px) {
+  body.replay-mode .replay-bar { grid-template-columns: minmax(0, 1fr); gap: var(--s2); padding: var(--s2) var(--s3); }
+  body.replay-mode .replay-bar .what { display: none; }
+  body.replay-mode .replay-bar .url { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  body.replay-mode .replay-actions { flex-wrap: nowrap; overflow-x: auto; padding-bottom: 2px; }
+  body.replay-mode .replay-actions .btn { flex: 0 0 auto; }
+  body.replay-mode .replay-sub { flex-wrap: nowrap; overflow-x: auto; padding: var(--s2) var(--s3); }
+  body.replay-mode .replay-sub > * { flex: 0 0 auto; }
+  body.replay-mode .replay-sub .replay-links { margin-left: 0; }
+}
+
+/* Long digests and hashes must never widen a panel. */
+.panel .mono { overflow-wrap: anywhere; }
+
 /* ---------- 11b. Waveform, torrent piece map ---------- */
 .wave .played { fill: var(--ink); }
 .wave .rest { fill: var(--ink-3); opacity: 0.55; }
