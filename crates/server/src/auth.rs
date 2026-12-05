@@ -555,10 +555,9 @@ fn auth_head_fragment(principal: &AuthPrincipal) -> String {
     if principal.authenticated {
         let name = escape_html(&principal.name);
         let role = escape_html(principal.role.as_str());
-        let csrf = principal.csrf.as_deref().unwrap_or_default();
         format!(
             "<span class=\"head-user\" title=\"{role}\"><svg class=\"i\"><use href=\"#i-user\"/></svg><span class=\"who\">{name}</span></span>\
-             <form method=\"post\" action=\"/logout\" class=\"head-user\"><input type=\"hidden\" name=\"csrf_token\" value=\"{csrf}\"><button class=\"btn btn-ghost btn-sm\" type=\"submit\">Log out</button></form>"
+             <form method=\"post\" action=\"/logout\" class=\"head-user\"><button class=\"btn btn-ghost btn-sm\" type=\"submit\">Log out</button></form>"
         )
     } else {
         "<a class=\"head-user\" href=\"/login\"><svg class=\"i\"><use href=\"#i-lock\"/></svg><span class=\"who\">Log in</span></a>".to_string()

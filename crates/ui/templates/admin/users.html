@@ -15,7 +15,7 @@
 
 {% if !auth_enabled %}
 <div class="alert s-warn-box"><svg class="i"><use href="#i-alert"/></svg>
-<div><b>Authentication is disabled.</b> Every caller is the single-operator admin, so these controls are open to anyone who can reach this loopback-bound console. The table below is the real <code>users</code> table; it may be empty. Enable <code>auth.enabled</code> and restart to require credentials.</div>
+<div><b>Authentication is disabled.</b> Every caller is the single-operator admin, so these controls are open to anyone who can reach this loopback-bound console. The table below is the real <code>users</code> table. Enable <code>auth.enabled</code> and restart to require credentials.</div>
 </div>
 {% endif %}
 

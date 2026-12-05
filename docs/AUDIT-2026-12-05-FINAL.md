@@ -45,8 +45,8 @@ Findings, all fixed in this commit unless noted:
 | U-06 | low | `/upload` | "4194304 byte chunks". | fixed (4.0 MiB) |
 | U-07 | low | `/admin/at-risk` | "format families 0 / in the register" read as an empty register. | fixed ("matched by stored items") |
 | U-08 | low | admin form errors | Plain text, no chrome, no way back. | fixed (F-33) |
-| U-09 | low | `/admin/users` banner | "…the table below … may be empty" shown even when users exist (auth off). Honest but noisy. | open |
-| U-10 | info | logout form | The hidden `csrf_token` input is injected twice. Harmless. | open |
+| U-09 | low | `/admin/users` banner | "…the table below … may be empty" shown even when users exist (auth off). Honest but noisy. | **fixed** — phrase removed |
+| U-10 | info | logout form | The hidden `csrf_token` input is injected twice. Harmless. | **fixed** — template no longer hard-codes it; the injector adds exactly one |
 | U-11 | info | `/admin/notifications` | Job-failure messages embed absolute temp and Nix store paths (`/tmp/…/derived/tmp/render-XXXX/input.bin`, `/nix/store/…-ffmpeg`). Admin-only, but the same text is the webhook payload. | open: trim paths in `WebhookPayload` |
 
 Layout: no overflow, clipping or contrast failure at 985 px content width in either theme on
