@@ -6,7 +6,7 @@
 <div class="page-head">
   <div>
     <h1 class="t-title">Archive</h1>
-    <p class="lede">{{ stats.items }} items, {{ stats.bytes }} stored, {{ stats.captures }} web captures and {{ stats.repos }} mirrored repositories, held on {{ stats.tiers }} storage tiers.</p>
+    <p class="lede">{{ stats.items }} items, {{ stats.bytes }} stored, {{ stats.captures }} web captures and {{ stats.repos }} mirrored {% if stats.repos == "1" %}repository{% else %}repositories{% endif %}, held on {{ stats.tiers }} storage tiers.</p>
   </div>
   <div class="row">
     <a class="btn" href="/ingest/ia"><svg class="i"><use href="#i-download"/></svg>Ingest from Internet Archive</a>
