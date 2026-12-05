@@ -16,7 +16,7 @@ use crate::github::{
     AttachmentFetch, DiscussionPage, GitHubClient, JsonResponse, is_github_upstream, parse_comment,
     parse_discussion, parse_issue, parse_release,
 };
-use crate::mirror::Mirror;
+use crate::mirror::{DirNode, Mirror};
 use crate::model::{
     GitRepoRecord, GitSourceRecord, ParsedThread, SnapshotOutcome, ThreadSyncOutcome,
     WikiSyncOutcome, stable_local_number, wiki_slug,
@@ -75,6 +75,30 @@ impl GitSettings {
     }
 }
 
+/// A file read from the mirrored head.
+#[derive(Debug, Clone)]
+pub struct FileView {
+    pub text: String,
+    pub size: u64,
+    pub truncated: bool,
+    pub binary: bool,
+}
+
+fn check_tree_path(path: &str) -> Result<()> {
+    if path.is_empty() {
+        return Ok(());
+    }
+    if path.starts_with('/')
+        || path.contains('\\')
+        || path
+            .split('/')
+            .any(|part| part.is_empty() || part == "." || part == "..")
+    {
+        return Err(GitError::InvalidReference(path.to_string()));
+    }
+    Ok(())
+}
+
 #[derive(Clone)]
 pub struct GitService {
     pool: SqlitePool,
@@ -111,6 +135,51 @@ impl GitService {
 
     pub fn bare_path(&self, repo_id: &str) -> PathBuf {
         self.data_dir.join("git").join(format!("{repo_id}.git"))
+    }
+
+    /// Resolve the mirrored head, falling back to the latest snapshot.
+    async fn head_rev(&self, repo_id: &str) -> Result<String> {
+        let repo = self.repo(repo_id).await?;
+        if let Some(head) = repo.last_commit_sha {
+            return Ok(head);
+        }
+        store::latest_snapshot(&self.pool, repo_id)
+            .await?
+            .map(|snapshot| snapshot.head_sha)
+            .ok_or_else(|| GitError::Provider("repository has no mirrored head".to_string()))
+    }
+
+    /// One directory level at the mirrored head.
+    pub async fn list_dir(&self, repo_id: &str, path: &str) -> Result<Vec<DirNode>> {
+        check_tree_path(path)?;
+        let head = self.head_rev(repo_id).await?;
+        self.mirror
+            .list_dir(&self.bare_path(repo_id), &head, path)
+            .await
+    }
+
+    /// Read a text file at the mirrored head, refusing large or binary files.
+    pub async fn read_file(&self, repo_id: &str, path: &str, max_bytes: u64) -> Result<FileView> {
+        check_tree_path(path)?;
+        let head = self.head_rev(repo_id).await?;
+        let bare = self.bare_path(repo_id);
+        let size = self.mirror.file_size(&bare, &head, path).await?;
+        if size > max_bytes {
+            return Ok(FileView {
+                text: String::new(),
+                size,
+                truncated: true,
+                binary: false,
+            });
+        }
+        let text = self.mirror.show_file(&bare, &head, path).await?;
+        let binary = text.as_bytes().iter().take(8192).any(|byte| *byte == 0);
+        Ok(FileView {
+            text,
+            size,
+            truncated: false,
+            binary,
+        })
     }
 
     /// Register a repository URL under a named source (creating it if needed).

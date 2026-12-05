@@ -134,6 +134,53 @@ async fn read_blob(router: &StorageRouter, hash: &str) -> Vec<u8> {
 }
 
 #[tokio::test]
+async fn service_lists_folders_and_reads_files_from_the_mirrored_head() {
+    let env = env(None).await;
+    let repo_dir = fixture_repo();
+    std::fs::create_dir_all(repo_dir.path().join("docs")).unwrap();
+    std::fs::write(repo_dir.path().join("docs/guide.md"), "# Guide\n").unwrap();
+    run(repo_dir.path(), &["add", "."]);
+    run(repo_dir.path(), &["commit", "-m", "Add guide"]);
+
+    let (repo_id, _) = env
+        .service
+        .add_repository(repo_dir.path().to_str().unwrap(), "fixtures")
+        .await
+        .expect("add");
+    env.service.sync_repo(&repo_id).await.expect("sync");
+
+    let root = env.service.list_dir(&repo_id, "").await.expect("root");
+    assert!(root.iter().any(|entry| entry.name == "docs" && entry.dir));
+    assert!(
+        root.iter()
+            .any(|entry| entry.name == "README.md" && !entry.dir)
+    );
+
+    let docs = env.service.list_dir(&repo_id, "docs").await.expect("docs");
+    assert_eq!(docs.len(), 1);
+    assert_eq!(docs[0].name, "guide.md");
+    assert!(!docs[0].dir);
+
+    let file = env
+        .service
+        .read_file(&repo_id, "docs/guide.md", 1024)
+        .await
+        .expect("file");
+    assert_eq!(file.text, "# Guide");
+    assert!(!file.binary && !file.truncated);
+
+    let too_small = env
+        .service
+        .read_file(&repo_id, "docs/guide.md", 2)
+        .await
+        .expect("size check");
+    assert!(too_small.truncated);
+    assert!(too_small.text.is_empty());
+
+    assert!(env.service.list_dir(&repo_id, "../").await.is_err());
+}
+
+#[tokio::test]
 async fn mirror_bundle_restores_identical_refs_and_second_sync_is_noop() {
     let env = env(None).await;
     let repo_dir = fixture_repo();

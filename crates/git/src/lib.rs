@@ -15,6 +15,7 @@ pub mod service;
 pub mod store;
 
 pub use error::{GitError, Result};
+pub use mirror::DirNode;
 pub use model::{
     GitAttachmentRecord, GitRepoRecord, GitSnapshotRecord, GitSourceRecord, GitThreadEventRecord,
     GitThreadRecord, SnapshotOutcome, ThreadSyncOutcome, WikiSyncOutcome, stable_local_number,
@@ -22,6 +23,6 @@ pub use model::{
 };
 pub use policy::GitPolicy;
 pub use service::{
-    GitService, GitSettings, looks_like_git_repo_url, parse_repo_url, parse_repo_url_with,
-    wiki_upstream_url,
+    FileView, GitService, GitSettings, looks_like_git_repo_url, parse_repo_url,
+    parse_repo_url_with, wiki_upstream_url,
 };

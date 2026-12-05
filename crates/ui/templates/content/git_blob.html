@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{% block title %}{{ file_name }} · {{ owner }}/{{ repo }} · LocalWayback{% endblock %}
+{% block content %}
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/">Archive</a><span class="sep-dot"></span><a href="/git">Git</a><span class="sep-dot"></span><a href="/git/{{ source }}/{{ owner }}/{{ repo }}">{{ owner }}/{{ repo }}</a><span class="sep-dot"></span><span class="mono">{{ path }}</span></nav>
+
+<div class="page-head">
+  <div class="grow">
+    <h1 class="t-title">{{ file_name }}</h1>
+    <p class="lede mono">{{ path }} · {{ size }}</p>
+  </div>
+  <a class="btn" href="{{ parent_href }}"><svg class="i"><use href="#i-chev-l"/></svg>Back to folder</a>
+</div>
+
+<section class="panel">
+  <div class="panel-h"><h2><svg class="i"><use href="#i-file-text"/></svg>Archived file</h2><span class="t-xs t-3">{{ size }}</span></div>
+  {% if binary %}
+  <div class="panel-b"><p class="t-2">This looks like a binary file. It is in the mirrored repository but is not shown as text here.</p></div>
+  {% else if truncated %}
+  <div class="panel-b"><p class="t-2">This file is larger than 512 KiB. It is in the mirrored repository but is not shown here.</p></div>
+  {% else %}
+  <div class="panel-b"><pre class="code rw-blob">{{ text }}</pre></div>
+  {% endif %}
+</section>
+{% endblock %}

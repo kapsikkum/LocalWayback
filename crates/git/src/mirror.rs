@@ -9,6 +9,14 @@ use std::process::Stdio;
 use tokio::process::Command;
 
 use crate::error::{GitError, Result};
+
+/// One entry in a repository directory listing.
+#[derive(Debug, Clone)]
+pub struct DirNode {
+    pub name: String,
+    pub dir: bool,
+    pub size: u64,
+}
 use crate::policy::GitPolicy;
 
 #[derive(Debug, Clone)]
@@ -185,6 +193,46 @@ impl Mirror {
             source: err,
         })?;
         Ok(status.success())
+    }
+
+    /// One directory level at a revision, including blob sizes.
+    pub async fn list_dir(&self, bare: &Path, rev: &str, path: &str) -> Result<Vec<DirNode>> {
+        let spec = if path.is_empty() {
+            rev.to_string()
+        } else {
+            format!("{rev}:{path}")
+        };
+        let output = self
+            .command(&["ls-tree", "-l", "-z", &spec], Some(bare))
+            .await?;
+        let mut entries = Vec::new();
+        for record in output.split('\0').filter(|record| !record.is_empty()) {
+            let Some((meta, name)) = record.split_once('\t') else {
+                continue;
+            };
+            let fields: Vec<&str> = meta.split_whitespace().collect();
+            let dir = fields.get(1) == Some(&"tree");
+            let size = fields
+                .get(3)
+                .and_then(|value| value.parse::<u64>().ok())
+                .unwrap_or(0);
+            entries.push(DirNode {
+                name: name.to_string(),
+                dir,
+                size,
+            });
+        }
+        Ok(entries)
+    }
+
+    /// Byte size of one blob at a revision.
+    pub async fn file_size(&self, bare: &Path, rev: &str, path: &str) -> Result<u64> {
+        let spec = format!("{rev}:{path}");
+        let output = self.command(&["cat-file", "-s", &spec], Some(bare)).await?;
+        output
+            .trim()
+            .parse::<u64>()
+            .map_err(|_| GitError::Provider(format!("git returned a bad size for {path}")))
     }
 
     /// File names at a revision, recursively. Used for wiki page listings.

@@ -157,6 +157,8 @@ fn build(app: Option<Arc<AppState>>) -> Router {
         .route("/git", get(git_index))
         .route("/git/add", post(git_add))
         .route("/git/{source}/{owner}/{repo}/sync", post(git_sync_now))
+        .route("/git/{source}/{owner}/{repo}/tree/{*path}", get(git_tree))
+        .route("/git/{source}/{owner}/{repo}/blob/{*path}", get(git_blob))
         .route("/git/{source}/{owner}/{repo}", get(git_repo))
         .route(
             "/git/{source}/{owner}/{repo}/issues/{number}",
@@ -607,6 +609,44 @@ struct LiveGitRepoTmpl<'a> {
 }
 
 #[derive(serde::Serialize)]
+struct GitTreeRow {
+    name: String,
+    href: String,
+    dir: bool,
+    size: String,
+}
+
+#[derive(Template)]
+#[template(path = "content/git_tree.html")]
+struct GitTreeTmpl<'a> {
+    theme: &'static str,
+    nav: &'static str,
+    source: String,
+    owner: String,
+    repo: String,
+    path: String,
+    parent_href: Option<String>,
+    entries: &'a [GitTreeRow],
+}
+
+#[derive(Template)]
+#[template(path = "content/git_blob.html")]
+struct GitBlobTmpl {
+    theme: &'static str,
+    nav: &'static str,
+    source: String,
+    owner: String,
+    repo: String,
+    path: String,
+    file_name: String,
+    parent_href: String,
+    size: String,
+    text: String,
+    binary: bool,
+    truncated: bool,
+}
+
+#[derive(serde::Serialize)]
 struct GitIndexRow {
     source_name: String,
     source_kind: String,
@@ -852,12 +892,7 @@ async fn register_git_repo(
     url: &str,
     source: &str,
 ) -> Result<GitRegistration, String> {
-    let service = GitService::new(
-        app.pool.clone(),
-        app.router.clone(),
-        app.data_dir.clone(),
-        GitSettings::from_config(&app.config),
-    );
+    let service = git_service(app);
     let (repo_id, created) = service
         .add_repository(url, source)
         .await
@@ -892,6 +927,170 @@ fn valid_git_source_name(name: &str) -> bool {
         && name
             .chars()
             .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-'))
+}
+
+fn git_service(app: &AppState) -> GitService {
+    GitService::new(
+        app.pool.clone(),
+        app.router.clone(),
+        app.data_dir.clone(),
+        GitSettings::from_config(&app.config),
+    )
+}
+
+fn encode_git_segment(segment: &str) -> String {
+    let mut out = String::with_capacity(segment.len());
+    for byte in segment.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+fn encode_git_path(path: &str) -> String {
+    path.split('/')
+        .map(encode_git_segment)
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+fn git_parent_path(path: &str) -> Option<&str> {
+    path.rsplit_once('/').map(|(parent, _)| parent)
+}
+
+fn git_repo_root(source: &str, owner: &str, repo: &str) -> String {
+    format!(
+        "/git/{}/{}/{}",
+        encode_git_segment(source),
+        encode_git_segment(owner),
+        encode_git_segment(repo)
+    )
+}
+
+async fn git_tree(
+    State(state): State<Arc<ContentState>>,
+    Extension(Theme(theme)): Extension<Theme>,
+    Path((source, owner, repo, path)): Path<(String, String, String, String)>,
+) -> Response {
+    let path = path.trim_matches('/').to_string();
+    let Some((app, record)) = find_repo(&state, &source, &owner, &repo).await else {
+        return not_found(
+            theme,
+            "Repository not archived",
+            "There is no snapshot for this repository in the archive.",
+        );
+    };
+    let service = git_service(&app);
+    let mut entries = match service.list_dir(&record.id, &path).await {
+        Ok(entries) => entries,
+        Err(err) => {
+            tracing::warn!(error = %err, repo = %record.id, path, "git tree read failed");
+            return not_found(
+                theme,
+                "Folder unavailable",
+                "The mirror could not read this folder from the archived head.",
+            );
+        }
+    };
+    entries.sort_by(|left, right| {
+        right
+            .dir
+            .cmp(&left.dir)
+            .then_with(|| left.name.to_lowercase().cmp(&right.name.to_lowercase()))
+    });
+    let root = git_repo_root(&record.source_name, &record.owner, &record.name);
+    let rows: Vec<GitTreeRow> = entries
+        .into_iter()
+        .map(|entry| {
+            let child = if path.is_empty() {
+                entry.name.clone()
+            } else {
+                format!("{path}/{}", entry.name)
+            };
+            let href = format!(
+                "{root}/{}/{}",
+                if entry.dir { "tree" } else { "blob" },
+                encode_git_path(&child)
+            );
+            GitTreeRow {
+                name: entry.name,
+                href,
+                dir: entry.dir,
+                size: if entry.dir {
+                    String::new()
+                } else {
+                    fmt_bytes(entry.size)
+                },
+            }
+        })
+        .collect();
+    let parent_href = Some(match git_parent_path(&path) {
+        Some(parent) => format!("{root}/tree/{}", encode_git_path(parent)),
+        None => root.clone(),
+    });
+    render(GitTreeTmpl {
+        theme,
+        nav: "git",
+        source: record.source_name,
+        owner: record.owner,
+        repo: record.name,
+        path,
+        parent_href,
+        entries: &rows,
+    })
+}
+
+async fn git_blob(
+    State(state): State<Arc<ContentState>>,
+    Extension(Theme(theme)): Extension<Theme>,
+    Path((source, owner, repo, path)): Path<(String, String, String, String)>,
+) -> Response {
+    let path = path.trim_matches('/').to_string();
+    if path.is_empty() {
+        return not_found(theme, "File not found", "No file path was requested.");
+    }
+    let Some((app, record)) = find_repo(&state, &source, &owner, &repo).await else {
+        return not_found(
+            theme,
+            "Repository not archived",
+            "There is no snapshot for this repository in the archive.",
+        );
+    };
+    let service = git_service(&app);
+    let file = match service.read_file(&record.id, &path, 512 * 1024).await {
+        Ok(file) => file,
+        Err(err) => {
+            tracing::warn!(error = %err, repo = %record.id, path, "git blob read failed");
+            return not_found(
+                theme,
+                "File unavailable",
+                "The mirror could not read this file from the archived head.",
+            );
+        }
+    };
+    let root = git_repo_root(&record.source_name, &record.owner, &record.name);
+    let parent_href = match git_parent_path(&path) {
+        Some(parent) => format!("{root}/tree/{}", encode_git_path(parent)),
+        None => root.clone(),
+    };
+    let file_name = path.rsplit('/').next().unwrap_or(&path).to_string();
+    render(GitBlobTmpl {
+        theme,
+        nav: "git",
+        source: record.source_name,
+        owner: record.owner,
+        repo: record.name,
+        path,
+        file_name,
+        parent_href,
+        size: fmt_bytes(file.size),
+        text: file.text,
+        binary: file.binary,
+        truncated: file.truncated,
+    })
 }
 
 async fn git_sync_now(

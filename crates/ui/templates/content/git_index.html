@@ -46,7 +46,7 @@
 </section>
 {% else %}
 <section class="panel">
-  <div class="panel-h"><h2>Mirrored</h2><span class="t-xs t-3">{{ repos.len() }} repositories</span></div>
+  <div class="panel-h"><h2>Mirrored</h2><span class="t-xs t-3">{{ repos.len() }} {% if repos.len() == 1 %}repository{% else %}repositories{% endif %}</span></div>
   <div class="tbl-wrap">
     <table class="tbl">
       <thead><tr><th>Repository</th><th>Source</th><th>Head</th><th>State</th><th>Last fetch</th><th>Actions</th></tr></thead>

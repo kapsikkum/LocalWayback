@@ -1,0 +1,34 @@
+{% extends "base.html" %}
+{% block title %}{{ path }} · {{ owner }}/{{ repo }} · LocalWayback{% endblock %}
+{% block content %}
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/">Archive</a><span class="sep-dot"></span><a href="/git">Git</a><span class="sep-dot"></span><a href="/git/{{ source }}/{{ owner }}/{{ repo }}">{{ owner }}/{{ repo }}</a><span class="sep-dot"></span><span class="mono">{{ path }}</span></nav>
+
+<div class="page-head">
+  <div class="grow">
+    <h1 class="t-title">{{ owner }} / {{ repo }}</h1>
+    <p class="lede">Folder <span class="mono">/{{ path }}</span> at the archived head.</p>
+  </div>
+  <a class="btn" href="/git/{{ source }}/{{ owner }}/{{ repo }}"><svg class="i"><use href="#i-chev-l"/></svg>Repository</a>
+</div>
+
+<section class="panel">
+  <div class="panel-h"><h2><svg class="i"><use href="#i-folder"/></svg>{{ path }}</h2><span class="t-xs t-3">{{ entries.len() }} entries</span></div>
+  <div class="tbl-wrap">
+    <table class="tbl files o-git">
+      <tbody>
+        {% if let Some(parent) = parent_href %}
+        <tr class="tabbed-row"><td class="ico"><svg class="i"><use href="#i-chev-l"/></svg></td><td class="name"><a href="{{ parent }}">..</a></td><td class="num t-3"></td></tr>
+        {% endif %}
+        {% for entry in entries %}
+        <tr class="tabbed-row">
+          <td class="ico"><svg class="i"><use href="#{% if entry.dir %}i-folder{% else %}i-file{% endif %}"/></svg></td>
+          <td class="name"><a href="{{ entry.href }}">{{ entry.name }}</a></td>
+          <td class="num t-3">{% if entry.dir %}folder{% else %}{{ entry.size }}{% endif %}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% if entries.is_empty() %}<div class="panel-b t-sm t-2">This folder is empty.</div>{% endif %}
+</section>
+{% endblock %}

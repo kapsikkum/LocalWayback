@@ -54,7 +54,7 @@
     <table class="files o-git">
       <tbody>
         {% for entry in repo.tree %}
-        <tr class="tabbed-row"><td class="ico"><svg class="i"><use href="#{% if entry.dir %}i-folder{% else %}{% if entry.name == "README.md" %}i-file-text{% else %}i-file{% endif %}{% endif %}"/></svg></td><td class="name"><span>{{ entry.name }}</span></td><td class="t-2 t-sm">{{ entry.message }}</td><td class="num t-3"><span class="nw">{{ entry.date }}</span></td></tr>
+        <tr class="tabbed-row"><td class="ico"><svg class="i"><use href="#{% if entry.dir %}i-folder{% else %}{% if entry.name == "README.md" %}i-file-text{% else %}i-file{% endif %}{% endif %}"/></svg></td><td class="name"><a href="/git/{{ repo.source }}/{{ repo.owner }}/{{ repo.repo }}/{% if entry.dir %}tree{% else %}blob{% endif %}/{{ entry.name }}">{{ entry.name }}</a></td><td class="t-2 t-sm">{{ entry.message }}</td><td class="num t-3"><span class="nw">{{ entry.date }}</span></td></tr>
         {% endfor %}
       </tbody>
     </table>
