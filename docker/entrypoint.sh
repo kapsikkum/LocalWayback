@@ -1,9 +1,13 @@
 #!/bin/sh
 set -eu
 
-# The named volume starts owned by root. The app itself runs as an
-# unprivileged user, so hand the data root over before dropping privileges.
-mkdir -p /app/data
-chown localwayback:localwayback /app/data
+# A plain `docker run` starts this entrypoint as root; hand the data root to
+# the unprivileged user before dropping privileges. Compose starts the
+# service as UID 10001 already, so there is nothing to hand over.
+if [ "$(id -u)" -eq 0 ]; then
+    mkdir -p /app/data
+    chown localwayback:localwayback /app/data
+    exec gosu localwayback:localwayback "$@"
+fi
 
-exec gosu localwayback:localwayback "$@"
+exec "$@"

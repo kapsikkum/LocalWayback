@@ -32,9 +32,11 @@ jobs:
           tags: localwayback:ci
           cache-from: type=gha
           cache-to: type=gha,mode=max
-      - name: Smoke test the image
+      - name: Smoke test the image as the unprivileged Compose user
         run: |
           docker run -d --name lw-smoke \
+            -u 10001:10001 \
+            -v lw-smoke-data:/app/data \
             -p 8420:8420 \
             -e LW_BIND=0.0.0.0:8420 \
             -e LW_BASE_URL=http://127.0.0.1:8420 \

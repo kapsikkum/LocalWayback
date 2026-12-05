@@ -3,6 +3,9 @@ services:
     build: .
     image: localwayback:local
     restart: unless-stopped
+    # Keep the server and `docker compose exec` on the same unprivileged user,
+    # so CLI commands never leave root-owned files in the data volume.
+    user: "10001:10001"
     ports:
       - "8420:8420"
     environment:

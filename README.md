@@ -189,7 +189,7 @@ localwayback ia cdx 'example.com/*' --from 2024 --max-captures 500
 
 ## Docker details
 
-The image is a multi-stage build: Rust builds `localwayback`, then a slim Debian runtime carries the binary plus `git`, `ffmpeg`, `poppler-utils`, `curl` and `tzdata`. The app runs as UID/GID `10001`; the entrypoint hands `/app/data` to that user before dropping privileges.
+The image is a multi-stage build: Rust builds `localwayback`, then a slim Debian runtime carries the binary plus `git`, `ffmpeg`, `poppler-utils`, `curl` and `tzdata`. The app runs as UID/GID `10001`. Compose starts the service as that user, so `docker compose exec` writes with the same owner; a plain `docker run` starts the entrypoint as root, hands `/app/data` to the user, then drops privileges.
 
 Build and run manually:
 
