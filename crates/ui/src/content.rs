@@ -126,9 +126,12 @@ async fn with_theme(mut req: Request, next: Next) -> Response {
 const CSP: &str = "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; frame-ancestors 'self'";
 /// Raw replay documents are always sandboxed, whether they are framed or opened
 /// directly. The iframe attribute mirrors these allowances so a browser that
-/// ignores one is still constrained by the other.
-const REPLAY_CSP: &str =
-    "sandbox allow-scripts allow-forms allow-same-origin allow-popups; frame-ancestors 'self'";
+/// ignores one is still constrained by the other. Archived CSS is allowed,
+/// including inline `<style>` blocks, or every page renders as bare text.
+/// Scripts stay blocked: archived JavaScript must not run with this origin.
+const REPLAY_CSP: &str = "sandbox allow-forms allow-same-origin allow-popups; \
+     default-src 'none'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; \
+     font-src 'self' data:; media-src 'self' data:; frame-src 'self'; frame-ancestors 'self'";
 
 /// Build the content router (fixtures only; used by the shard tests).
 pub fn router() -> Router {

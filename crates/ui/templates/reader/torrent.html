@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% import "partials/ui.html" as ui %}
 {% block title %}{{ t.name }} · Torrents · LocalWayback{% endblock %}
-{% block head %}<script src="/static/torrents.js" defer></script>{% endblock %}
+{% block head %}<script src="/static/torrents.js?v=3" defer></script>{% endblock %}
 {% block content %}
 <nav class="crumbs" aria-label="Breadcrumb"><a href="/">Browse</a><span class="sep-dot"></span><a href="/torrents">Torrents</a><span class="sep-dot"></span><span>{{ t.name }}</span></nav>
 <div class="page-head">

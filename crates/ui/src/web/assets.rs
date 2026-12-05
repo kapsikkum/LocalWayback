@@ -1,6 +1,6 @@
 //! Embedded static assets. No filesystem access at runtime.
 //!
-//! `/static/{*path}` serves the `static/` tree with a one-hour cache and a
+//! `/static/{*path}` serves the `static/` tree with a revalidating cache and a
 //! deterministic ETag (FNV-1a over the bytes, so restarts keep the ETag).
 
 use axum::body::Body;
@@ -44,7 +44,7 @@ pub async fn serve(Path(path): Path<String>, headers: HeaderMap) -> Response {
     }
     head.insert(
         CACHE_CONTROL,
-        HeaderValue::from_static("public, max-age=3600"),
+        HeaderValue::from_static("public, max-age=0, must-revalidate"),
     );
     if let Ok(value) = HeaderValue::from_str(&etag) {
         head.insert(ETAG, value);

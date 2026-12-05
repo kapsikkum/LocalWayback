@@ -243,8 +243,16 @@ async fn replay_serves_html_in_a_sandboxed_frame() {
         "origin banner missing: {outer}"
     );
     assert!(
-        outer.contains("sandbox=\"allow-scripts allow-forms allow-same-origin allow-popups\""),
+        outer.contains("sandbox=\"allow-forms allow-same-origin allow-popups\""),
         "iframe sandbox missing: {outer}"
+    );
+    let outer_csp = headers
+        .get("content-security-policy")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default();
+    assert!(
+        outer_csp.contains("style-src 'self'") && !outer_csp.contains("'unsafe-inline'"),
+        "app chrome keeps its strict CSP: {outer_csp}"
     );
     assert!(
         outer.contains("/web/20000101000000if_/http://example.com/page"),
@@ -269,8 +277,10 @@ async fn replay_serves_html_in_a_sandboxed_frame() {
         headers
             .get("content-security-policy")
             .and_then(|value| value.to_str().ok())
-            .is_some_and(|value| value.contains("sandbox")),
-        "inner replay must carry a sandbox CSP"
+            .is_some_and(|value| value.contains("sandbox")
+                && value.contains("style-src 'self' 'unsafe-inline'")
+                && value.contains("default-src 'none'")),
+        "inner replay must allow archived CSS but block scripts"
     );
     assert!(headers.get("set-cookie").is_none());
     assert!(

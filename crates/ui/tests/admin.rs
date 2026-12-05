@@ -268,7 +268,7 @@ async fn no_inline_script_or_style_anywhere() {
             "{route} must not contain an inline script"
         );
         assert!(
-            body.contains("<script src=\"/static/theme.js\""),
+            body.contains("<script src=\"/static/theme.js"),
             "{route} boots the theme from the external script"
         );
     }

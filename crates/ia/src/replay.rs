@@ -920,6 +920,7 @@ impl HtmlRewriter {
                     out.push_str(&self.pending[..end]);
                     self.pending.drain(..end);
                     self.script = false;
+                    continue;
                 } else if final_chunk {
                     out.push_str(&self.pending);
                     self.pending.clear();
@@ -992,7 +993,11 @@ impl HtmlRewriter {
             }
             let name = tag_name(&tag);
             if name == "script" {
-                out.push_str(&tag);
+                // Rewrite the opening tag (external `src` included) before
+                // switching to raw script-body mode. Previously `<script
+                // src="/app.js">` kept its root-relative URL and requested
+                // LocalWayback's own `/app.js`.
+                out.push_str(&self.rewrite_tag(&tag, &name));
                 self.script = true;
             } else if name == "style" {
                 out.push_str(&tag);
@@ -1433,6 +1438,7 @@ mod tests {
             <img src="/i.png" srcset="a.png 1x, b.png 2x">
             <form action="search"><input style="background:url(bg.png)"></form>
             <style>@import url(print.css); .x{background:url(../x.png)}</style>
+            <script src="/app.js"></script>
             <script>var u = "keep/me.js";</script>
             <a href="mailto:a@b">mail</a>
             <meta http-equiv="refresh" content="5; url=/next">
@@ -1461,6 +1467,12 @@ mod tests {
             out.contains("url(&quot;/web/20200101000000/https://example.com/assets/bg.png&quot;)")
         );
         assert!(out.contains("url(\"/web/20200101000000/https://example.com/assets/print.css\")"));
+        assert!(
+            out.contains(
+                r#"<script src="/web/20200101000000/https://example.com/app.js"></script>"#
+            ),
+            "external script src must be rewritten: {out}"
+        );
         assert!(
             out.contains("keep/me.js"),
             "script bodies are untouched: {out}"

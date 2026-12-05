@@ -15,7 +15,12 @@ pub const CSP: &str = "default-src 'self'; img-src 'self' data:; style-src 'self
 pub async fn security_headers(request: Request, next: Next) -> Response {
     let mut response = next.run(request).await;
     let headers = response.headers_mut();
-    headers.insert(CONTENT_SECURITY_POLICY, HeaderValue::from_static(CSP));
+    // Replay responses set their own CSP: archived documents need a different
+    // policy from the app chrome. Only fill in the app default when none was
+    // provided, otherwise this layer would overwrite it.
+    if !headers.contains_key(CONTENT_SECURITY_POLICY) {
+        headers.insert(CONTENT_SECURITY_POLICY, HeaderValue::from_static(CSP));
+    }
     headers.insert(X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
     headers.insert(REFERRER_POLICY, HeaderValue::from_static("same-origin"));
     response
