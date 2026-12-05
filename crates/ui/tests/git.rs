@@ -128,12 +128,18 @@ async fn the_index_has_a_paste_form() {
     let state = state(true).await;
     let (status, html) = get(content::router_with_state(state), "/git").await;
     assert_eq!(status, StatusCode::OK);
-    assert!(html.contains("method=\"post\" action=\"/git/add\""), "{html}");
+    assert!(
+        html.contains("method=\"post\" action=\"/git/add\""),
+        "{html}"
+    );
     assert!(html.contains("name=\"url\""));
     assert!(html.contains("name=\"source\""));
     assert!(html.contains("Archive repository"));
     assert!(!html.contains("id=\"git-queue-off\""), "queue is running");
-    assert!(!html.contains("id=\"git-flash\""), "no flash without a result");
+    assert!(
+        !html.contains("id=\"git-flash\""),
+        "no flash without a result"
+    );
 }
 
 #[tokio::test]
@@ -159,7 +165,10 @@ async fn add_registers_one_repository_and_queues_exactly_one_sync() {
     assert_eq!(created[0].owner, "octo");
     assert_eq!(created[0].name, "widgets");
     assert_eq!(created[0].source_name, "default");
-    assert_eq!(created[0].upstream_url, "https://93.184.216.34/octo/widgets.git");
+    assert_eq!(
+        created[0].upstream_url,
+        "https://93.184.216.34/octo/widgets.git"
+    );
     assert_eq!(source_count(&state).await, 1);
     assert!(
         created[0].last_fetch_at.is_none(),
@@ -175,7 +184,10 @@ async fn add_registers_one_repository_and_queues_exactly_one_sync() {
     let (status, html) = get(router, &location).await;
     assert_eq!(status, StatusCode::OK);
     assert!(html.contains("id=\"git-flash\""), "{html}");
-    assert!(html.contains("Registered octo/widgets and queued a sync."), "{html}");
+    assert!(
+        html.contains("Registered octo/widgets and queued a sync."),
+        "{html}"
+    );
     assert!(html.contains("s-ok-box"));
     assert!(html.contains("href=\"/git/default/octo/widgets\""));
 }
@@ -193,7 +205,11 @@ async fn adding_the_same_repository_again_says_so() {
     );
     assert_eq!(repos(&state).await.len(), 1);
     assert_eq!(source_count(&state).await, 1);
-    assert_eq!(sync_jobs(&state).await.len(), 2, "a repeat queues a re-sync");
+    assert_eq!(
+        sync_jobs(&state).await.len(),
+        2,
+        "a repeat queues a re-sync"
+    );
 
     let (_, html) = get(router, &location).await;
     assert!(
@@ -212,7 +228,10 @@ async fn a_named_source_is_used_and_a_bad_one_is_refused() {
         "url=https%3A%2F%2F93.184.216.34%2Focto%2Fwidgets.git&source=mirrors",
     )
     .await;
-    assert!(location.starts_with("/git?added=octo/widgets"), "{location}");
+    assert!(
+        location.starts_with("/git?added=octo/widgets"),
+        "{location}"
+    );
     assert_eq!(repos(&state).await[0].source_name, "mirrors");
 
     let (status, location) = post(

@@ -483,7 +483,11 @@ async fn capturing_a_repository_url_also_queues_a_git_mirror() {
     let (_, again) = post(router.clone(), "/web/capture", REPO_FORM).await;
     assert!(again.contains("&git=exists&repo="), "{again}");
     assert_eq!(repos(&state).await.len(), 1, "no duplicate repository");
-    assert_eq!(git_jobs(&state).await.len(), 2, "a repeat queues another sync");
+    assert_eq!(
+        git_jobs(&state).await.len(),
+        2,
+        "a repeat queues another sync"
+    );
     let (_, html) = get(router, &again).await;
     assert!(
         html.contains("A git mirror was already registered and was queued again."),
@@ -501,7 +505,10 @@ async fn watch_and_backfill_also_queue_a_git_mirror() {
         "url=github.com%2Foctocat%2FHello-World&schedule=weekly",
     )
     .await;
-    assert!(location.contains("queued=watch&state=started"), "{location}");
+    assert!(
+        location.contains("queued=watch&state=started"),
+        "{location}"
+    );
     assert!(location.contains("&git=queued&repo=octocat%2FHello-World"));
     assert_eq!(seeds(&state).await.len(), 1);
     assert_eq!(repos(&state).await.len(), 1);

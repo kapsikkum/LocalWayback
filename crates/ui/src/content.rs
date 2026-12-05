@@ -830,10 +830,7 @@ fn valid_git_source_name(name: &str) -> bool {
             .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-'))
 }
 
-async fn git_add(
-    app: Option<Extension<Arc<AppState>>>,
-    Form(form): Form<GitAddForm>,
-) -> Response {
+async fn git_add(app: Option<Extension<Arc<AppState>>>, Form(form): Form<GitAddForm>) -> Response {
     let url = form.url.trim();
     if url.is_empty() {
         return git_error("A repository URL is required.");
