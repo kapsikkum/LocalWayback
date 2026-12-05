@@ -8,11 +8,37 @@
   </div>
 </div>
 
+{% if let Some(flash) = flash %}
+<div class="alert {{ flash.class }}" id="git-flash"><svg class="i"><use href="#{% if flash.class == "s-ok-box" || flash.class == "s-info-box" %}i-check{% else %}i-alert{% endif %}"/></svg><div>{{ flash.message }}</div></div>
+{% endif %}
+
+<section class="panel" id="git-add">
+  <div class="panel-h">
+    <h2><svg class="i"><use href="#i-download"/></svg>Archive a repository</h2>
+    <span class="t-xs t-3">runs as a background job</span>
+  </div>
+  <div class="panel-b stack">
+    {% if !queue_available %}
+    <div class="alert s-warn-box" id="git-queue-off"><svg class="i"><use href="#i-alert"/></svg><div>The job queue is not running in this process, so a repository can be registered but no sync will start. Start the server with <span class="mono">localwayback serve</span>.</div></div>
+    {% endif %}
+    <form class="stack" method="post" action="/git/add" id="git-add-form">
+      <div class="grid-2">
+        <div class="field"><label class="label-t" for="git-url">Repository URL</label><input class="input mono" id="git-url" name="url" type="text" placeholder="https://github.com/owner/repo" maxlength="2048" required></div>
+        <div class="field"><label class="label-t" for="git-source">Source name</label><input class="input mono" id="git-source" name="source" type="text" placeholder="default" maxlength="64"></div>
+      </div>
+      <div class="spread">
+        <span class="hint">Registers the repository and queues one <span class="mono">git_repo_sync</span> job. Nothing is cloned while this page loads.</span>
+        <button class="btn btn-primary" type="submit"><svg class="i"><use href="#i-download"/></svg>Archive repository</button>
+      </div>
+    </form>
+  </div>
+</section>
+
 {% if repos.len() == 0 %}
 <section class="panel">
   <div class="panel-h"><h2>No repositories yet</h2></div>
   <div class="panel-b">
-    <p class="t-2">Nothing is mirrored on this instance. Register a remote with
+    <p class="t-2">Nothing is mirrored on this instance. Paste a repository URL above, register a remote with
       <span class="mono">localwayback git add &lt;url&gt; --source &lt;name&gt;</span>, or schedule the
       <span class="mono">git_repo_sync</span> job.</p>
   </div>

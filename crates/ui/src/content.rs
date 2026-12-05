@@ -29,7 +29,10 @@ use localwayback_core::domain::Origin;
 use localwayback_core::ids::new_id;
 use localwayback_core::repos::{collections, replicas};
 use localwayback_crawl::{CrawlError, CrawlService, UrlSeedRunState, WatchSchedule};
-use localwayback_git::{browse, store as git_store, wiki_slug};
+use localwayback_git::jobs::GIT_REPO_SYNC;
+use localwayback_git::{
+    GitService, GitSettings, browse, looks_like_git_repo_url, store as git_store, wiki_slug,
+};
 use localwayback_ingest::IngestRequest;
 use localwayback_torrent::{MAX_TORRENT_BYTES, SourceSpec, TorrentService};
 use rust_embed::RustEmbed;
@@ -152,6 +155,7 @@ fn build(app: Option<Arc<AppState>>) -> Router {
     // document need different policies, so they are layered separately.
     let content = Router::new()
         .route("/git", get(git_index))
+        .route("/git/add", post(git_add))
         .route("/git/{source}/{owner}/{repo}", get(git_repo))
         .route(
             "/git/{source}/{owner}/{repo}/issues/{number}",
@@ -618,11 +622,91 @@ struct GitIndexTmpl<'a> {
     theme: &'static str,
     nav: &'static str,
     repos: &'a [GitIndexRow],
+    flash: Option<WebFlash>,
+    queue_available: bool,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct GitIndexQuery {
+    /// `owner/name`, set by the add redirect.
+    added: Option<String>,
+    /// `created` or `exists`.
+    state: Option<String>,
+    /// `queued`, `unavailable` or `failed`.
+    queue: Option<String>,
+    detail: Option<String>,
+    error: Option<String>,
+}
+
+fn git_index_flash(query: &GitIndexQuery) -> Option<WebFlash> {
+    if let Some(error) = query.error.as_deref().filter(|error| !error.is_empty()) {
+        return Some(WebFlash {
+            class: "s-bad-box",
+            message: error.chars().take(400).collect(),
+        });
+    }
+    let name: String = query
+        .added
+        .as_deref()
+        .filter(|name| !name.is_empty())?
+        .chars()
+        .take(200)
+        .collect();
+    let created = match query.state.as_deref()? {
+        "created" => true,
+        "exists" => false,
+        _ => return None,
+    };
+    let (class, message) = match (query.queue.as_deref()?, created) {
+        ("queued", true) => (
+            "s-ok-box",
+            format!(
+                "Registered {name} and queued a sync. Nothing is cloned while this page loads; it is listed below without a head until the job has run."
+            ),
+        ),
+        ("queued", false) => (
+            "s-info-box",
+            format!("{name} is already registered. A sync was queued again."),
+        ),
+        ("unavailable", true) => (
+            "s-warn-box",
+            format!(
+                "Registered {name}, but the job queue is not running, so no sync was started. Start the server with `localwayback serve`, or run `localwayback git sync` for this repository."
+            ),
+        ),
+        ("unavailable", false) => (
+            "s-warn-box",
+            format!(
+                "{name} is already registered. The job queue is not running, so no sync was started."
+            ),
+        ),
+        ("failed", _) => {
+            let detail: String = query
+                .detail
+                .as_deref()
+                .unwrap_or_default()
+                .chars()
+                .take(300)
+                .collect();
+            let status = if created {
+                "registered"
+            } else {
+                "already registered"
+            };
+            (
+                "s-warn-box",
+                format!("{name} is {status}, but the sync job could not be queued: {detail}"),
+            )
+        }
+        _ => return None,
+    };
+    Some(WebFlash { class, message })
 }
 
 async fn git_index(
     State(state): State<Arc<ContentState>>,
     Extension(Theme(theme)): Extension<Theme>,
+    Query(query): Query<GitIndexQuery>,
 ) -> Response {
     let mut rows = Vec::new();
     if let Some(app) = state.app()
@@ -655,11 +739,139 @@ async fn git_index(
             });
         }
     }
+    let queue_available = state.app().is_some_and(|app| app.jobs.is_some());
     render(GitIndexTmpl {
         theme,
         nav: "git",
         repos: &rows,
+        flash: git_index_flash(&query),
+        queue_available,
     })
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct GitAddForm {
+    #[serde(default)]
+    url: String,
+    #[serde(default)]
+    source: String,
+}
+
+fn git_error(message: &str) -> Response {
+    Redirect::to(&format!("/git?error={}", urlencode(message))).into_response()
+}
+
+/// A registered repository and whether its sync job was queued.
+struct GitRegistration {
+    owner: String,
+    name: String,
+    created: bool,
+    queue: GitQueueState,
+}
+
+enum GitQueueState {
+    Queued,
+    Unavailable,
+    Failed(String),
+}
+
+impl GitRegistration {
+    fn full_name(&self) -> String {
+        format!("{}/{}", self.owner, self.name)
+    }
+}
+
+/// Register `url` under `source` and queue one `git_repo_sync`. Nothing is
+/// cloned here; the job does that. `Err` means nothing was registered.
+async fn register_git_repo(
+    app: &AppState,
+    url: &str,
+    source: &str,
+) -> Result<GitRegistration, String> {
+    let service = GitService::new(
+        app.pool.clone(),
+        app.router.clone(),
+        app.data_dir.clone(),
+        GitSettings::from_config(&app.config),
+    );
+    let (repo_id, created) = service
+        .add_repository(url, source)
+        .await
+        .map_err(|err| err.to_string())?;
+    let repo = service
+        .repo(&repo_id)
+        .await
+        .map_err(|err| err.to_string())?;
+    let queue = match &app.jobs {
+        None => GitQueueState::Unavailable,
+        Some(queue) => {
+            let payload = serde_json::json!({ "repo_id": repo_id });
+            match queue.enqueue(GIT_REPO_SYNC, &payload, 100).await {
+                Ok(_) => GitQueueState::Queued,
+                Err(err) => GitQueueState::Failed(err.to_string()),
+            }
+        }
+    };
+    Ok(GitRegistration {
+        owner: repo.owner,
+        name: repo.name,
+        created,
+        queue,
+    })
+}
+
+/// Letters, digits, `.`, `_` and `-`: the source name is a URL path segment.
+fn valid_git_source_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 64
+        && !name.starts_with('.')
+        && name
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-'))
+}
+
+async fn git_add(
+    app: Option<Extension<Arc<AppState>>>,
+    Form(form): Form<GitAddForm>,
+) -> Response {
+    let url = form.url.trim();
+    if url.is_empty() {
+        return git_error("A repository URL is required.");
+    }
+    if url.len() > 2048 {
+        return git_error("That URL is too long (limit 2048 characters).");
+    }
+    let source = match form.source.trim() {
+        "" => "default",
+        source => source,
+    };
+    if !valid_git_source_name(source) {
+        return git_error(
+            "The source name may only use letters, digits, dots, underscores and hyphens (64 characters at most).",
+        );
+    }
+    let Some(app) = app.map(|Extension(app)| app) else {
+        return git_error("The application state is not attached to this server.");
+    };
+    match register_git_repo(&app, url, source).await {
+        Ok(done) => {
+            let state = if done.created { "created" } else { "exists" };
+            let (queue, detail) = match &done.queue {
+                GitQueueState::Queued => ("queued", String::new()),
+                GitQueueState::Unavailable => ("unavailable", String::new()),
+                GitQueueState::Failed(reason) => {
+                    ("failed", format!("&detail={}", urlencode(reason)))
+                }
+            };
+            Redirect::to(&format!(
+                "/git?added={}/{}&state={state}&queue={queue}{detail}",
+                urlencode(&done.owner),
+                urlencode(&done.name)
+            ))
+            .into_response()
+        }
+        Err(message) => git_error(&format!("Could not register that repository: {message}")),
+    }
 }
 
 #[derive(Template)]
@@ -2090,6 +2302,13 @@ struct WebQuery {
     /// `hourly`, `daily` or `weekly` (watch only).
     schedule: Option<String>,
     error: Option<String>,
+    /// `queued`, `exists`, `unavailable`, `unsynced` or `error`: what the
+    /// automatic git mirror of a repository URL did.
+    git: Option<String>,
+    /// `owner/name` of the repository for `git=queued`.
+    repo: Option<String>,
+    /// Reason for `git=error` and `git=unsynced`.
+    detail: Option<String>,
 }
 
 async fn load_web_view(app: Option<&Arc<AppState>>, url: &str) -> WebView {
@@ -2212,7 +2431,83 @@ fn web_flash(query: &WebQuery) -> Option<WebFlash> {
         ),
         _ => return None,
     };
-    Some(WebFlash { class, message })
+    Some(with_git_note(class, message, query))
+}
+
+/// Append one sentence about the automatic git mirror. A mirror that was not
+/// queued turns a success box into a warning.
+fn with_git_note(class: &'static str, message: String, query: &WebQuery) -> WebFlash {
+    let detail: String = query
+        .detail
+        .as_deref()
+        .unwrap_or_default()
+        .chars()
+        .take(300)
+        .collect();
+    let (warn, note) = match query.git.as_deref() {
+        Some("queued") => {
+            let repo: String = query
+                .repo
+                .as_deref()
+                .unwrap_or_default()
+                .chars()
+                .take(200)
+                .collect();
+            (false, format!("A git mirror was also queued for {repo}."))
+        }
+        Some("exists") => (
+            false,
+            "A git mirror was already registered and was queued again.".to_string(),
+        ),
+        Some("unavailable") => (
+            true,
+            "This looks like a git repository, but the job queue is not running, so no mirror was queued."
+                .to_string(),
+        ),
+        Some("unsynced") => (
+            true,
+            format!(
+                "This looks like a git repository and it was registered, but the mirror sync could not be queued: {detail}"
+            ),
+        ),
+        Some("error") => (
+            true,
+            format!("This looks like a git repository, but it could not be registered: {detail}"),
+        ),
+        _ => return WebFlash { class, message },
+    };
+    let class = if warn && class == "s-ok-box" {
+        "s-warn-box"
+    } else {
+        class
+    };
+    WebFlash {
+        class,
+        message: format!("{message} {note}"),
+    }
+}
+
+/// Query parameters for the automatic git mirror of an explicit web action.
+/// Empty when `target` is not a repository URL. Called only after the web
+/// action itself was accepted, and never fails it.
+async fn web_git_params(app: &AppState, target: &str) -> String {
+    if !looks_like_git_repo_url(target) {
+        return String::new();
+    }
+    match register_git_repo(app, target, "default").await {
+        Ok(done) => {
+            let repo = urlencode(&done.full_name());
+            match &done.queue {
+                GitQueueState::Queued if done.created => format!("&git=queued&repo={repo}"),
+                GitQueueState::Queued => format!("&git=exists&repo={repo}"),
+                GitQueueState::Unavailable => format!("&git=unavailable&repo={repo}"),
+                GitQueueState::Failed(reason) => {
+                    format!("&git=unsynced&repo={repo}&detail={}", urlencode(reason))
+                }
+            }
+        }
+        Err(message) => format!("&git=error&detail={}", urlencode(&message)),
+    }
 }
 
 async fn web(
@@ -2344,7 +2639,10 @@ async fn web_backfill(
         .enqueue(localwayback_ia::IA_CDX_INGEST, &payload, 20)
         .await
     {
-        Ok(_) => web_redirect(&target, "queued=backfill"),
+        Ok(_) => {
+            let git = web_git_params(&app, &target).await;
+            web_redirect(&target, &format!("queued=backfill{git}"))
+        }
         Err(err) => web_error(&target, &format!("Could not queue the backfill: {err}")),
     }
 }
@@ -2424,9 +2722,10 @@ async fn web_crawl_action(
                 UrlSeedRunState::Blocked => "blocked",
             };
             let schedule = watch.map(WatchSchedule::as_str).unwrap_or_default();
+            let git = web_git_params(&app, &target).await;
             web_redirect(
                 &target,
-                &format!("queued={kind}&state={state}&schedule={schedule}"),
+                &format!("queued={kind}&state={state}&schedule={schedule}{git}"),
             )
         }
         Err(CrawlError::Disabled) => web_error(&target, "The crawler is disabled."),

@@ -1630,6 +1630,92 @@ fn attachment_filename(url: &str) -> String {
     }
 }
 
+const KNOWN_FORGES: &[&str] = &[
+    "github.com",
+    "www.github.com",
+    "gitlab.com",
+    "www.gitlab.com",
+    "codeberg.org",
+    "bitbucket.org",
+];
+
+/// First path segments on the known forges that are site pages, not owners.
+const RESERVED_OWNERS: &[&str] = &[
+    "about",
+    "account",
+    "apps",
+    "collections",
+    "dashboard",
+    "enterprise",
+    "events",
+    "explore",
+    "features",
+    "groups",
+    "issues",
+    "join",
+    "login",
+    "marketplace",
+    "new",
+    "notifications",
+    "org",
+    "orgs",
+    "pricing",
+    "pulls",
+    "repo",
+    "search",
+    "security",
+    "settings",
+    "site",
+    "sponsors",
+    "topics",
+    "trending",
+    "user",
+    "users",
+    "workspace",
+];
+
+/// Whether a pasted web URL names a repository itself, so a mirror can be
+/// offered without guessing. Deliberately strict: http(s) only, no
+/// credentials, query or fragment, and exactly `owner/repo` after dropping a
+/// `.git` suffix. A known forge (GitHub, GitLab, Codeberg, Bitbucket) needs no
+/// suffix; any other host needs `.git`. Issue, pull, tree and blob pages on a
+/// forge, and site pages such as `github.com/orgs/x`, are not repositories.
+pub fn looks_like_git_repo_url(url: &str) -> bool {
+    let Ok(parsed) = reqwest::Url::parse(url.trim()) else {
+        return false;
+    };
+    if !matches!(parsed.scheme(), "http" | "https")
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+    {
+        return false;
+    }
+    let Some(host) = parsed.host_str().map(str::to_ascii_lowercase) else {
+        return false;
+    };
+    let Some(segments) = parsed.path_segments() else {
+        return false;
+    };
+    let mut segments: Vec<&str> = segments.filter(|segment| !segment.is_empty()).collect();
+    if segments.len() != 2 {
+        return false;
+    }
+    let has_suffix = segments[1].ends_with(".git");
+    if has_suffix {
+        segments[1] = &segments[1][..segments[1].len() - ".git".len()];
+    }
+    if segments.iter().any(|segment| segment.is_empty()) {
+        return false;
+    }
+    if KNOWN_FORGES.contains(&host.as_str()) {
+        let owner = segments[0].to_ascii_lowercase();
+        return !RESERVED_OWNERS.contains(&owner.as_str());
+    }
+    has_suffix
+}
+
 /// Parse `https://github.com/owner/repo(.git)` and `git@github.com:owner/repo.git`
 /// under the default policy (no local paths, no options, no helpers).
 pub fn parse_repo_url(url: &str) -> Option<(String, String)> {
@@ -1661,4 +1747,72 @@ pub fn parse_repo_url_with(url: &str, policy: &GitPolicy) -> Option<(String, Str
         return None;
     }
     Some((owner.to_string(), name.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::looks_like_git_repo_url;
+
+    #[test]
+    fn known_forges_need_exactly_owner_and_repo() {
+        for url in [
+            "https://github.com/octocat/Hello-World",
+            "https://github.com/octocat/Hello-World/",
+            "https://github.com/octocat/Hello-World.git",
+            "http://www.github.com/octocat/Hello-World",
+            "https://gitlab.com/group/project",
+            "https://www.gitlab.com/group/project.git",
+            "https://codeberg.org/forgejo/forgejo",
+            "https://bitbucket.org/atlassian/python-bitbucket",
+            "  https://GitHub.com/octocat/Hello-World  ",
+        ] {
+            assert!(looks_like_git_repo_url(url), "{url}");
+        }
+    }
+
+    #[test]
+    fn dot_git_marks_a_repository_on_any_host() {
+        assert!(looks_like_git_repo_url("https://example.com/a/b.git"));
+        assert!(looks_like_git_repo_url("http://93.184.216.34/a/b.git"));
+        assert!(!looks_like_git_repo_url("https://example.com/a/b/c.git"));
+        assert!(!looks_like_git_repo_url("https://example.com/b.git"));
+        assert!(!looks_like_git_repo_url("https://example.com/a/.git"));
+    }
+
+    #[test]
+    fn ordinary_pages_and_forge_subpages_are_not_repositories() {
+        for url in [
+            "https://example.com/a/b",
+            "https://example.com/",
+            "https://github.com/octocat",
+            "https://github.com/octocat/Hello-World/issues/1",
+            "https://github.com/octocat/Hello-World/pull/2",
+            "https://github.com/octocat/Hello-World/tree/main",
+            "https://github.com/octocat/Hello-World/blob/main/README",
+            "https://github.com/octocat/Hello-World?tab=readme",
+            "https://github.com/octocat/Hello-World#readme",
+            "https://github.com/orgs/octocat",
+            "https://github.com/topics/rust",
+            "https://user:pw@github.com/octocat/Hello-World",
+            "https://github.com/octocat/.git",
+        ] {
+            assert!(!looks_like_git_repo_url(url), "{url}");
+        }
+    }
+
+    #[test]
+    fn non_http_and_unparseable_urls_are_refused() {
+        for url in [
+            "",
+            "github.com/octocat/Hello-World",
+            "git@github.com:octocat/Hello-World.git",
+            "ssh://git@github.com/octocat/Hello-World.git",
+            "git://github.com/octocat/Hello-World.git",
+            "file:///srv/git/a/b.git",
+            "ftp://example.com/a/b.git",
+            "not a url",
+        ] {
+            assert!(!looks_like_git_repo_url(url), "{url}");
+        }
+    }
 }

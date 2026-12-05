@@ -24,6 +24,14 @@ const PAGE_FORM: &str = "url=http%3A%2F%2F93.184.216.34%2Fpage";
 const PAGE_QUERY: &str = "/web?url=http%3A%2F%2F93.184.216.34%2Fpage";
 
 async fn state(crawl_enabled: bool, with_queue: bool) -> Arc<AppState> {
+    state_with(crawl_enabled, with_queue, |_| {}).await
+}
+
+async fn state_with(
+    crawl_enabled: bool,
+    with_queue: bool,
+    configure: impl FnOnce(&mut Config),
+) -> Arc<AppState> {
     let dir = tempfile::tempdir().expect("tempdir");
     let mut config = Config {
         database: DatabaseConfig {
@@ -33,6 +41,7 @@ async fn state(crawl_enabled: bool, with_queue: bool) -> Arc<AppState> {
         ..Config::default()
     };
     config.crawl.enabled = crawl_enabled;
+    configure(&mut config);
     config.storage.data_dir = dir.path().join("data");
     config.storage.tiers[0].root = Some(dir.path().join("hot"));
     std::fs::create_dir_all(&config.storage.data_dir).expect("data");
@@ -400,4 +409,178 @@ async fn capture_and_watch_refuse_private_targets() {
     }
     assert!(seeds(&state).await.is_empty());
     assert_eq!(runs(&state).await, 0);
+}
+
+const REPO: &str = "https://github.com/octocat/Hello-World";
+const REPO_FORM: &str = "url=https%3A%2F%2Fgithub.com%2Foctocat%2FHello-World";
+
+/// Lets a capture of `github.com` through without resolving DNS.
+fn allow_github(config: &mut Config) {
+    config.crawl.allow_private_targets = true;
+    config.crawl.private_allowlist = vec!["github.com".to_string()];
+}
+
+async fn repos(state: &Arc<AppState>) -> Vec<localwayback_git::GitRepoRecord> {
+    localwayback_git::store::list_repos(&state.pool)
+        .await
+        .expect("repos")
+}
+
+async fn git_jobs(state: &Arc<AppState>) -> Vec<JobRecord> {
+    jobs(state)
+        .await
+        .into_iter()
+        .filter(|job| job.kind == "git_repo_sync")
+        .collect()
+}
+
+fn job_repo_id(job: &JobRecord) -> String {
+    let payload: serde_json::Value = serde_json::from_str(&job.payload_json).expect("payload");
+    payload["repo_id"].as_str().expect("repo_id").to_string()
+}
+
+#[tokio::test]
+async fn capturing_a_repository_url_also_queues_a_git_mirror() {
+    let state = state_with(true, true, allow_github).await;
+    let router = content::router_with_state(state.clone());
+    let (status, location) = post(router.clone(), "/web/capture", REPO_FORM).await;
+    assert!(status.is_redirection(), "{status}");
+    assert!(
+        location.contains("queued=capture&state=started"),
+        "{location}"
+    );
+    assert!(
+        location.contains("&git=queued&repo=octocat%2FHello-World"),
+        "{location}"
+    );
+
+    assert_eq!(seeds(&state).await.len(), 1, "the crawl seed still exists");
+    assert_eq!(runs(&state).await, 1);
+    assert!(
+        jobs(&state)
+            .await
+            .iter()
+            .any(|job| job.kind == "crawl_seed_expand")
+    );
+    let created = repos(&state).await;
+    assert_eq!(created.len(), 1);
+    assert_eq!(created[0].owner, "octocat");
+    assert_eq!(created[0].name, "Hello-World");
+    assert_eq!(created[0].source_name, "default");
+    assert_eq!(created[0].upstream_url, REPO);
+    let sync = git_jobs(&state).await;
+    assert_eq!(sync.len(), 1);
+    assert_eq!(job_repo_id(&sync[0]), created[0].id);
+    assert_eq!(sync[0].priority, 100);
+
+    let (_, html) = get(router.clone(), &location).await;
+    assert!(html.contains("Capture queued"), "{html}");
+    assert!(
+        html.contains("A git mirror was also queued for octocat/Hello-World."),
+        "{html}"
+    );
+
+    let (_, again) = post(router.clone(), "/web/capture", REPO_FORM).await;
+    assert!(again.contains("&git=exists&repo="), "{again}");
+    assert_eq!(repos(&state).await.len(), 1, "no duplicate repository");
+    assert_eq!(git_jobs(&state).await.len(), 2, "a repeat queues another sync");
+    let (_, html) = get(router, &again).await;
+    assert!(
+        html.contains("A git mirror was already registered and was queued again."),
+        "{html}"
+    );
+}
+
+#[tokio::test]
+async fn watch_and_backfill_also_queue_a_git_mirror() {
+    let state = state_with(true, true, allow_github).await;
+    let router = content::router_with_state(state.clone());
+    let (_, location) = post(
+        router.clone(),
+        "/web/watch",
+        "url=github.com%2Foctocat%2FHello-World&schedule=weekly",
+    )
+    .await;
+    assert!(location.contains("queued=watch&state=started"), "{location}");
+    assert!(location.contains("&git=queued&repo=octocat%2FHello-World"));
+    assert_eq!(seeds(&state).await.len(), 1);
+    assert_eq!(repos(&state).await.len(), 1);
+    assert_eq!(git_jobs(&state).await.len(), 1);
+
+    let (_, location) = post(
+        router.clone(),
+        "/web/backfill",
+        "url=http%3A%2F%2F93.184.216.34%2Focto%2Fwidgets.git",
+    )
+    .await;
+    assert!(location.contains("queued=backfill"), "{location}");
+    assert!(
+        location.contains("&git=queued&repo=octo%2Fwidgets"),
+        "{location}"
+    );
+    assert!(
+        jobs(&state)
+            .await
+            .iter()
+            .any(|job| job.kind == "ia_cdx_ingest")
+    );
+    assert_eq!(repos(&state).await.len(), 2);
+    assert_eq!(git_jobs(&state).await.len(), 2);
+    let (_, html) = get(router, &location).await;
+    assert!(html.contains("Backfill queued"), "{html}");
+    assert!(
+        html.contains("A git mirror was also queued for octo/widgets."),
+        "{html}"
+    );
+}
+
+#[tokio::test]
+async fn ordinary_and_forge_page_urls_do_not_create_a_git_mirror() {
+    let state = state_with(true, true, allow_github).await;
+    let router = content::router_with_state(state.clone());
+    let (_, location) = post(router.clone(), "/web/capture", PAGE_FORM).await;
+    assert!(location.contains("queued=capture"), "{location}");
+    assert!(!location.contains("git="), "{location}");
+
+    for page in [
+        "https%3A%2F%2Fgithub.com%2Foctocat%2FHello-World%2Fissues%2F1",
+        "https%3A%2F%2Fgithub.com%2Foctocat%2FHello-World%2Ftree%2Fmain",
+    ] {
+        let (_, location) = post(router.clone(), "/web/capture", &format!("url={page}")).await;
+        assert!(location.contains("queued=capture"), "{location}");
+        assert!(!location.contains("git="), "{location}");
+    }
+    assert_eq!(seeds(&state).await.len(), 3);
+    assert!(repos(&state).await.is_empty());
+    assert!(git_jobs(&state).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_git_registration_failure_does_not_block_the_capture() {
+    let state = state_with(true, true, |config| {
+        allow_github(config);
+        config.git.allowed_protocols = vec!["ssh".to_string()];
+    })
+    .await;
+    let router = content::router_with_state(state.clone());
+    let (status, location) = post(router.clone(), "/web/capture", REPO_FORM).await;
+    assert!(status.is_redirection(), "{status}");
+    assert!(
+        location.contains("queued=capture&state=started"),
+        "{location}"
+    );
+    assert!(location.contains("&git=error&detail="), "{location}");
+    assert_eq!(seeds(&state).await.len(), 1, "the crawl was still queued");
+    assert_eq!(runs(&state).await, 1);
+    assert!(repos(&state).await.is_empty());
+    assert!(git_jobs(&state).await.is_empty());
+
+    let (_, html) = get(router, &location).await;
+    assert!(html.contains("Capture queued"), "{html}");
+    assert!(
+        html.contains("This looks like a git repository, but it could not be registered:"),
+        "{html}"
+    );
+    assert!(html.contains("s-warn-box"), "{html}");
+    assert!(!html.contains("A git mirror was also queued"), "{html}");
 }

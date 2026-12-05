@@ -22,5 +22,6 @@ pub use model::{
 };
 pub use policy::GitPolicy;
 pub use service::{
-    GitService, GitSettings, parse_repo_url, parse_repo_url_with, wiki_upstream_url,
+    GitService, GitSettings, looks_like_git_repo_url, parse_repo_url, parse_repo_url_with,
+    wiki_upstream_url,
 };
