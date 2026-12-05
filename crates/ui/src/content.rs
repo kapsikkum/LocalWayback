@@ -2732,7 +2732,7 @@ fn replay_view_for(
         origin: capture_origin_label(&row.origin),
         origin_css: capture_origin_css(&row.origin),
         by_line: ia_replay::capture_by_line(&row.origin, &row.display_timestamp()),
-        payload: row.payload_present,
+        payload: row.payload_present || row.warc_blob_hash.is_some(),
         live: false,
         nearest: relation == ia_replay::NearestRelation::After,
         frame_href: ia_replay::replay_frame_path(&row.timestamp_14, &original),
