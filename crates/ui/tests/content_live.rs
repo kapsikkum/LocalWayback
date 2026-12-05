@@ -360,5 +360,5 @@ async fn live_discussion_renders_escaped_with_comments_and_counts() {
     let (_, html) = get(state.clone(), "/git/github/acme/widgets").await;
     assert!(html.contains("Discussions <span class=\"count\">1</span>"));
     let (_, html) = get(state, "/git").await;
-    assert!(html.contains("Discussions"));
+    assert!(html.contains("1 discussions"), "{html}");
 }

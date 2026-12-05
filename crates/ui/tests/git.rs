@@ -297,3 +297,30 @@ async fn without_a_queue_the_repository_is_registered_but_no_sync_is_claimed() {
     );
     assert!(!html.contains("queued a sync"), "{html}");
 }
+
+#[tokio::test]
+async fn the_index_shows_sync_state_and_can_queue_another_sync() {
+    let state = state(true).await;
+    let router = content::router_with_state(state.clone());
+    post(router.clone(), "/git/add", REPO_FORM).await;
+
+    let (_, html) = get(router.clone(), "/git").await;
+    assert!(html.contains(">queued<"), "queued state missing: {html}");
+    assert!(html.contains("action=\"/git/default/octo/widgets/sync\""));
+    assert!(
+        html.contains("type=\"submit\" disabled"),
+        "a queued sync must disable the button: {html}"
+    );
+
+    let (status, location) = post(router.clone(), "/git/default/octo/widgets/sync", "").await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert!(
+        location.starts_with("/git?sync=queued&repo=octo%2Fwidgets"),
+        "{location}"
+    );
+    assert_eq!(sync_jobs(&state).await.len(), 2);
+
+    let (_, html) = get(router, &location).await;
+    assert!(html.contains("id=\"git-flash\""), "{html}");
+    assert!(html.contains("Queued a sync for octo/widgets."), "{html}");
+}

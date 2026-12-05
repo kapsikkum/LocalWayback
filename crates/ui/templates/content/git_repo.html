@@ -10,27 +10,27 @@
     <p class="lede">{{ repo.description }}</p>
     <div class="row-wrap mt-3">
       {% call ui::origin("git", "git") %}
-      <span class="t-sm t-2">Archived copy. Original: <a href="#">{{ repo.source }}.com/{{ repo.owner }}/{{ repo.repo }}</a> <svg class="i i-inline"><use href="#i-external"/></svg></span>
+      <span class="t-sm t-2">Archived copy. Original: <a href="{{ repo.upstream_url }}" rel="noopener noreferrer">{{ repo.upstream_url }}</a> <svg class="i i-inline"><use href="#i-external"/></svg></span>
       <span class="t-sm t-3 sep-dot">{{ repo.language }}</span><span class="t-sm t-3 sep-dot">{{ repo.licence }}</span><span class="t-sm t-3 sep-dot">{{ repo.stars }}</span><span class="t-sm t-3 sep-dot">{{ repo.branches }}</span>
     </div>
   </div>
   <div class="row">
-    <a class="btn" href="#"><svg class="i"><use href="#i-refresh"/></svg>Sync now</a>
-    <a class="btn btn-primary" href="#"><svg class="i"><use href="#i-download"/></svg>Download bundle</a>
+    <form method="post" action="/git/{{ repo.source }}/{{ repo.owner }}/{{ repo.repo }}/sync"><button class="btn" type="submit"><svg class="i"><use href="#i-refresh"/></svg>Sync now</button></form>
+    <a class="btn" href="/git"><svg class="i"><use href="#i-layers"/></svg>All repositories</a>
   </div>
 </div>
 
 <div class="alert s-info-box mb-4">
   <svg class="i"><use href="#i-history"/></svg>
-  <div class="grow t-sm"><b class="fw-5">Viewing the snapshot of <span class="nw">{{ repo.snapshot_date }} {{ repo.snapshot_time }}</span> UTC</b>, head <span class="sha">{{ repo.head }}</span>. Upstream may have changed since. Last sync checked <span class="nw">{{ repo.checked }}</span> and found nothing new.</div>
-  <label class="row t-sm t-2" for="snap">View as of <select class="select w-snap" id="snap">{% for s in repo.snapshots %}<option>{{ s.date }} · {{ s.sha }}</option>{% endfor %}</select></label>
+  <div class="grow t-sm"><b class="fw-5">Viewing the snapshot of <span class="nw">{{ repo.snapshot_date }} {{ repo.snapshot_time }}</span> UTC</b>, head <span class="sha">{{ repo.head }}</span>. Upstream may have changed since. Last sync checked <span class="nw">{{ repo.checked }}</span>.</div>
+  <span class="t-xs t-3 nw">{{ repo.head }}</span>
 </div>
 
 <nav class="tabs mb-4" aria-label="Repository sections">
   <a href="/git/{{ repo.source }}/{{ repo.owner }}/{{ repo.repo }}" aria-current="page"><svg class="i"><use href="#i-file-text"/></svg>Code</a>
-  <a href="#"><svg class="i"><use href="#i-git-commit"/></svg>Commits <span class="count">{{ repo.tabs.commits }}</span></a>
-  <a href="#"><svg class="i"><use href="#i-issue"/></svg>Issues <span class="count">{{ repo.tabs.issues }}</span></a>
-  <a href="#"><svg class="i"><use href="#i-git-pr"/></svg>Pull requests <span class="count">{{ repo.tabs.pulls }}</span></a>
+  <a href="#h-commits"><svg class="i"><use href="#i-git-commit"/></svg>Commits <span class="count">{{ repo.tabs.commits }}</span></a>
+  <a href="#h-th"><svg class="i"><use href="#i-issue"/></svg>Issues <span class="count">{{ repo.tabs.issues }}</span></a>
+  <a href="#h-th"><svg class="i"><use href="#i-git-pr"/></svg>Pull requests <span class="count">{{ repo.tabs.pulls }}</span></a>
   <a href="/git/{{ repo.source }}/{{ repo.owner }}/{{ repo.repo }}/releases"><svg class="i"><use href="#i-tag"/></svg>Releases <span class="count">{{ repo.tabs.releases }}</span></a>
   <a href="/git/{{ repo.source }}/{{ repo.owner }}/{{ repo.repo }}/discussions"><svg class="i"><use href="#i-comment"/></svg>Discussions <span class="count">{{ repo.tabs.discussions }}</span></a>
   <a href="{{ repo.wiki_href }}"><svg class="i"><use href="#i-book"/></svg>Wiki <span class="count">{{ repo.tabs.wiki }}</span></a>
@@ -48,13 +48,13 @@
       <span class="t-xs t-3">All entries below are origin git, from snapshot {{ repo.head }}</span>
     </div>
     <div class="commit commit-strip">
-      <div class="row-3"><span class="avatar">M</span><div><a class="msg" href="#">{{ repo.head_message }}</a><div class="by">{{ repo.head_by }} committed on <span class="nw">{{ repo.head_date }}</span></div></div></div>
-      <div class="row-3"><a class="sha" href="#">{{ repo.head }}</a><span class="t-xs t-3"><svg class="i i-inline"><use href="#i-history"/></svg> {{ repo.tabs.commits }} commits</span></div>
+      <div class="row-3"><span class="avatar">M</span><div><span class="msg">{{ repo.head_message }}</span><div class="by">{{ repo.head_by }} committed on <span class="nw">{{ repo.head_date }}</span></div></div></div>
+      <div class="row-3"><span class="sha">{{ repo.head }}</span><span class="t-xs t-3"><svg class="i i-inline"><use href="#i-history"/></svg> {{ repo.tabs.commits }} commits</span></div>
     </div>
     <table class="files o-git">
       <tbody>
         {% for entry in repo.tree %}
-        <tr class="tabbed-row"><td class="ico"><svg class="i"><use href="#{% if entry.dir %}i-folder{% else %}{% if entry.name == "README.md" %}i-file-text{% else %}i-file{% endif %}{% endif %}"/></svg></td><td class="name"><a href="#">{{ entry.name }}</a></td><td class="t-2 t-sm">{{ entry.message }}</td><td class="num t-3"><span class="nw">{{ entry.date }}</span></td></tr>
+        <tr class="tabbed-row"><td class="ico"><svg class="i"><use href="#{% if entry.dir %}i-folder{% else %}{% if entry.name == "README.md" %}i-file-text{% else %}i-file{% endif %}{% endif %}"/></svg></td><td class="name"><span>{{ entry.name }}</span></td><td class="t-2 t-sm">{{ entry.message }}</td><td class="num t-3"><span class="nw">{{ entry.date }}</span></td></tr>
         {% endfor %}
       </tbody>
     </table>
@@ -64,15 +64,15 @@
     <div class="panel-h"><h2><svg class="i"><use href="#i-file-text"/></svg>README</h2><span class="t-xs t-3">read from the snapshot</span></div>
     <div class="panel-b readme-body">
       <h2 class="t-title-sm mb-2">{{ repo.repo }}</h2>
-      <pre class="code">{{ repo.readme_code }}</pre>
-      <p class="t-xs t-3">The README is shown as raw Markdown from the archived commit; rendered HTML is stored separately when available.</p>
+      {% if repo.has_readme %}<div>{{ repo.readme_html|safe }}</div>{% else %}<p class="t-sm t-2">No README is present in the archived commit.</p>{% endif %}
+      <p class="t-xs t-3">Rendered from the archived Markdown and sanitised. Links are shown as text where a relative target cannot be archived.</p>
     </div>
   </section>
 
   <section class="panel" aria-labelledby="h-th">
     <div class="panel-h">
       <h2 id="h-th"><svg class="i"><use href="#i-issue"/></svg>Issues and pull requests</h2>
-      <div class="row-3"><div class="seg" role="group" aria-label="State"><button type="button" aria-pressed="false">Open 4</button><button type="button" aria-pressed="true">All 43</button></div><label class="sr-only" for="lbl">Label</label><select class="select w-label" id="lbl"><option>All labels</option></select></div>
+      <div class="row-3"><span class="t-xs t-3">{{ repo.open_threads }} open · {{ repo.threads.len() }} archived</span></div>
     </div>
     <table class="tbl tall o-git">
       <thead><tr><th class="th-tab"></th><th>Title</th><th>State at capture</th><th class="num">Comments</th><th class="num">Updated</th></tr></thead>
@@ -82,18 +82,18 @@
         {% endfor %}
       </tbody>
     </table>
-    <div class="panel-f spread"><span>Showing 6 of 43</span><a href="#">Next page</a></div>
+    <div class="panel-f">{% if repo.threads.is_empty() %}No issues or pull requests are archived yet. If this repository is rate limited, set <span class="mono">GIT_TOKEN</span> and press <b>Sync now</b>.{% else %}Showing all {{ repo.threads.len() }} archived issues and pull requests.{% endif %}</div>
   </section>
 
 </div>
 
 <aside class="stack" aria-label="Snapshot details">
 
-  <section class="panel">
-    <div class="panel-h"><h2><svg class="i"><use href="#i-git-commit"/></svg>Recent commits</h2><a class="t-xs" href="#">All {{ repo.tabs.commits }}</a></div>
+  <section class="panel" id="h-commits">
+    <div class="panel-h"><h2><svg class="i"><use href="#i-git-commit"/></svg>Recent commits</h2><span class="t-xs t-3">{{ repo.tabs.commits }} total</span></div>
     <div>
       {% for c in repo.commits %}
-      <div class="commit"><div><a class="msg" href="#">{{ c.message }}</a><div class="by">{{ c.by }} · <span class="nw">{{ c.date }}</span>{% if c.has_diff %} · <span class="diffstat" aria-label="12 additions, 3 deletions"><i></i><i></i><i></i><i></i><i class="d"></i><i class="n"></i></span>{% endif %}</div></div><a class="sha" href="#">{{ c.sha }}</a></div>
+      <div class="commit"><div><span class="msg">{{ c.message }}</span><div class="by">{{ c.by }} · <span class="nw">{{ c.date }}</span>{% if c.has_diff %} · <span class="diffstat" aria-label="12 additions, 3 deletions"><i></i><i></i><i></i><i></i><i class="d"></i><i class="n"></i></span>{% endif %}</div></div><a class="sha" href="#">{{ c.sha }}</a></div>
       {% endfor %}
     </div>
   </section>
@@ -110,7 +110,7 @@
     <table class="tbl">
       <tbody>
         {% for s in repo.snapshots %}
-        <tr{% if s.selected %} class="is-selected"{% endif %}><td>{% if s.selected %}<span class="nw">{{ s.date }}</span>{% else %}<a href="#"><span class="nw">{{ s.date }}</span></a>{% endif %}</td><td><span class="sha">{{ s.sha }}</span></td><td class="num">{{ s.size }}</td></tr>
+        <tr{% if s.selected %} class="is-selected"{% endif %}><td><span class="nw">{{ s.date }}</span></td><td><span class="sha">{{ s.sha }}</span></td><td class="num">{{ s.size }}</td></tr>
         {% endfor %}
       </tbody>
     </table>

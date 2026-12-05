@@ -156,6 +156,7 @@ fn build(app: Option<Arc<AppState>>) -> Router {
     let content = Router::new()
         .route("/git", get(git_index))
         .route("/git/add", post(git_add))
+        .route("/git/{source}/{owner}/{repo}/sync", post(git_sync_now))
         .route("/git/{source}/{owner}/{repo}", get(git_repo))
         .route(
             "/git/{source}/{owner}/{repo}/issues/{number}",
@@ -334,6 +335,7 @@ struct LiveGitRepo {
     owner: String,
     repo: String,
     description: String,
+    upstream_url: String,
     language: String,
     licence: String,
     stars: String,
@@ -348,10 +350,12 @@ struct LiveGitRepo {
     tabs: LiveTabs,
     snapshots: Vec<LiveSnapshot>,
     tree: Vec<LiveTreeEntry>,
-    readme_code: String,
+    readme_html: String,
+    has_readme: bool,
     readme_note: String,
     readme_issue: String,
     threads: Vec<LiveThreadRow>,
+    open_threads: u32,
     commits: Vec<LiveCommitRow>,
     replicas: Vec<LiveReplica>,
     wiki_pages: Vec<LiveWikiNav>,
@@ -610,10 +614,12 @@ struct GitIndexRow {
     name: String,
     description: String,
     head: String,
-    last_fetch: Option<i64>,
-    releases: i64,
-    discussions: i64,
-    wiki: i64,
+    last_fetch: Option<String>,
+    counts: String,
+    state_label: String,
+    state_class: &'static str,
+    error: String,
+    active: bool,
 }
 
 #[derive(Template)]
@@ -636,6 +642,10 @@ struct GitIndexQuery {
     queue: Option<String>,
     detail: Option<String>,
     error: Option<String>,
+    /// `queued`, `unavailable` or `failed`, from the per-row sync button.
+    sync: Option<String>,
+    /// `owner/name` for the sync flash.
+    repo: Option<String>,
 }
 
 fn git_index_flash(query: &GitIndexQuery) -> Option<WebFlash> {
@@ -643,6 +653,32 @@ fn git_index_flash(query: &GitIndexQuery) -> Option<WebFlash> {
         return Some(WebFlash {
             class: "s-bad-box",
             message: error.chars().take(400).collect(),
+        });
+    }
+    if let Some(sync) = query.sync.as_deref() {
+        let repo: String = query
+            .repo
+            .as_deref()
+            .unwrap_or("this repository")
+            .chars()
+            .take(200)
+            .collect();
+        return Some(match sync {
+            "queued" => WebFlash {
+                class: "s-ok-box",
+                message: format!("Queued a sync for {repo}. It runs in the background."),
+            },
+            "unavailable" => WebFlash {
+                class: "s-warn-box",
+                message: "The job queue is not running, so no sync was queued.".to_string(),
+            },
+            _ => WebFlash {
+                class: "s-warn-box",
+                message: format!(
+                    "The sync for {repo} could not be queued: {}",
+                    query.detail.as_deref().unwrap_or("unknown error")
+                ),
+            },
         });
     }
     let name: String = query
@@ -661,7 +697,7 @@ fn git_index_flash(query: &GitIndexQuery) -> Option<WebFlash> {
         ("queued", true) => (
             "s-ok-box",
             format!(
-                "Registered {name} and queued a sync. Nothing is cloned while this page loads; it is listed below without a head until the job has run."
+                "Registered {name} and queued a sync. Large repositories can take several minutes; the State column on this page shows when it is running and when it finishes."
             ),
         ),
         ("queued", false) => (
@@ -712,6 +748,9 @@ async fn git_index(
     if let Some(app) = state.app()
         && let Ok(repos) = git_store::list_repos(&app.pool).await
     {
+        let sync_states = git_store::latest_sync_states(&app.pool)
+            .await
+            .unwrap_or_default();
         for repo in repos {
             let releases = git_store::count_threads(&app.pool, &repo.id, "release")
                 .await
@@ -722,6 +761,25 @@ async fn git_index(
             let wiki = git_store::count_threads(&app.pool, &repo.id, "wiki_page")
                 .await
                 .unwrap_or(0);
+            let (state_label, state_class, active) = match sync_states.get(&repo.id) {
+                Some((status, _)) if status == "running" => ("syncing".to_string(), "run", true),
+                Some((status, _)) if status == "queued" => ("queued".to_string(), "warn", true),
+                Some((status, _)) if status == "failed" || status == "dead" => {
+                    ("failed".to_string(), "bad", false)
+                }
+                Some((status, _)) if status == "succeeded" => ("synced".to_string(), "ok", false),
+                _ if repo.last_fetch_at.is_some() => ("synced".to_string(), "ok", false),
+                _ => ("not synced".to_string(), "none", false),
+            };
+            let mut error = sync_states
+                .get(&repo.id)
+                .and_then(|(_, error)| error.clone())
+                .or_else(|| repo.last_error.clone())
+                .unwrap_or_default()
+                .replace(['\n', '\r'], " ");
+            if error.chars().count() > 180 {
+                error = error.chars().take(180).collect::<String>() + "…";
+            }
             rows.push(GitIndexRow {
                 source_name: repo.source_name,
                 source_kind: repo.source_kind,
@@ -732,10 +790,16 @@ async fn git_index(
                     .last_commit_sha
                     .map(|sha| sha.chars().take(8).collect())
                     .unwrap_or_default(),
-                last_fetch: repo.last_fetch_at,
-                releases,
-                discussions,
-                wiki,
+                last_fetch: repo.last_fetch_at.map(|stamp| fmt_ms(Some(stamp), MINUTE)),
+                counts: if releases + discussions + wiki == 0 {
+                    String::new()
+                } else {
+                    format!("{releases} releases · {discussions} discussions · {wiki} wiki pages")
+                },
+                state_label,
+                state_class,
+                error,
+                active,
             });
         }
     }
@@ -828,6 +892,42 @@ fn valid_git_source_name(name: &str) -> bool {
         && name
             .chars()
             .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-'))
+}
+
+async fn git_sync_now(
+    app: Option<Extension<Arc<AppState>>>,
+    Path((source, owner, name)): Path<(String, String, String)>,
+) -> Response {
+    let Some(Extension(app)) = app else {
+        return git_error("The application state is not attached to this server.");
+    };
+    let reference = format!("{owner}/{name}");
+    let Some(repo) =
+        git_store::resolve_repo(&app.pool, Some(&source), Some(&owner), Some(&name), None)
+            .await
+            .ok()
+            .flatten()
+    else {
+        return git_error(&format!("No repository is registered as {reference}."));
+    };
+    let Some(queue) = &app.jobs else {
+        return Redirect::to(&format!(
+            "/git?sync=unavailable&repo={}",
+            urlencode(&reference)
+        ))
+        .into_response();
+    };
+    let payload = serde_json::json!({ "repo_id": repo.id });
+    match queue.enqueue(GIT_REPO_SYNC, &payload, 100).await {
+        Ok(_) => Redirect::to(&format!("/git?sync=queued&repo={}", urlencode(&reference)))
+            .into_response(),
+        Err(err) => Redirect::to(&format!(
+            "/git?sync=failed&repo={}&detail={}",
+            urlencode(&reference),
+            urlencode(&err.to_string())
+        ))
+        .into_response(),
+    }
 }
 
 async fn git_add(app: Option<Extension<Arc<AppState>>>, Form(form): Form<GitAddForm>) -> Response {
@@ -953,6 +1053,9 @@ fn markdown_html(source: &str) -> Safe<String> {
     md_html::push_html(&mut rendered, parser);
     let cleaned = ammonia::Builder::default()
         .url_relative(ammonia::UrlRelative::Deny)
+        // Relative README/media URLs have no archived target here. Removing the
+        // tags avoids broken-image icons and never loads a live resource.
+        .rm_tags(&["img", "picture", "source", "video", "audio"])
         .clean(&rendered)
         .to_string();
     Safe(cleaned)
@@ -1170,11 +1273,21 @@ async fn git_repo_live(
         .as_ref()
         .and_then(|data| data.readme.clone())
         .unwrap_or_default();
+    let has_readme = !readme.trim().is_empty();
+    let readme_html = markdown_html(&readme).0;
+    let open_threads = u32::try_from(
+        threads
+            .iter()
+            .filter(|thread| thread.state_label == "open")
+            .count(),
+    )
+    .unwrap_or(0);
     let view = LiveGitRepo {
         source: record.source_name.clone(),
         owner: record.owner.clone(),
         repo: record.name.clone(),
         description: record.description.clone().unwrap_or_default(),
+        upstream_url: record.upstream_url.clone(),
         language: "Code".to_string(),
         licence: record
             .license
@@ -1223,10 +1336,12 @@ async fn git_repo_live(
             })
             .collect(),
         tree,
-        readme_code: readme,
+        readme_html,
+        has_readme,
         readme_note: String::new(),
         readme_issue: String::new(),
         threads,
+        open_threads,
         commits,
         replicas,
         wiki_pages,
@@ -2398,6 +2513,7 @@ fn web_flash(query: &WebQuery) -> Option<WebFlash> {
             message: error.chars().take(400).collect(),
         });
     }
+
     let watch_label = match query.schedule.as_deref() {
         Some("hourly") => "every hour",
         Some("weekly") => "every week",

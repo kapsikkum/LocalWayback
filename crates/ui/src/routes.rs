@@ -172,6 +172,11 @@ async fn index(
 ) -> Response {
     let result: Result<_, localwayback_core::CoreError> = async {
         let item_count = items::count_visible(&state.pool, access).await?;
+        let capture_count = localwayback_ia::repo::count(&state.pool).await.unwrap_or(0);
+        let repo_count = localwayback_git::store::list_repos(&state.pool)
+            .await
+            .map(|repos| repos.len() as i64)
+            .unwrap_or(0);
         let recent = items::list(&state.pool, &Default::default(), None, 8, access).await?;
         let all_collections = collections::list_with_counts(&state.pool, access).await?;
         let origins = items::count_by_origin_visible(&state.pool, access).await?;
@@ -191,6 +196,8 @@ async fn index(
         let bytes = blobs::total_bytes(&state.pool).await?;
         Ok((
             item_count,
+            capture_count,
+            repo_count,
             recent,
             all_collections,
             origins,
@@ -201,7 +208,17 @@ async fn index(
     }
     .await;
 
-    let (item_count, recent, all_collections, origins, tag_counts, tiers, bytes) = match result {
+    let (
+        item_count,
+        capture_count,
+        repo_count,
+        recent,
+        all_collections,
+        origins,
+        tag_counts,
+        tiers,
+        bytes,
+    ) = match result {
         Ok(values) => values,
         Err(err) => return internal(err),
     };
@@ -226,8 +243,8 @@ async fn index(
         nav: "browse",
         stats: view::Stats {
             items: view::format_count(item_count),
-            captures: "0".to_string(),
-            repos: "0".to_string(),
+            captures: view::format_count(capture_count),
+            repos: view::format_count(repo_count),
             tiers: state.tier_count().to_string(),
             bytes: view::format_bytes(bytes),
         },

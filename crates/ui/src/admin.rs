@@ -998,6 +998,24 @@ fn progress_view(progress: Option<&Value>) -> (bool, u8, String) {
             format!("{checked} of {total}"),
         );
     }
+    if let Some(phase) = value.get("phase").and_then(Value::as_str) {
+        let mut note = phase.to_string();
+        if let Some(target) = value.get("target").and_then(Value::as_str) {
+            note.push_str(" → ");
+            note.push_str(target);
+        }
+        if let Some(fetched) = value.get("fetched").and_then(Value::as_u64) {
+            note.push_str(&format!(" · {fetched} fetched"));
+        }
+        if let Some(updated) = value.get("updated").and_then(Value::as_u64) {
+            note.push_str(&format!(" · {updated} updated"));
+        }
+        if let Some(head) = value.get("head").and_then(Value::as_str) {
+            note.push_str(" · ");
+            note.push_str(head.chars().take(12).collect::<String>().as_str());
+        }
+        return (false, 0, note);
+    }
     let text = serde_json::to_string(value).unwrap_or_else(|_| "progress unavailable".to_string());
     let trimmed = if text.chars().count() > 90 {
         text.chars().take(90).collect::<String>() + "…"

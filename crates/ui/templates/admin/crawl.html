@@ -35,50 +35,33 @@
 <h2><svg class="i"><use href="#i-network"/></svg>Seeds</h2>
 </div>
 <div class="panel-b stack">
-<div class="tbl-wrap">
-<table class="tbl">
-<thead>
-<tr>
-<th>Seed</th>
-<th>Kind</th>
-<th>Entry</th>
-<th>Schedule</th>
-<th>Last run</th>
-<th class="num">Pages</th>
-<th class="num">Bytes</th>
-<th>State</th>
-<th>Actions</th>
-</tr>
-</thead>
-<tbody>
+<div class="crawl-seeds">
 {% for s in seeds %}
-<tr>
-<td><a href="#run-{{ s.id }}">{{ s.name }}</a></td>
-<td><span class="mono">{{ s.kind }}</span></td>
-<td><span class="mono">{{ s.entry }}</span></td>
-<td><span class="mono">{{ s.schedule }}</span></td>
-<td>{{ s.last }}</td>
-<td class="num">{{ s.pages }}</td>
-<td class="num">{{ s.bytes }}</td>
-<td>{% call ui::status(s.status_class, s.status_label) %}</td>
-<td>
-<div class="row">
-<form method="post" action="/admin/crawl/seeds/{{ s.id }}/run"><button class="btn btn-sm" type="submit">Run now</button></form>
-<form method="post" action="/admin/crawl/seeds/{{ s.id }}/dry-run"><button class="btn btn-sm" type="submit">Dry run</button></form>
-{% if s.paused %}
-<form method="post" action="/admin/crawl/seeds/{{ s.id }}/resume"><button class="btn btn-sm" type="submit">Resume</button></form>
-{% else %}
-<form method="post" action="/admin/crawl/seeds/{{ s.id }}/pause"><button class="btn btn-sm" type="submit">Pause</button></form>
-{% endif %}
+<div class="crawl-seed" id="seed-{{ s.id }}">
+  <div class="crawl-seed-main">
+    <div class="row-3"><a href="#run-{{ s.id }}"><b>{{ s.name }}</b></a><span class="mono t-xs t-3">{{ s.kind }}</span>{% call ui::status(s.status_class, s.status_label) %}</div>
+    <div class="mono t-sm entry">{{ s.entry }}</div>
+    <div class="meta">
+      <span><span class="t-3">Schedule</span> {{ s.schedule }}</span>
+      <span><span class="t-3">Last run</span> {{ s.last }}</span>
+      <span><span class="t-3">Pages</span> {{ s.pages }}</span>
+      <span><span class="t-3">Bytes</span> {{ s.bytes }}</span>
+    </div>
+  </div>
+  <div class="row crawl-seed-actions">
+    <form method="post" action="/admin/crawl/seeds/{{ s.id }}/run"><button class="btn btn-sm" type="submit">Run now</button></form>
+    <form method="post" action="/admin/crawl/seeds/{{ s.id }}/dry-run"><button class="btn btn-sm" type="submit">Dry run</button></form>
+    {% if s.paused %}
+    <form method="post" action="/admin/crawl/seeds/{{ s.id }}/resume"><button class="btn btn-sm" type="submit">Resume</button></form>
+    {% else %}
+    <form method="post" action="/admin/crawl/seeds/{{ s.id }}/pause"><button class="btn btn-sm" type="submit">Pause</button></form>
+    {% endif %}
+  </div>
 </div>
-</td>
-</tr>
 {% endfor %}
 {% if seeds.is_empty() %}
-<tr><td colspan="9">No seeds yet. Add one with <code>localwayback crawl add</code>.</td></tr>
+<p class="t-sm t-2">No seeds yet. Add one with <code>localwayback crawl add</code>.</p>
 {% endif %}
-</tbody>
-</table>
 </div>
 </div>
 <div class="panel-f"><span>{{ seed_summary }}</span></div>

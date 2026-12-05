@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% block title %}Git repositories · LocalWayback{% endblock %}
+{% import "partials/ui.html" as ui %}
 {% block content %}
 <div class="page-head">
   <div>
@@ -48,18 +49,19 @@
   <div class="panel-h"><h2>Mirrored</h2><span class="t-xs t-3">{{ repos.len() }} repositories</span></div>
   <div class="tbl-wrap">
     <table class="tbl">
-      <thead><tr><th>Repository</th><th>Source</th><th>Head</th><th class="num">Releases</th><th class="num">Discussions</th><th class="num">Wiki</th><th>Last fetch</th></tr></thead>
+      <thead><tr><th>Repository</th><th>Source</th><th>Head</th><th>State</th><th>Last fetch</th><th>Actions</th></tr></thead>
       <tbody>
       {% for repo in repos %}
         <tr>
           <td><a href="/git/{{ repo.source_name }}/{{ repo.owner }}/{{ repo.name }}"><b>{{ repo.owner }}/{{ repo.name }}</b></a>
-            {% if !repo.description.is_empty() %}<span class="sub">{{ repo.description }}</span>{% endif %}</td>
+            {% if !repo.description.is_empty() %}<span class="sub">{{ repo.description }}</span>{% endif %}
+            {% if !repo.counts.is_empty() %}<span class="sub">{{ repo.counts }}</span>{% endif %}
+            {% if !repo.error.is_empty() %}<span class="sub is-bad note-clip" title="{{ repo.error }}">{{ repo.error }}</span>{% endif %}</td>
           <td><span class="mono">{{ repo.source_kind }}</span></td>
-          <td><span class="sha">{{ repo.head }}</span></td>
-          <td class="num">{{ repo.releases }}</td>
-          <td class="num">{{ repo.discussions }}</td>
-          <td class="num">{{ repo.wiki }}</td>
-          <td class="t-3">{% if let Some(ts) = repo.last_fetch %}<span class="mono">{{ ts }}</span>{% else %}never{% endif %}</td>
+          <td>{% if repo.head.is_empty() %}<span class="dim">—</span>{% else %}<span class="sha">{{ repo.head }}</span>{% endif %}</td>
+          <td>{% call ui::status(repo.state_class, repo.state_label) %}</td>
+          <td class="t-3">{% if let Some(ts) = repo.last_fetch %}<span class="mono">{{ ts }}</span> UTC{% else %}never{% endif %}</td>
+          <td><form method="post" action="/git/{{ repo.source_name }}/{{ repo.owner }}/{{ repo.name }}/sync"><button class="btn btn-sm" type="submit"{% if repo.active %} disabled{% endif %}>Sync now</button></form></td>
         </tr>
       {% endfor %}
       </tbody>

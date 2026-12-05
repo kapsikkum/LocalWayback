@@ -665,3 +665,35 @@ pub async fn clear_vanished(pool: &SqlitePool, thread_id: &str) -> Result<()> {
         .await?;
     Ok(())
 }
+
+/// Latest `git_repo_sync` job state per repository id, newest job first.
+///
+/// The UI needs to tell "never registered a mirror" apart from "the clone is
+/// still running". Rows whose payload cannot be parsed are ignored.
+pub async fn latest_sync_states(
+    pool: &SqlitePool,
+) -> Result<std::collections::HashMap<String, (String, Option<String>)>> {
+    use sqlx::Row;
+
+    let rows = sqlx::query(
+        "SELECT payload_json, status, last_error FROM jobs
+         WHERE kind = ? ORDER BY created_at DESC",
+    )
+    .bind(crate::jobs::GIT_REPO_SYNC)
+    .fetch_all(pool)
+    .await?;
+    let mut states = std::collections::HashMap::new();
+    for row in rows {
+        let payload: String = row.try_get("payload_json")?;
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(&payload) else {
+            continue;
+        };
+        let Some(repo_id) = value.get("repo_id").and_then(|value| value.as_str()) else {
+            continue;
+        };
+        let status: String = row.try_get("status")?;
+        let error: Option<String> = row.try_get("last_error")?;
+        states.entry(repo_id.to_string()).or_insert((status, error));
+    }
+    Ok(states)
+}

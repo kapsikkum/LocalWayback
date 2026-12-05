@@ -73,6 +73,15 @@ impl Previewer for ArchivePreviewer {
     }
 
     fn supports(&self, req: &PreviewRequest<'_>) -> bool {
+        // A WARC is gzip too, but not a tar. Claiming `.warc.gz` here makes the
+        // tar parser fail and dead-letters `preview_render` for every crawl
+        // WARC. Fall through to the WARC/fallback previewer instead.
+        if req.filename.is_some_and(|name| {
+            let lower = name.to_ascii_lowercase();
+            lower.ends_with(".warc") || lower.ends_with(".warc.gz") || lower.ends_with(".warc.zst")
+        }) {
+            return false;
+        }
         if req.media_kind == "archive"
             || mime_starts_with(req.mime, "application/zip")
             || matches!(
@@ -433,6 +442,30 @@ mod tests {
             writer.write_all(bytes).expect("write file");
         }
         writer.finish().expect("finish zip");
+    }
+
+    #[test]
+    fn warc_gzip_is_not_claimed_as_a_tar() {
+        let previewer = ArchivePreviewer::new(Arc::new(PreviewConfig::new("/tmp/derived")));
+        let hash = "a".repeat(64);
+        for name in ["run.warc", "run.warc.gz", "run.warc.zst"] {
+            let req = PreviewRequest {
+                blob_hash: &hash,
+                mime: "application/gzip",
+                media_kind: "archive",
+                filename: Some(name),
+                size: 10,
+            };
+            assert!(!previewer.supports(&req), "{name} is not a tar");
+        }
+        let req = PreviewRequest {
+            blob_hash: &hash,
+            mime: "application/gzip",
+            media_kind: "archive",
+            filename: Some("backup.tar.gz"),
+            size: 10,
+        };
+        assert!(previewer.supports(&req));
     }
 
     #[test]
