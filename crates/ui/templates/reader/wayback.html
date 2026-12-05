@@ -40,7 +40,7 @@
         <thead><tr><th>Captured</th><th>URL</th><th class="num">Status</th><th>MIME</th><th>Origin</th><th>Payload</th></tr></thead>
         <tbody>
         {% for capture in view.recent %}
-          <tr>
+          <tr data-href="{{ capture.href }}" tabindex="0" aria-label="Open the {{ capture.display }} UTC capture of {{ capture.url }}">
             <td class="nw">{{ capture.display }}</td>
             <td class="mono t-xs">{{ capture.url }}</td>
             <td class="num">{{ capture.status }}</td>
@@ -116,7 +116,7 @@
           <thead><tr><th>Captured</th><th class="num">Status</th><th>MIME</th><th>Digest</th><th>Origin</th><th>Payload</th><th>Replay</th></tr></thead>
           <tbody>
           {% for capture in view.captures %}
-            <tr{% if capture.nearest %} class="is-selected"{% endif %}>
+            <tr data-href="{{ capture.href }}" tabindex="0" aria-label="Open the {{ capture.display }} UTC capture"{% if capture.nearest %} class="is-selected"{% endif %}>
               <td class="nw">{{ capture.display }}</td>
               <td class="num">{{ capture.status }}</td>
               <td>{{ capture.mime }}</td>

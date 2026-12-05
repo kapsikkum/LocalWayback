@@ -26,6 +26,22 @@
     });
   });
 
+  // Whole-table-row links: the row carries data-href and the inner "open"
+  // link remains for keyboard users and middle clicks.
+  document.querySelectorAll('tr[data-href]').forEach(function (tr) {
+    var go = function () {
+      var href = tr.getAttribute('data-href');
+      if (href) window.location.assign(href);
+    };
+    tr.addEventListener('click', function (e) {
+      if (e.target.closest('a, button, input, select, textarea, label, form')) return;
+      go();
+    });
+    tr.addEventListener('keydown', function (e) {
+      if (e.key === 'Enter' && e.target === tr) { e.preventDefault(); go(); }
+    });
+  });
+
   // Destructive forms carry data-confirm; ask before submitting.
   document.addEventListener('submit', function (e) {
     var message = e.target && e.target.getAttribute && e.target.getAttribute('data-confirm');

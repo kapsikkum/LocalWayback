@@ -173,6 +173,10 @@ async fn web_screens_read_real_captures() {
     assert!(html.contains("2000-01-01 00:00:00"), "capture rows missing");
     assert!(html.contains("Nearest capture"), "nearest panel missing");
     assert!(html.contains("2002-01-01 00:00:00"));
+    assert!(
+        html.contains("data-href=\"/web/20000101000000/http://example.com/page\""),
+        "capture rows should open the replay when clicked: {html}"
+    );
 
     let (status, html) = body(router.clone(), "/web/timemap/example.com%2Fpage").await;
     assert_eq!(status, StatusCode::OK);
@@ -201,6 +205,10 @@ async fn replay_serves_html_in_a_sandboxed_frame() {
     let outer = String::from_utf8_lossy(&bytes);
     assert_eq!(status, StatusCode::OK);
     assert!(outer.contains("replay-bar"), "banner missing: {outer}");
+    assert!(
+        outer.contains("class=\"replay-mode\""),
+        "replay should fill the viewport: {outer}"
+    );
     assert!(
         outer.contains("captured by the Internet Archive"),
         "origin banner missing: {outer}"

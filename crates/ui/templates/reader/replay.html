@@ -1,21 +1,25 @@
 {% extends "base.html" %}
 {% block title %}Replay · LocalWayback{% endblock %}
+{% block body_class %}{% if let Some(capture) = capture %}{% if capture.payload %} class="replay-mode"{% endif %}{% endif %}{% endblock %}
 {% block content %}
-
-<nav class="crumbs" aria-label="Breadcrumb"><a href="/web">Web captures</a><span class="sep-dot"></span><span>Replay</span></nav>
 
 {% match capture %}
 {% when Some with (capture) %}
 
+{% if !capture.payload %}
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/web">Web captures</a><span class="sep-dot"></span><span>Replay</span></nav>
+{% endif %}
+
 <div class="replay-bar {{ capture.origin_css }}" role="region" aria-label="Replay banner">
-  <div>
+  <div class="replay-id">
     <div class="row-3">
+      <a class="replay-brand" href="/" title="LocalWayback home">LocalWayback</a>
       <span class="origin lg {{ capture.origin_css }}">{{ capture.origin }}</span>
       <span class="what">{{ capture.by_line }}</span>
     </div>
-    <div class="url">Original URL: <span class="mono">{{ capture.url }}</span></div>
+    <div class="url"><span class="mono">{{ capture.url }}</span></div>
   </div>
-  <div class="row">
+  <div class="row replay-actions">
     {% match capture.previous %}
     {% when Some with (nav) %}
     <a class="btn btn-sm" href="{{ nav.href }}" title="Capture at {{ nav.timestamp }}"><svg class="i"><use href="#i-chev-l"/></svg><span class="nw">{{ nav.display }}</span></a>
@@ -24,7 +28,8 @@
     {% when Some with (nav) %}
     <a class="btn btn-sm" href="{{ nav.href }}" title="Capture at {{ nav.timestamp }}"><span class="nw">{{ nav.display }}</span><svg class="i"><use href="#i-chev-r"/></svg></a>
     {% when None %}{% endmatch %}
-    <a class="btn btn-sm" href="{{ capture.raw_href }}"><svg class="i"><use href="#i-file"/></svg>Raw</a>
+    <a class="btn btn-sm" href="{{ capture.all_href }}" title="All captures of this URL"><svg class="i"><use href="#i-clock"/></svg><span class="nw">Captures</span></a>
+    <a class="btn btn-sm" href="{{ capture.raw_href }}" title="Unmodified archived bytes"><svg class="i"><use href="#i-file"/></svg><span class="nw">Raw</span></a>
   </div>
 </div>
 
@@ -37,6 +42,10 @@
   {% match capture.note %}
   {% when Some with (note) %}<span>{{ note }}</span>
   {% when None %}{% endmatch %}
+  <span class="replay-links">
+    <a href="{{ capture.timegate_href }}">TimeGate</a>
+    <a href="{{ capture.timemap_href }}">TimeMap</a>
+  </span>
 </div>
 
 {% if capture.payload %}
@@ -55,12 +64,6 @@
   </div>
 </section>
 {% endif %}
-
-<div class="row-wrap mt-4">
-  <a class="btn" href="{{ capture.all_href }}"><svg class="i"><use href="#i-clock"/></svg>All captures</a>
-  <a class="btn" href="{{ capture.timegate_href }}"><svg class="i"><use href="#i-history"/></svg>TimeGate</a>
-  <a class="btn" href="{{ capture.timemap_href }}"><svg class="i"><use href="#i-list"/></svg>TimeMap</a>
-</div>
 
 {% when None %}
 <div class="page-head">
