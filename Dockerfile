@@ -15,7 +15,7 @@ FROM debian:bookworm-slim AS runtime
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
-        ca-certificates curl ffmpeg git gosu poppler-utils tzdata \
+        ca-certificates curl ffmpeg git gosu passwd poppler-utils tzdata \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --gid 10001 localwayback \
     && useradd --uid 10001 --gid localwayback --home-dir /app \

@@ -203,7 +203,7 @@ docker run --rm -p 8420:8420 \
   localwayback
 ```
 
-The health check is `GET /healthz`. The compose file uses a named volume, publishes only `8420`, and restarts unless stopped.
+The health check is `GET /healthz`. The compose file uses a named volume, publishes only `8420`, and restarts unless stopped. Tagged releases publish `ghcr.io/kapsikkum/localwayback:<tag>` and `:latest` from CI; CI also builds the image and smoke-tests its health endpoint on every push.
 
 ## Development
 

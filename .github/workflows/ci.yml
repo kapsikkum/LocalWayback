@@ -28,6 +28,24 @@ jobs:
         with:
           context: .
           push: false
+          load: true
           tags: localwayback:ci
           cache-from: type=gha
           cache-to: type=gha,mode=max
+      - name: Smoke test the image
+        run: |
+          docker run -d --name lw-smoke \
+            -p 8420:8420 \
+            -e LW_BIND=0.0.0.0:8420 \
+            -e LW_BASE_URL=http://127.0.0.1:8420 \
+            -e LW_AUTH_ENABLED=true \
+            localwayback:ci
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8420/healthz >/dev/null; then
+              echo "healthy after ${i}s"
+              exit 0
+            fi
+            sleep 1
+          done
+          docker logs lw-smoke
+          exit 1

@@ -1016,6 +1016,13 @@ fn progress_view(progress: Option<&Value>) -> (bool, u8, String) {
         }
         return (false, 0, note);
     }
+    if let Some(blob) = value.get("blob_hash").and_then(Value::as_str) {
+        return (
+            false,
+            0,
+            format!("blob {}", blob.chars().take(12).collect::<String>()),
+        );
+    }
     let text = serde_json::to_string(value).unwrap_or_else(|_| "progress unavailable".to_string());
     let trimmed = if text.chars().count() > 90 {
         text.chars().take(90).collect::<String>() + "…"
