@@ -624,6 +624,9 @@ a.head-user:hover { background: var(--paper-2); color: var(--ink); }
   .head-search { display: none; }
   .brand { font-size: 0; gap: 0; }
 }
+@media (max-width: 640px) {
+  .grid-3 { grid-template-columns: minmax(0, 1fr); }
+}
 
 
 /* ==========================================================================

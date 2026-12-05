@@ -87,7 +87,7 @@
         <b>Capture and keep watching</b>
         <p class="t-xs t-3">Captures now, then re-crawls this page and same-site links found from it on a schedule (UTC), while the server runs.</p>
         <div class="row">
-          <label class="label-t" for="web-watch-schedule">Re-crawl</label>
+          <label class="label-t nw" for="web-watch-schedule">Re-crawl</label>
           <select class="input" id="web-watch-schedule" name="schedule"{% if !actions.crawl_enabled || !actions.queue_available %} disabled{% endif %}>
             <option value="hourly">hourly</option>
             <option value="daily" selected>daily</option>
