@@ -52,8 +52,8 @@ impl WebhookPayload {
             id: record.id.clone(),
             level: record.level.clone(),
             code: record.code.clone(),
-            message: record.message.clone(),
-            detail: record.detail(),
+            message: scrub_paths(&record.message),
+            detail: record.detail().map(scrub_value),
             created_at: rfc3339(record.created_at),
         }
     }
@@ -68,6 +68,64 @@ impl WebhookPayload {
             detail: None,
             created_at: rfc3339(crate::ids::now_ms()),
         }
+    }
+}
+
+/// Replace absolute filesystem paths with `[path]` before a webhook leaves the
+/// process. Admin logs may keep the real path; the receiver does not need it.
+fn scrub_paths(value: &str) -> String {
+    const PREFIXES: &[&str] = &[
+        "/tmp/",
+        "/nix/store/",
+        "/home/",
+        "/var/",
+        "/mnt/",
+        "/private/",
+        "/Users/",
+        "/run/",
+    ];
+    let mut out = String::with_capacity(value.len());
+    let mut rest = value;
+    while let Some(index) = rest.find('/') {
+        let (before, candidate) = rest.split_at(index);
+        let matched = PREFIXES
+            .iter()
+            .find(|prefix| candidate.starts_with(**prefix));
+        match matched {
+            Some(prefix) => {
+                out.push_str(before);
+                out.push_str("[path]");
+                let after = &candidate[prefix.len()..];
+                let end = after
+                    .char_indices()
+                    .find(|(_, ch)| {
+                        ch.is_whitespace() || matches!(ch, '"' | '\'' | ')' | ']' | '}' | ',' | ';')
+                    })
+                    .map(|(offset, _)| offset)
+                    .unwrap_or(after.len());
+                rest = &after[end..];
+            }
+            None => {
+                out.push_str(before);
+                out.push('/');
+                rest = &candidate[1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+fn scrub_value(value: Value) -> Value {
+    match value {
+        Value::String(text) => Value::String(scrub_paths(&text)),
+        Value::Array(items) => Value::Array(items.into_iter().map(scrub_value).collect()),
+        Value::Object(map) => Value::Object(
+            map.into_iter()
+                .map(|(key, item)| (key, scrub_value(item)))
+                .collect(),
+        ),
+        other => other,
     }
 }
 
@@ -410,6 +468,33 @@ mod tests {
         assert_eq!(json["code"], "job_failed");
         assert_eq!(json["detail"]["job_id"], "abc");
         assert_eq!(json["created_at"], "2023-11-14T22:13:20Z");
+    }
+
+    #[test]
+    fn webhook_payload_drops_absolute_paths() {
+        let record = NotificationRecord {
+            id: "01TEST".to_string(),
+            level: "error".to_string(),
+            code: "job_failed".to_string(),
+            message: "render failed in /tmp/lw/derived/job-1/input.bin".to_string(),
+            detail_json: Some(
+                r#"{"error":"exec /nix/store/abc-ffmpeg/bin/ffmpeg failed","path":"/home/lw/data"}"#
+                    .to_string(),
+            ),
+            acknowledged: false,
+            created_at: 1_700_000_000_000,
+        };
+        let payload = WebhookPayload::from_record(&record);
+        let json = serde_json::to_value(&payload).expect("json");
+        assert!(!json.to_string().contains("/tmp/"));
+        assert!(!json.to_string().contains("/nix/store/"));
+        assert!(!json.to_string().contains("/home/"));
+        assert!(
+            json["message"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("[path]")
+        );
     }
 
     async fn count_connections(listener: tokio::net::TcpListener, hits: Arc<AtomicUsize>) {
