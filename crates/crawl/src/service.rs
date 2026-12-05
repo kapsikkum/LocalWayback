@@ -1897,6 +1897,12 @@ impl CrawlService {
                 .iter()
                 .filter(|capture| capture.segment_index == segment.index)
             {
+                // A 304 revisit has no body of its own. The original capture
+                // still holds the bytes, so do not index an empty row that
+                // would replay as a blank 304.
+                if capture.status == Some(304) {
+                    continue;
+                }
                 let Some(canonical) = self.canonicalizer.canonicalize(&capture.url) else {
                     continue;
                 };

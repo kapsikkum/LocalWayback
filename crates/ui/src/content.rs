@@ -2880,6 +2880,20 @@ async fn web_replay(
     let relation = ia_replay::nearest_relation(&capture.timestamp_14, &requested_timestamp);
     let max_payload = app.config.wayback.max_payload_bytes;
 
+    if capture.status == Some(304) {
+        return missing_asset_response(
+            &app,
+            theme,
+            &url,
+            &requested_timestamp,
+            capture,
+            mode,
+            "This capture recorded HTTP 304 Not Modified, so the server sent no body to replay.",
+            max_payload,
+        )
+        .await;
+    }
+
     if !capture.payload_present && capture.warc_blob_hash.is_none() {
         return missing_asset_response(
             &app,

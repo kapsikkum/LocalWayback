@@ -184,6 +184,35 @@ async fn web_screens_read_real_captures() {
 }
 
 #[tokio::test]
+async fn replay_refuses_to_serve_an_empty_304_capture() {
+    let state = state().await;
+    let mut capture = NewCapture::new(
+        "http://example.com/page".to_string(),
+        "20000101000000".to_string(),
+        "live_crawl",
+        "crawl",
+    );
+    capture.status = Some(304);
+    capture.mime = Some("text/html".to_string());
+    repo::insert_capture(&state.pool, &capture)
+        .await
+        .expect("insert");
+    let router = content::router_with_state(state);
+    let (status, _headers, bytes) = request(
+        router,
+        Request::get(format!("{API}/20000101000000/http://example.com/page"))
+            .body(Body::empty())
+            .expect("request"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let html = String::from_utf8_lossy(&bytes);
+    assert!(html.contains("Payload not archived"), "{html}");
+    assert!(html.contains("304 Not Modified"), "{html}");
+    assert!(!html.contains("replay-mode"), "{html}");
+}
+
+#[tokio::test]
 async fn replay_serves_html_in_a_sandboxed_frame() {
     let state = state().await;
     insert_capture(
