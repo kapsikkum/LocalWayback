@@ -3,6 +3,25 @@
 All notable changes to LocalWayback are recorded here. Phases follow `PLAN.md`
 §16; the tree stays buildable at every entry.
 
+## Unreleased — repository browsing, Docker and release polish
+
+### Added
+- GitHub Actions Docker build on every CI run and GHCR image publication on `v*` tags.
+- `Dockerfile`, `compose.yaml` and a non-root entrypoint; Docker health check and a named data volume.
+- `LW_BASE_URL` and `LW_AUTH_ENABLED` environment overrides.
+- Git folder and file browsing from the mirrored head: `/tree/{path}` and `/blob/{path}`.
+- README screenshots, quick-start instructions, architecture and security notes; AGPL-3.0 LICENSE.
+
+### Fixed
+- `/git` now shows live sync state (`syncing`, `queued`, `synced`, `failed`), the last error and a working **Sync now** button, so a multi-minute clone no longer looks idle.
+- Crawler seed rows were unreadable when URLs forced the nine-column table to collapse; they are now stacked rows with schedule, last run, pages, bytes and actions.
+- Git repository pages render archived README Markdown, drop broken relative media, show honest issue/PR counts and no longer offer dead snapshot/file links.
+- Home statistics show real web-capture and git-repository counts instead of hardcoded zeroes, and the home strip no longer hides uploads behind crawl WARC plumbing.
+- Preview no longer treats `.warc.gz` as a tar archive, which dead-lettered `preview_render` jobs and flooded notifications.
+- Job progress is shown as a phase (`mirror`, `copy → warm`, thread counts) instead of raw JSON.
+- Page headers stack cleanly on narrower screens, and long file previews scroll inside their panel.
+- Removed the redundant footer tagline.
+
 ## Unreleased — web lookup actions and crawl scheduling
 
 ### Added

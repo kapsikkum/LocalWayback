@@ -1,0 +1,26 @@
+services:
+  localwayback:
+    build: .
+    image: localwayback:local
+    restart: unless-stopped
+    ports:
+      - "8420:8420"
+    environment:
+      LW_BIND: 0.0.0.0:8420
+      LW_BASE_URL: ${LW_BASE_URL:-http://localhost:8420}
+      LW_AUTH_ENABLED: "true"
+      LW_LOG: ${LW_LOG:-info}
+      # Optional: raises GitHub API limits for issues, pull requests and
+      # discussions. Leave unset for public, unauthenticated reads.
+      GIT_TOKEN: ${GIT_TOKEN:-}
+    volumes:
+      - localwayback-data:/app/data
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8420/healthz"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+volumes:
+  localwayback-data:

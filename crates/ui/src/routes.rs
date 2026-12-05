@@ -177,7 +177,12 @@ async fn index(
             .await
             .map(|repos| repos.len() as i64)
             .unwrap_or(0);
-        let recent = items::list(&state.pool, &Default::default(), None, 8, access).await?;
+        let mut recent = items::list(&state.pool, &Default::default(), None, 64, access).await?;
+        // Crawl runs and manifests are real archived blobs, but they are
+        // plumbing; the user-facing crawl surface is /web. Keep the home
+        // "Recently added" strip for uploaded and imported content.
+        recent.items.retain(|item| item.origin != "crawl");
+        recent.items.truncate(8);
         let all_collections = collections::list_with_counts(&state.pool, access).await?;
         let origins = items::count_by_origin_visible(&state.pool, access).await?;
         let mut tag_counts = tags::list_with_counts(&state.pool, None, 12, access).await?;
@@ -1003,7 +1008,12 @@ async fn collections_page(
 ) -> Response {
     let result: Result<_, localwayback_core::CoreError> = async {
         let all = collections::list_with_counts(&state.pool, access).await?;
-        let recent = items::list(&state.pool, &Default::default(), None, 8, access).await?;
+        let mut recent = items::list(&state.pool, &Default::default(), None, 64, access).await?;
+        // Crawl runs and manifests are real archived blobs, but they are
+        // plumbing; the user-facing crawl surface is /web. Keep the home
+        // "Recently added" strip for uploaded and imported content.
+        recent.items.retain(|item| item.origin != "crawl");
+        recent.items.truncate(8);
         let total: i64 = all.iter().map(|collection| collection.count).sum();
         Ok((all, recent, total))
     }

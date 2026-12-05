@@ -156,6 +156,14 @@ impl Config {
         if let Ok(bind) = std::env::var("LW_BIND") {
             self.server.bind = bind;
         }
+        if let Ok(url) = std::env::var("LW_BASE_URL") {
+            self.server.base_url = url;
+        }
+        if let Ok(value) = std::env::var("LW_AUTH_ENABLED") {
+            self.auth.enabled = value.parse().map_err(|_| {
+                CoreError::Config("LW_AUTH_ENABLED must be true or false".to_string())
+            })?;
+        }
         if let Ok(url) = std::env::var("LW_DB_URL") {
             self.database.url = url;
         }

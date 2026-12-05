@@ -1,251 +1,268 @@
 # LocalWayback
 
-Self-hosted archive and Wayback Machine in Rust, implementing the phases in
-[`PLAN.md`](PLAN.md): content-addressed storage and tiering, resumable uploads,
-item/collection/tag APIs, SQLite FTS5 search, the server-rendered reader UI,
-Range downloads, preview derivatives, WARC indexing and sandboxed replay
-(Memento TimeMap/TimeGate), Internet Archive ingestion, a polite durable
-crawler, git mirroring with issues, pull requests, releases and wiki pages,
-torrent metadata, an opt-in DHT observation crawler, BagIt/JSONL/OAI-PMH
-exports, saved searches with RSS/Atom feeds, previews, backups, integrity
-tooling, PAR2-style parity and a real admin console.
+A self-hosted archive and Wayback Machine. Keep the files you care about, replay the web pages you save, mirror git repositories, and search it all from one SQLite-backed service.
 
-Torrent metadata, the DHT crawler and the live crawler are **off by default**.
-Torrent support requires an explicit risk acknowledgement in the database;
-DHT and crawl require a second opt-in. Nothing is fetched until then.
+[![CI](https://github.com/kapsikkum/LocalWayback/actions/workflows/ci.yml/badge.svg)](https://github.com/kapsikkum/LocalWayback/actions/workflows/ci.yml)
+[![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-blue.svg)](LICENSE)
+[![Rust 1.99](https://img.shields.io/badge/rust-1.99-orange.svg)](rust-toolchain.toml)
 
-## Toolchain
+![LocalWayback home](docs/screenshots/home-light.png)
 
-Everything runs through the pinned Nix dev shell. Do **not** use a system
-`cargo`; `nix develop` puts the project's cargo 1.99.0, rustc 1.99.1, gcc,
-rustfmt, clippy and sqlite on `PATH`:
+## What it does
+
+- **Archive files** with content-addressed storage, deduplication, resumable uploads, range downloads and previews for images, video, audio, PDFs, text, archives, EPUBs and WARC files.
+- **Replay web captures** from WARC files or the Internet Archive, with Memento TimeMap/TimeGate, a sandboxed iframe, and a full-page Wayback-style viewer.
+- **Crawl politely** with a durable frontier, robots.txt, per-host limits, redirects, conditional GET and scheduled re-crawls. Off by default.
+- **Mirror git repositories** by pasting a URL. Browse folders and files from the bare mirror, and archive issues, pull requests, releases, wiki pages and discussions.
+- **Ingest from the Internet Archive** by item identifier or CDX range.
+- **Search** titles, descriptions, tags and collections with SQLite FTS5; save searches and subscribe with RSS or Atom.
+- **Export** BagIt bags and JSONL metadata; serve OAI-PMH.
+- **Operate it** with tiered storage, integrity checks, PAR2-style parity, backups, webhooks, an audit log and a real admin console.
+
+Torrent metadata, the DHT crawler and the live web crawler are **off by default**. Torrents and DHT require a recorded risk acknowledgement; the crawler requires a separate opt-in. Nothing is fetched until you turn it on.
+
+## Screenshots
+
+| Web captures | Git mirror |
+|---|---|
+| ![Web captures](docs/screenshots/web-dark.png) | ![Git repository](docs/screenshots/git-repo-light.png) |
+
+| Ingest | Admin |
+|---|---|
+| ![Ingest](docs/screenshots/ingest-light.png) | ![Admin overview](docs/screenshots/admin-dark.png) |
+
+| Folder browser | Home, dark |
+|---|---|
+| ![Git folder](docs/screenshots/git-tree-light.png) | ![Home dark](docs/screenshots/home-dark.png) |
+
+## Quick start with Docker
+
+The fastest path is Docker Compose. It starts the server with auth enabled, a named data volume, and the health check wired up.
 
 ```sh
-nix develop -c cargo --version
-nix develop -c cargo build --workspace
+git clone https://github.com/kapsikkum/LocalWayback.git
+cd LocalWayback
+docker compose up -d --build
 ```
 
-The flake generates the store paths at evaluation time, so nothing here
-hardcodes `/nix/store` paths. Prepend the shell once (`nix develop`) and run the
-commands directly if you prefer.
-
-## Quick start
+Create the first administrator. The password is prompted, never placed in your shell history:
 
 ```sh
-# build
+docker compose exec localwayback localwayback user add admin --role admin
+```
+
+Open <http://localhost:8420> and sign in.
+
+The data lives in the `localwayback-data` volume. To use a host directory instead, edit `compose.yaml`:
+
+```yaml
+volumes:
+  - ./data:/app/data
+```
+
+Then make sure the host directory is writable by UID `10001`:
+
+```sh
+mkdir -p data && sudo chown -R 10001:10001 data
+```
+
+Common settings can be supplied through the environment:
+
+```sh
+LW_BASE_URL=https://archive.example.com docker compose up -d
+```
+
+`LW_BASE_URL` is used for cookies, absolute links and OAI/Memento URLs. Set it to the address people actually open.
+
+## Quick start with Nix
+
+The repository pins its Rust toolchain and build tools in a flake.
+
+```sh
 nix develop -c cargo build -p localwayback-cli
-
-# run with built-in defaults (SQLite + one local tier under ./data)
 nix develop -c cargo run -p localwayback-cli -- serve
+```
 
-# in another shell
+That listens on `127.0.0.1:8420`, uses SQLite and a single `hot` tier under `./data`, and creates the database on first start. Check it with:
+
+```sh
 curl -fsS http://127.0.0.1:8420/healthz
 curl -fsS http://127.0.0.1:8420/readyz
-curl -fsS http://127.0.0.1:8420/metrics | head   # needs admin when auth is on
 ```
 
-`serve` binds `127.0.0.1:8420` by default. Override with `--bind` or `LW_BIND`.
-
-### Configuration
+To use a config file:
 
 ```sh
-cp config.example.toml config.toml       # config.toml is gitignored
-nix develop -c cargo run -p localwayback-cli -- config check --config config.example.toml
+cp config.example.toml config.toml
+nix develop -c cargo run -p localwayback-cli -- config check --config config.toml
 nix develop -c cargo run -p localwayback-cli -- serve --config config.toml
 ```
 
-Without a config file the built-in single-tier defaults are used. An explicitly
-requested file that is missing is an error. Environment overrides: `LW_CONFIG`,
-`LW_BIND`, `LW_DB_URL`, `LW_DATA`, `LW_LOG`. S3 credentials should be provided
-as `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY`.
+`config.toml` is gitignored. An explicitly requested but missing file is an error; with no config file the built-in defaults apply.
 
-### CLI
+### Environment overrides
+
+| Variable | Purpose |
+|---|---|
+| `LW_CONFIG` | Config file path |
+| `LW_BIND` | Listen address, e.g. `0.0.0.0:8420` |
+| `LW_BASE_URL` | Public origin used in links and cookies |
+| `LW_DB_URL` | SQLite URL, e.g. `sqlite:///data/localwayback.db` |
+| `LW_DATA` | Data directory |
+| `LW_AUTH_ENABLED` | `true` or `false`; `false` is only allowed on a loopback bind |
+| `LW_LOG` | Tracing filter, e.g. `info` or `localwayback=debug` |
+| `GIT_TOKEN` | Optional GitHub token; raises API limits and enables GraphQL discussions |
+
+## First things to try
+
+Upload a file from the web UI, or import a directory:
+
+```sh
+localwayback import dir ~/pictures --collection photos --tags year:2026,source:local
+```
+
+Archive a public web page:
+
+```sh
+localwayback crawl add --seed https://example.com/ --name example --match prefix --max-pages 25
+localwayback crawl run <seed-id> --foreground
+```
+
+Or open **Web**, paste a URL, and choose **Capture now** or **Capture and keep watching**. When a pasted URL is a GitHub/GitLab/Codeberg/Bitbucket repository, the same action also registers a git mirror and queues the clone.
+
+Mirror a repository from the Git page, or with the CLI:
+
+```sh
+localwayback git add https://github.com/owner/repo --source default
+localwayback git sync owner/repo --releases --wiki
+```
+
+Import an Internet Archive item:
+
+```sh
+localwayback ia item <identifier> --collection ia
+localwayback ia cdx 'example.com/*' --from 2024 --max-captures 500
+```
+
+## Replay and archive guarantees
+
+- Web captures are stored in **WARC 1.1** and indexed in SQLite. Replay serves stored bytes only; missing payloads follow the configured policy and do not silently hit the live web.
+- Archived pages render in a sandboxed iframe with **HTML and CSS**, but archived **JavaScript is blocked**. Running untrusted archived scripts with the admin UI's origin would let a captured page act as the logged-in operator.
+- Git folders and files are read from the **mirrored head**, not from GitHub.
+- A 304 revisit is not indexed as a separate capture: it has no body, and the previous capture still holds the bytes.
+- Deduplication is content-addressed: identical bytes are stored once, even across different items.
+
+## CLI
 
 | Command | Purpose |
 |---|---|
-| `localwayback serve [--bind IP:PORT]` | HTTP server, job runner, startup tier probe |
-| `localwayback migrate` | apply embedded migrations |
-| `localwayback doctor [--fix]` | config/DB/tier report plus DB↔storage reconciliation, orphan adoption and quarantine |
-| `localwayback import dir <path> [--collection SLUG] [--tags a:b,c:d]` | walk a tree (honours ignore files) and ingest every file |
-| `localwayback reindex` | rebuild the FTS index from canonical tables |
-| `localwayback upload sweep` | expire stale upload sessions and remove temp files |
-| `localwayback tier migrate --from hot --to warm --older-than-days 30` | enqueue age-based migration |
-| `localwayback blob verify [--tier T] [--hash H] [--limit N]` | recompute BLAKE3 and update replica state (`--limit 0` walks all) |
-| `localwayback tier probe [--tier T]` | canary write/read/delete per tier |
-| `localwayback config check` | parse and validate configuration |
-| `localwayback setup torrents --accept-risk` | record the torrent consent acknowledgement |
-| `localwayback setup dht --accept-risk` | record the separate DHT consent |
-| `localwayback torrent add <file|magnet|ia-id>` | index torrent metadata (requires consent) |
-| `localwayback torrent dht start|stop|status` | control the opt-in DHT observation crawler |
-| `localwayback crawl add|run|status|pause|resume|export-warc` | manage the opt-in polite crawler |
-| `localwayback git add|sync|list` | mirror a repository and archive its threads (`sync --releases --wiki --discussions` for the opt-in kinds) |
-| `localwayback export bagit|jsonl` | write a BagIt tar or JSONL metadata export |
-| `localwayback token create|list|revoke` | API tokens |
-| `localwayback parity create|verify|repair|status` | parity sets for critical blobs |
+| `localwayback serve` | HTTP server, job worker and crawl scheduler |
+| `localwayback doctor [--fix]` | Config, database, migration and tier health; adopt orphans and repair |
+| `localwayback migrate` | Apply embedded migrations |
+| `localwayback import dir <path>` | Walk a directory and ingest every file |
+| `localwayback reindex` | Rebuild the FTS index |
+| `localwayback user add\|passwd\|list\|disable` | Local accounts |
+| `localwayback token create\|list\|revoke` | API bearer tokens |
+| `localwayback ia item\|cdx` | Internet Archive ingest |
+| `localwayback crawl add\|run\|status\|pause\|resume\|export-warc` | Opt-in polite crawler |
+| `localwayback git add\|sync\|list` | Git mirror and issue/PR/wiki/release archive |
+| `localwayback warc import` | Import a local `.warc` / `.warc.gz` |
+| `localwayback export bagit\|jsonl` | BagIt tar or JSONL metadata export |
+| `localwayback tier migrate\|probe` | Tier movement and canaries |
+| `localwayback blob verify` | Recompute BLAKE3 and update replica state |
+| `localwayback parity create\|verify\|repair` | Reed-Solomon parity sets |
+| `localwayback setup torrents\|dht --accept-risk` | Record consent for opt-in features |
 
-## What Phase 1 provides
+## Configuration
 
-- **Schema** (`migrations/0001_init.sql`): blobs, tiers, replicas, items,
-  origin checks, derivatives, collections, tags, jobs, audit, users, API tokens,
-  sessions, notifications, secrets and `schema_meta`. Timestamps are integer
-  epoch milliseconds; IDs are ULIDs as `TEXT`; no `AUTOINCREMENT`. SQLite runs
-  with WAL, `foreign_keys=ON`, `busy_timeout=5000`, `synchronous=NORMAL`.
-- **Storage**: content-addressed sharded keys `blobs/aa/bb/<blake3>`; one-pass
-  BLAKE3 + SHA-256; temp file → fsync → atomic rename → directory fsync;
-  streaming reads and ranges; symlink and traversal protection; S3 multipart
-  backend; tier placement and failover.
-- **Jobs**: durable SQLite queue with leases, heartbeat, reclaim, backoff with
-  jitter, max attempts, cancellation, concurrency limits and throttled progress.
-- **Operations**: `/healthz`, `/readyz`, `/metrics`, request limits, header
-  timeout, graceful draining, `doctor`, `tier probe`, `blob verify`.
-- **Ingest/uploads (Phase 2)**: chunked resumable upload API, small multipart
-  uploads, magic-byte MIME + media-kind detection, filename sanitisation,
-  content dedupe, transactional blob+item creation.
-- **Items/collections/tags (Phase 2)**: cursor-paginated filtered item API,
-  nested collections, namespaced tags, soft delete and pinning.
-- **Search (Phase 2)**: SQLite FTS5 index, ranked query and facet counts,
-  rebuildable via `localwayback reindex`.
-- **Lifecycle/integrity (Phase 2)**: trash-backed watermark eviction and purge,
-  age-based tier migration, scrub sampling with heal, `doctor --fix`
-  reconciliation/adoption/quarantine.
-- **Reader UI (Phase 3)**: Askama screens served from `crates/ui` on the same
-  router as the API: archive home, item detail, collections, tags and FTS search
-  all read the live repositories. Fixture-only screens remain isolated in
-  `admin.rs`/`content.rs` for `/admin*`, `/git*`, `/torrents*`, `/web*`, `/ingest`
-  and `/export`.
-- **Range downloads (Phase 3)**: `GET|HEAD /api/v1/items/{id}/raw` and
-  `/download` stream through the storage router with `Range`, `ETag`,
-  `If-None-Match`, `Accept-Ranges`, `Content-Range` and a sanitised
-  `Content-Disposition`. A mid-stream failure aborts the connection.
-- **Upload page (Phase 3)**: `/upload` uses `/static/upload.js` for resumable
-  chunked progress and a streaming multipart fallback for small files.
-- **Previews (Phase 4)**: `crates/preview` is built at startup and stored in
-  `AppState`. Ingest enqueues `preview_render`; `GET /api/v1/items/{id}/preview/{kind}`
-  serves cached derivatives with ETag/304, returning `202 {"status":"pending"}`
-  and enqueuing a render on a miss. Item pages show images, video posters,
-  audio waveforms, PDF page 1, sanitised text, archive entry lists and EPUB
-  chapter lists, all from the cache. `blob_gc` purges derivatives with the blob.
+`config.example.toml` documents every section. The important ones:
 
-### Storage layout
+- `[server]` bind address, public `base_url`, body limits, timeouts, worker count.
+- `[storage]` data directory, tiers (`hot`, `warm`, S3), watermarks and placement.
+- `[auth]` cookie sessions and roles. `auth.enabled = false` is accepted only on a loopback bind.
+- `[crawl]` crawler opt-in, contact address, concurrency, delays, page and byte budgets.
+- `[git]` allowed transports, local-path policy, GitHub API root.
+- `[torrents]` and `[dht]` are off by default and need database acknowledgements.
+- `[preview]` tool paths for `ffmpeg` and `pdftoppm`/`pdftotext`.
+- `[notifications]` webhook delivery.
+- `[oai]` `admin_email` and optional `base_url`.
 
-```
-<tier root>/blobs/aa/bb/<blake3>   # final content-addressed objects
-<tier root>/tmp/<ulid>.part        # staging, same filesystem as target
-<tier root>/trash/<date>/<key>      # evicted objects, purged after retention
-```
+## Docker details
 
-Keys are tier-root-relative and include `blobs/`. Placement modes:
-`hot_then_replicate` (default), `simultaneous_fanout` (optional quorum) and
-`direct_to_tier`. Watermark eviction only removes unpinned blobs that still have
-another `present` replica.
+The image is a multi-stage build: Rust builds `localwayback`, then a slim Debian runtime carries the binary plus `git`, `ffmpeg`, `poppler-utils`, `curl` and `tzdata`. The app runs as UID/GID `10001`; the entrypoint hands `/app/data` to that user before dropping privileges.
 
-## Tests
+Build and run manually:
 
 ```sh
-nix develop -c cargo fmt --all -- --check
-nix develop -c cargo clippy --all-targets -- -D warnings
-nix develop -c cargo test --workspace
+docker build -t localwayback .
+docker run --rm -p 8420:8420 \
+  -e LW_BIND=0.0.0.0:8420 \
+  -e LW_BASE_URL=http://localhost:8420 \
+  -e LW_AUTH_ENABLED=true \
+  -v localwayback-data:/app/data \
+  localwayback
 ```
 
-Coverage includes the backend conformance suite (LocalFs, in-memory fake, S3
-when `S3_TEST_ENDPOINT` is set), a concurrent 64 MiB write to two tiers with
-bounded-chunk assertions, mid-read failover, interrupted uploads, path traversal
-and symlink escapes, job crash/lease recovery, replication ordering, watermark
-eviction, the preview engine's 42 tests, and full-app Phase 4 preview flows
-(4000×3000 PNG, sanitised text, zip entries, 202→job, GC purge).
+The health check is `GET /healthz`. The compose file uses a named volume, publishes only `8420`, and restarts unless stopped.
 
-S3 conformance (optional):
+## Development
 
 ```sh
-S3_TEST_ENDPOINT=http://127.0.0.1:9000 \
-S3_TEST_BUCKET=localwayback-test \
-S3_TEST_ACCESS_KEY=minioadmin S3_TEST_SECRET_KEY=minioadmin \
-nix develop -c cargo test -p localwayback-testing s3_conformance_when_configured
+nix develop
+cargo fmt --all
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
 ```
 
-## Repository layout
-
-```
-crates/core       errors, config, domain, DB, repositories, jobs, policy
-crates/storage    StorageBackend, LocalFs, S3, factory, router, integrity, jobs
-crates/app        shared AppState: pool, storage router, ingest, previews, jobs
-crates/server     axum JSON API, health/readiness/metrics, graceful serving
-crates/ui         Askama reader/admin/content templates and handlers
-crates/preview    image/video/audio/PDF/text/archive/EPUB/WARC derivatives
-crates/ingest     detection, uploads, folder import, ingest transactions
-crates/cli        localwayback binary
-crates/testing    conformance suite, in-memory fake, fault injection, harness
-migrations/       sqlx migrations
-docs/             DECISIONS.md (ADR-lite choices and stubs)
-```
-
-Dependency direction: `cli → server → ui → app → ingest → storage → core`;
-`testing → server → ...`. UI handlers and API handlers share `localwayback-app`'s
-`AppState`.
-
-## HTTP API (Phase 3)
-
-All JSON responses use `/api/v1`. Errors are `application/problem+json`.
-
-| Method / path | Purpose |
-|---|---|
-| `POST /api/v1/uploads` | create resumable upload (`upload_id`, `chunk_size`, `expires_at`) |
-| `PATCH /api/v1/uploads/{id}` | append a contiguous chunk (`Content-Range: bytes a-b/total`) |
-| `POST /api/v1/uploads/{id}/complete` | hash/place/commit; returns item + blob |
-| `DELETE /api/v1/uploads/{id}` | abort and remove temp data |
-| `GET /api/v1/uploads/{id}` | session state (never exposes temp path) |
-| `GET/POST /api/v1/items` | cursor list with filters / small multipart upload |
-| `GET/PATCH/DELETE /api/v1/items/{id}` | detail / metadata patch / soft delete |
-| `GET|HEAD /api/v1/items/{id}/raw` | stream payload inline (safe MIME) with `Range` |
-| `GET|HEAD /api/v1/items/{id}/download` | stream payload as an attachment with `Range` |
-| `POST /api/v1/items/{id}/pin`, `/unpin` | eviction protection |
-| `GET/POST/DELETE /api/v1/items/{id}/tags...` | namespaced tags |
-| `GET/POST/DELETE /api/v1/items/{id}/collections...` | collection membership |
-| `GET/POST /api/v1/collections`, `GET/PATCH/DELETE /{id}` | nested collections |
-| `GET /api/v1/tags` | tag usage counts and namespaces |
-| `GET /api/v1/search?q=...` | ranked results + facets |
-| `GET /api/v1/items/{id}/preview/{kind}` | cached derivative; `202 pending` on a miss |
-| `GET/POST /api/v1/admin/notifications` | list alerts, mark `{ids:[...]}` or `{all:true}` read |
-| `POST /api/v1/admin/notifications/test` | send a synthetic webhook event and report delivery status |
-| `GET /api/v1/admin/at-risk` | paged format-risk report (`limit`, `offset`, `format`) |
-
-### Metadata interop
-
-`GET /oai` is an OAI-PMH 2.0 endpoint with `Identify`, `ListSets`,
-`ListMetadataFormats`, `ListIdentifiers`, `ListRecords` and `GetRecord`.
-`metadataPrefix=oai_dc` serves Dublin Core and `localwayback` serves compact
-JSON in XML. List requests page at 100 records with a `resumptionToken` and
-only expose public, non-embargoed, live items; private, unlisted and
-taken-down rows are never listed. Open `/admin/at-risk` for the format-risk
-register, and configure `[notifications]` in `config.toml` to opt into webhook
-delivery. `from`/`until` take `YYYY-MM-DD` or a full RFC 3339 date-time. Set
-`[oai] admin_email` for `Identify` (it is omitted when empty) and make sure
-`server.base_url` (or `[oai] base_url`) is the public origin.
-
-Chunked upload example:
+The release gate is:
 
 ```sh
-curl -s -X POST localhost:8420/api/v1/uploads -H 'content-type: application/json' \
-  -d '{"filename":"notes.txt","size_hint":5}'
-# then PATCH with: Content-Range: bytes 0-4/5, body "hello"
-# then POST /api/v1/uploads/<id>/complete
+nix develop -c ./scripts/check.sh
 ```
 
-`auth.enabled` must stay `false` until the auth system lands; `true` fails
-startup validation. With `false`, the server logs a warning and mutating routes
-are unauthenticated (the middleware slot is in place).
+It runs fmt, clippy, the whole test suite, `cargo deny check`, and — when a demo instance is reachable at `BASE` — the fixture-data audit. The repository also ships `scripts/audit_bogus.sh`, which fails if placeholder or fixture markers are served.
+
+CI runs the same Nix check and builds the Docker image on every push and pull request.
+
+### Repository layout
+
+```
+crates/core       config, DB, domain, repositories, jobs, policy
+crates/storage    local/S3 backends, router, integrity, tiering
+crates/app        shared AppState
+crates/server     JSON API, health, metrics, graceful serving
+crates/ui         Askama screens and browser routes
+crates/admin      admin console
+crates/preview    image/video/audio/PDF/text/archive/EPUB/WARC previews
+crates/ingest     detection, uploads, folder import
+crates/ia         Internet Archive items, CDX and WARC replay
+crates/crawl      polite durable crawler and scheduler
+crates/git        bare mirrors, browsing, issues/PRs/releases/wiki/discussions
+crates/torrent    torrent metadata and opt-in DHT
+crates/export     BagIt and JSONL
+crates/parity     Reed-Solomon parity
+crates/cli        the localwayback binary
+migrations/       embedded SQLx migrations
+docs/             decisions, operations, preview notes and audits
+```
 
 ## Security notes
 
-- No `unwrap`/`expect` in library or request paths; typed errors throughout.
-- Streaming everywhere: 64 KiB buffers for files and failover, 8 MiB multipart
-  parts for S3. The in-memory backend is test-only.
-- All keys are validated before filesystem/network use; symlink escapes and
-  paths outside a tier root are rejected; reads use `O_NOFOLLOW`.
-- Secrets are redacted from `Debug`/`Display`/serde and never persisted in
-  `storage_tiers.config_json`; credentialed endpoints are rejected.
-- Request body limits, request timeouts, HTTP/1 header-read timeout and graceful
-  shutdown draining are enabled in `serve`.
+- Content-addressed keys are validated before filesystem or network use. Symlink escapes, traversal and paths outside a tier root are rejected.
+- Webhooks use a proxy-free client and do not follow redirects.
+- Replay documents are sandboxed and keep their own CSP. Archived scripts are blocked; archived CSS is allowed.
+- API tokens are stored hashed, shown once, and scoped `read` / `write` / `admin`.
+- Request limits, header-read timeouts, request timeouts and graceful draining are enabled by default.
+- The crawler enforces scope, robots.txt, per-host concurrency and a private-address SSRF guard.
 
-See [`docs/DECISIONS.md`](docs/DECISIONS.md) for the choices made where the plan
-allowed more than one option, and for the deliberate Phase 3 stubs.
+## Known limits
+
+- Browser WARC uploads are capped by `server.request_body_limit_bytes` (16 MiB by default). Use `localwayback warc import` for larger files.
+- Git mirroring clones the full history. Large repositories can be several gigabytes and take minutes; the State column shows progress.
+- GitHub issue/PR/discussion sync is rate limited without `GIT_TOKEN`. Public repositories still mirror without one.
+- Discussions keep the first 100 top-level comments; replies are not stored.
+- OAI-PMH datestamps use `created_at`, so editing an item does not make it re-harvestable until an `updated_at` field is used.
+
+## License
+
+AGPL-3.0-only. See [LICENSE](LICENSE).

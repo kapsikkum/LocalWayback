@@ -50,7 +50,7 @@
 <section aria-labelledby="h-recent">
   <h2 class="section-title" id="h-recent">Recently added <span class="t-xs"><a href="/search">Search all items</a></span></h2>
   {% if recent.len() == 0 %}
-  <div class="panel"><div class="panel-b t-sm t-2">The archive is empty. Upload a file or run <span class="mono">localwayback import dir</span>.</div></div>
+  <div class="panel"><div class="panel-b t-sm t-2">No uploaded or imported items yet. Upload a file, import a folder, or crawl a site from <a href="/web">Web</a>.</div></div>
   {% else %}
   <div class="grid-cards">
     {% for item in recent %}

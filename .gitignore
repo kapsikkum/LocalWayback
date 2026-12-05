@@ -33,3 +33,6 @@ config.toml
 .idea/
 .vscode/
 *.swp
+
+# Serena tooling
+/.serena/
