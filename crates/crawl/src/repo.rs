@@ -129,17 +129,45 @@ pub async fn set_seed_enabled(pool: &SqlitePool, id: &str, enabled: bool) -> Cor
 }
 
 pub async fn set_seed_last_run(pool: &SqlitePool, id: &str, run_id: &str) -> CoreResult<()> {
-    let now = now_ms();
+    set_seed_last_run_at(pool, id, run_id, now_ms()).await
+}
+
+pub async fn set_seed_last_run_at(
+    pool: &SqlitePool,
+    id: &str,
+    run_id: &str,
+    at: i64,
+) -> CoreResult<()> {
     sqlx::query(
         "UPDATE web_seeds SET last_run_at = ?, last_run_id = ?, updated_at = ? WHERE id = ?",
     )
-    .bind(now)
+    .bind(at)
     .bind(run_id)
-    .bind(now)
+    .bind(now_ms())
     .bind(id)
     .execute(pool)
     .await?;
     Ok(())
+}
+
+/// Set a seed's schedule, and optionally replace its scope (watch promotion).
+pub async fn set_seed_watch(
+    pool: &SqlitePool,
+    id: &str,
+    schedule_cron: &str,
+    scope_json: Option<&str>,
+) -> CoreResult<bool> {
+    let result = sqlx::query(
+        "UPDATE web_seeds SET schedule_cron = ?, scope_json = COALESCE(?, scope_json),
+             updated_at = ? WHERE id = ?",
+    )
+    .bind(schedule_cron)
+    .bind(scope_json)
+    .bind(now_ms())
+    .bind(id)
+    .execute(pool)
+    .await?;
+    Ok(result.rows_affected() == 1)
 }
 
 pub async fn seeds_due(pool: &SqlitePool, limit: i64) -> CoreResult<Vec<Seed>> {

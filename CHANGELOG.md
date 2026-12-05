@@ -3,6 +3,22 @@
 All notable changes to LocalWayback are recorded here. Phases follow `PLAN.md`
 §16; the tree stays buildable at every entry.
 
+## Unreleased — web lookup actions and crawl scheduling
+
+### Added
+- `/web?url=…` with no local captures offers three actions: `POST /web/backfill` (queues an
+  `ia_cdx_ingest` job, exact match, 100 captures), `POST /web/capture` (one-shot crawl seed) and
+  `POST /web/watch` (hourly/daily/weekly re-crawl of the page and same-host links). Capture and watch
+  are disabled with a pointer to `/admin/crawl` when `[crawl] enabled = false`; the backfill is not.
+- Crawl scheduler: `serve` checks due seeds every 60 s and starts one run per due, enabled,
+  unpaused seed without an active run; missed windows coalesce into a single catch-up run. Schedules
+  are UTC: `@hourly`, `@daily`, `@weekly`, `@monthly`, `@yearly` or a 5-field cron (`*`, numbers,
+  ranges, lists, `*/n`). `crawl add --schedule` and the seed API now reject anything else.
+  `/admin/crawl` shows the next due time. No migration.
+
+### Fixed
+- `ia_cdx_ingest`: `max_captures` is now a total cap across continuation jobs, not per job.
+
 ## Unreleased — close the open audit items
 
 ### Added

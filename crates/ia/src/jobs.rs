@@ -112,18 +112,17 @@ impl JobHandler for IaCdxHandler {
                 }))
                 .await
                 .ok();
-                if let Some(next_offset) = report.next_offset {
-                    let mut continuation = request.clone();
-                    continuation.offset = next_offset;
-                    if let Err(err) = enqueue_followup(
+                if let Some(continuation) = report
+                    .next_offset
+                    .and_then(|next_offset| cdx_continuation(&request, next_offset))
+                    && let Err(err) = enqueue_followup(
                         ctx,
                         IA_CDX_INGEST,
                         &serde_json::to_value(&continuation).unwrap_or_default(),
                     )
                     .await
-                    {
-                        warn!(error = %err, "could not enqueue the next CDX page");
-                    }
+                {
+                    warn!(error = %err, "could not enqueue the next CDX page");
                 }
                 JobOutcome::Success
             }
@@ -225,6 +224,22 @@ fn retry_or_fail(context: &str, err: IaError) -> JobOutcome {
     }
 }
 
+/// The follow-up page for a CDX job. `max_captures` is a total cap, so each
+/// continuation carries only what is left and the chain ends at zero.
+fn cdx_continuation(request: &CdxRequest, next_offset: u64) -> Option<CdxRequest> {
+    let mut next = request.clone();
+    next.offset = next_offset;
+    if let Some(max) = request.max_captures {
+        let consumed = next_offset.saturating_sub(request.offset);
+        let remaining = max.saturating_sub(consumed);
+        if remaining == 0 {
+            return None;
+        }
+        next.max_captures = Some(remaining);
+    }
+    Some(next)
+}
+
 async fn enqueue_followup(
     ctx: &JobContext,
     kind: &str,
@@ -253,4 +268,34 @@ pub fn register_ia_jobs(registry: &mut JobRegistry, service: Arc<IaService>) {
     registry.insert(IaItemHandler::new(service.clone()));
     registry.insert(IaCdxHandler::new(service.clone()));
     registry.insert(WarcIndexHandler::new(service));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn request(offset: u64, max_captures: Option<u64>) -> CdxRequest {
+        CdxRequest {
+            url_pattern: "https://example.org/".to_string(),
+            limit: Some(50),
+            offset,
+            max_captures,
+            ..CdxRequest::default()
+        }
+    }
+
+    #[test]
+    fn cdx_chain_stops_at_the_total_cap() {
+        let first = request(0, Some(100));
+        assert!(cdx_continuation(&first, 100).is_none());
+        let partial = cdx_continuation(&request(0, Some(150)), 100).expect("continues");
+        assert_eq!((partial.offset, partial.max_captures), (100, Some(50)));
+        assert!(cdx_continuation(&partial, 150).is_none());
+    }
+
+    #[test]
+    fn uncapped_cdx_chain_keeps_paging() {
+        let next = cdx_continuation(&request(0, None), 500).expect("continues");
+        assert_eq!((next.offset, next.max_captures), (500, None));
+    }
 }

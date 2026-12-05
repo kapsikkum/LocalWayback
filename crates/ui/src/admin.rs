@@ -2391,12 +2391,10 @@ async fn render_crawl(
             name: seed.name.clone(),
             kind: seed.kind.as_str().to_string(),
             entry: seed_entry_label(&seed.entry_json),
-            schedule: seed
-                .schedule_cron
-                .clone()
-                .unwrap_or_else(|| "manual".to_string()),
+            schedule: seed_schedule_label(seed, now),
             last: run
                 .and_then(|run| run.started_at)
+                .or(seed.last_run_at)
                 .map(date_label)
                 .unwrap_or_else(|| "never".to_string()),
             pages: counters
@@ -2580,6 +2578,25 @@ async fn render_crawl(
             overview.active_runs
         ),
     })
+}
+
+/// `manual`, or the cron text plus when the scheduler will next start it.
+fn seed_schedule_label(seed: &localwayback_crawl::Seed, now: i64) -> String {
+    let Some(cron) = seed.schedule_cron.as_deref() else {
+        return "manual".to_string();
+    };
+    let Ok(schedule) = localwayback_crawl::Schedule::parse(cron) else {
+        return format!("{cron} · unsupported, never runs");
+    };
+    if seed.paused || !seed.enabled {
+        return format!("{cron} · not scheduled (paused or disabled)");
+    }
+    let anchor = seed.last_run_at.unwrap_or(seed.created_at);
+    match schedule.next_after(anchor) {
+        Some(next) if next > now => format!("{cron} · next {}", date_label(next)),
+        Some(_) => format!("{cron} · due now"),
+        None => cron.to_string(),
+    }
 }
 
 fn crawl_run_status(status: &str) -> (&'static str, String) {

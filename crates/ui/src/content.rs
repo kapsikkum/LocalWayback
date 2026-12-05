@@ -21,13 +21,14 @@ use axum::{
     http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header},
     middleware::{self, Next},
     response::{Html, IntoResponse, Redirect, Response},
-    routing::get,
+    routing::{get, post},
 };
 use localwayback_auth::{Caller, Viewer};
 use localwayback_core::Access;
 use localwayback_core::domain::Origin;
 use localwayback_core::ids::new_id;
 use localwayback_core::repos::{collections, replicas};
+use localwayback_crawl::{CrawlError, CrawlService, UrlSeedRunState, WatchSchedule};
 use localwayback_git::{browse, store as git_store, wiki_slug};
 use localwayback_ingest::IngestRequest;
 use localwayback_torrent::{MAX_TORRENT_BYTES, SourceSpec, TorrentService};
@@ -42,7 +43,8 @@ use pulldown_cmark::{Options as MdOptions, Parser as MdParser, html as md_html};
 
 use fixture_data::{ContentState as Fixtures, GitRepo, Issue, Pull, Releases, Wiki};
 use localwayback_ia::{
-    IaClient, IaService, ItemRequest, replay as ia_replay, repo as ia_repo, url_key_variants,
+    CdxRequest, IaClient, IaError, IaService, ItemRequest, replay as ia_replay, repo as ia_repo,
+    url_key_variants,
 };
 use serde::Deserialize;
 use url::Url;
@@ -168,6 +170,9 @@ fn build(app: Option<Arc<AppState>>) -> Router {
             get(git_attachment),
         )
         .route("/web", get(web))
+        .route("/web/backfill", post(web_backfill))
+        .route("/web/capture", post(web_capture))
+        .route("/web/watch", post(web_watch))
         .route("/web/timemap/{*url}", get(timemap))
         .route("/ingest", get(ingest))
         .route("/ingest/ia", get(ingest_ia).post(ingest_enqueue))
@@ -2075,6 +2080,13 @@ fn capture_origin_css(origin: &str) -> String {
 #[derive(Debug, Deserialize, Default)]
 struct WebQuery {
     url: Option<String>,
+    /// `backfill`, `capture` or `watch`: set by the action redirects.
+    queued: Option<String>,
+    /// `started`, `active` or `blocked` (capture and watch only).
+    state: Option<String>,
+    /// `hourly`, `daily` or `weekly` (watch only).
+    schedule: Option<String>,
+    error: Option<String>,
 }
 
 async fn load_web_view(app: Option<&Arc<AppState>>, url: &str) -> WebView {
@@ -2134,12 +2146,70 @@ async fn load_web_view(app: Option<&Arc<AppState>>, url: &str) -> WebView {
     view
 }
 
+/// What the empty-lookup panel can offer.
+#[derive(Debug, Clone, Default)]
+struct WebActions {
+    target: String,
+    crawl_enabled: bool,
+    queue_available: bool,
+}
+
+#[derive(Debug, Clone)]
+struct WebFlash {
+    class: &'static str,
+    message: String,
+}
+
 #[derive(Template)]
 #[template(path = "reader/wayback.html")]
 struct WaybackTmpl {
     theme: &'static str,
     nav: &'static str,
     view: WebView,
+    actions: Option<WebActions>,
+    flash: Option<WebFlash>,
+}
+
+const BACKFILL_NOTE: &str = "Backfill queued. A background job will ask the Internet Archive for up to 100 captures of this exact URL and import them. Nothing is fetched while this page loads; reload after the job finishes and the captures will appear here.";
+
+fn web_flash(query: &WebQuery) -> Option<WebFlash> {
+    if let Some(error) = query.error.as_deref().filter(|error| !error.is_empty()) {
+        return Some(WebFlash {
+            class: "s-bad-box",
+            message: error.chars().take(400).collect(),
+        });
+    }
+    let watch_label = match query.schedule.as_deref() {
+        Some("hourly") => "every hour",
+        Some("weekly") => "every week",
+        _ => "every day",
+    };
+    let (class, message) = match (query.queued.as_deref()?, query.state.as_deref()) {
+        ("backfill", _) => ("s-ok-box", BACKFILL_NOTE.to_string()),
+        ("capture", Some("active")) | ("watch", Some("active")) => (
+            "s-info-box",
+            "A crawl for this URL is already queued or running, so no second run was added. Reload when it finishes."
+                .to_string(),
+        ),
+        ("capture", Some("blocked")) | ("watch", Some("blocked")) => (
+            "s-warn-box",
+            "A crawl seed for this URL exists but is paused or disabled, so nothing was started. Resume it on /admin/crawl."
+                .to_string(),
+        ),
+        ("capture", _) => (
+            "s-ok-box",
+            "Capture queued. A background crawl will fetch this page (at most 50 pages, 2 links deep, under this URL), politely and honouring robots.txt. It runs in the background and this page will only populate once it finishes; pages the site blocks or that fail are not stored."
+                .to_string(),
+        ),
+        ("watch", _) => (
+            "s-ok-box",
+            format!(
+                "Watch queued. A first crawl is running in the background; afterwards this page and the same-site links found from it are re-crawled {watch_label} (UTC) while the server runs. The page populates when the first crawl finishes. Pause or remove the seed on /admin/crawl."
+            ),
+        ),
+        _ => return None,
+    };
+    Some(WebFlash { class, message })
 }
 
 async fn web(
@@ -2147,16 +2217,203 @@ async fn web(
     app: Option<Extension<Arc<AppState>>>,
     Query(query): Query<WebQuery>,
 ) -> Response {
-    let view = load_web_view(
-        app.as_ref().map(|Extension(app)| app),
-        query.url.as_deref().unwrap_or(""),
-    )
-    .await;
+    let app = app.map(|Extension(app)| app);
+    let view = load_web_view(app.as_ref(), query.url.as_deref().unwrap_or("")).await;
+    let actions = match &app {
+        Some(app) if !view.target.is_empty() && view.error.is_none() && view.count == 0 => {
+            Some(WebActions {
+                target: view.target.clone(),
+                crawl_enabled: app.config.crawl.enabled,
+                queue_available: app.jobs.is_some(),
+            })
+        }
+        _ => None,
+    };
+    let flash = web_flash(&query);
     render(WaybackTmpl {
         theme,
         nav: "web",
         view,
+        actions,
+        flash,
     })
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct WebActionForm {
+    #[serde(default)]
+    url: String,
+    #[serde(default)]
+    schedule: String,
+}
+
+fn web_redirect(url: &str, params: &str) -> Response {
+    Redirect::to(&format!("/web?url={}&{params}", urlencode(url))).into_response()
+}
+
+fn web_error(url: &str, message: &str) -> Response {
+    web_redirect(url, &format!("error={}", urlencode(message)))
+}
+
+/// An http(s) URL with a host, trimmed. Anything else is refused up front.
+fn web_action_target(raw: &str) -> Result<String, String> {
+    let url = raw.trim();
+    if url.is_empty() {
+        return Err("A URL is required.".to_string());
+    }
+    if url.len() > 2048 {
+        return Err("That URL is too long (limit 2048 characters).".to_string());
+    }
+    let parsed = Url::parse(url).map_err(|_| format!("{url:?} is not a valid URL."))?;
+    if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
+        return Err("Only http and https URLs can be backfilled or captured.".to_string());
+    }
+    Ok(url.to_string())
+}
+
+/// Refuse loopback, private and link-local targets. A name that does not
+/// resolve is allowed only when `allow_unresolvable` (a backfill asks archive.org,
+/// which is the point for a dead site; a live capture needs DNS to work).
+async fn web_action_public_target(url: &str, allow_unresolvable: bool) -> Result<(), String> {
+    let check = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        localwayback_ia::ensure_public_url(url),
+    )
+    .await;
+    match check {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(IaError::PrivateTarget(target))) => Err(format!(
+            "Refusing a non-public target ({target}); only public hosts can be fetched."
+        )),
+        Ok(Err(_)) | Err(_) if allow_unresolvable => Ok(()),
+        Ok(Err(err)) => Err(format!("Cannot use that URL: {err}.")),
+        Err(_) => Err("Looking up that host timed out.".to_string()),
+    }
+}
+
+async fn web_backfill(
+    app: Option<Extension<Arc<AppState>>>,
+    Form(form): Form<WebActionForm>,
+) -> Response {
+    let target = match web_action_target(&form.url) {
+        Ok(target) => target,
+        Err(message) => return web_error(&form.url, &message),
+    };
+    let Some(app) = app.map(|Extension(app)| app) else {
+        return web_error(&target, "The job queue is not attached to this server.");
+    };
+    let Some(queue) = &app.jobs else {
+        return web_error(
+            &target,
+            "The job queue is not running, so a backfill cannot be queued. Start the server with `localwayback serve`.",
+        );
+    };
+    if let Err(message) = web_action_public_target(&target, true).await {
+        return web_error(&target, &message);
+    }
+    let request = CdxRequest {
+        url_pattern: target.clone(),
+        match_type: Some("exact".to_string()),
+        limit: Some(50),
+        max_captures: Some(100),
+        ..CdxRequest::default()
+    };
+    let payload = match serde_json::to_value(&request) {
+        Ok(payload) => payload,
+        Err(err) => return web_error(&target, &err.to_string()),
+    };
+    match queue
+        .enqueue(localwayback_ia::IA_CDX_INGEST, &payload, 20)
+        .await
+    {
+        Ok(_) => web_redirect(&target, "queued=backfill"),
+        Err(err) => web_error(&target, &format!("Could not queue the backfill: {err}")),
+    }
+}
+
+async fn web_capture(
+    app: Option<Extension<Arc<AppState>>>,
+    Form(form): Form<WebActionForm>,
+) -> Response {
+    web_crawl_action(app, form, None).await
+}
+
+async fn web_watch(
+    app: Option<Extension<Arc<AppState>>>,
+    Form(form): Form<WebActionForm>,
+) -> Response {
+    let schedule = if form.schedule.trim().is_empty() {
+        Some(WatchSchedule::Daily)
+    } else {
+        WatchSchedule::parse(&form.schedule)
+    };
+    let Some(schedule) = schedule else {
+        return web_error(
+            &form.url,
+            "Choose hourly, daily or weekly for how often to re-crawl.",
+        );
+    };
+    web_crawl_action(app, form, Some(schedule)).await
+}
+
+/// Capture now (`watch = None`) or capture and keep watching.
+async fn web_crawl_action(
+    app: Option<Extension<Arc<AppState>>>,
+    form: WebActionForm,
+    watch: Option<WatchSchedule>,
+) -> Response {
+    let target = match web_action_target(&form.url) {
+        Ok(target) => target,
+        Err(message) => return web_error(&form.url, &message),
+    };
+    let Some(app) = app.map(|Extension(app)| app) else {
+        return web_error(&target, "The crawler is not attached to this server.");
+    };
+    if !app.config.crawl.enabled {
+        return web_error(
+            &target,
+            "The crawler is disabled, so this page cannot be captured. Set `[crawl] enabled = true` in config.toml and restart; the Internet Archive backfill still works.",
+        );
+    }
+    let Some(queue) = &app.jobs else {
+        return web_error(
+            &target,
+            "The job queue is not running, so a crawl cannot be queued. Start the server with `localwayback serve`.",
+        );
+    };
+    if !app.config.crawl.allow_private_targets
+        && let Err(message) = web_action_public_target(&target, false).await
+    {
+        return web_error(&target, &message);
+    }
+    let service = match CrawlService::new(
+        app.pool.clone(),
+        app.config.clone(),
+        None,
+        app.data_dir.clone(),
+        None,
+        Some(queue.clone()),
+    ) {
+        Ok(service) => service,
+        Err(err) => return web_error(&target, &err.to_string()),
+    };
+    match service.queue_url_capture(&target, watch).await {
+        Ok(outcome) => {
+            let kind = if watch.is_some() { "watch" } else { "capture" };
+            let state = match outcome.run {
+                UrlSeedRunState::Started => "started",
+                UrlSeedRunState::AlreadyActive => "active",
+                UrlSeedRunState::Blocked => "blocked",
+            };
+            let schedule = watch.map(WatchSchedule::as_str).unwrap_or_default();
+            web_redirect(
+                &target,
+                &format!("queued={kind}&state={state}&schedule={schedule}"),
+            )
+        }
+        Err(CrawlError::Disabled) => web_error(&target, "The crawler is disabled."),
+        Err(err) => web_error(&target, &format!("Could not start the crawl: {err}")),
+    }
 }
 
 #[derive(Debug, Clone, Default)]

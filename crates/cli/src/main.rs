@@ -241,7 +241,8 @@ enum CrawlCommand {
         /// Glob patterns that are never fetched.
         #[arg(long = "exclude")]
         exclude: Vec<String>,
-        /// Cron expression (stored; `serve` schedules it).
+        /// Schedule in UTC: @hourly, @daily, @weekly, @monthly, @yearly or a
+        /// 5-field cron (`*`, numbers, ranges, lists, `*/n`). `serve` starts due seeds.
         #[arg(long)]
         schedule: Option<String>,
         /// Restrict the crawl to the seed host.
@@ -926,7 +927,7 @@ async fn serve(config_path: Option<&Path>, bind_override: Option<String>) -> Res
         Ok(count) => warn!(count, "reset interrupted crawl frontier rows to queued"),
         Err(err) => warn!(error = %err, "could not reset crawl frontier rows"),
     }
-    localwayback_crawl::register_crawl_jobs(&mut registry, crawl);
+    localwayback_crawl::register_crawl_jobs(&mut registry, crawl.clone());
     let export_service = ExportService::new(
         pool.clone(),
         router.clone(),
@@ -980,6 +981,11 @@ async fn serve(config_path: Option<&Path>, bind_override: Option<String>) -> Res
     ));
 
     let shutdown = CancellationToken::new();
+    let scheduler_task =
+        localwayback_crawl::spawn_scheduler(crawl, shutdown.clone(), Duration::from_secs(60));
+    if scheduler_task.is_some() {
+        info!("crawl scheduler running (checks due watch seeds every 60 s)");
+    }
     let runner_shutdown = runner.shutdown_token();
     let runner_task = tokio::spawn(async move {
         if let Err(err) = Arc::clone(&runner).run().await {
@@ -1011,6 +1017,9 @@ async fn serve(config_path: Option<&Path>, bind_override: Option<String>) -> Res
         Ok(Ok(())) => {}
         Ok(Err(err)) => warn!(error = %err, "job runner task failed"),
         Err(_) => warn!("job runner did not stop within 35s"),
+    }
+    if let Some(task) = scheduler_task {
+        let _ = tokio::time::timeout(Duration::from_secs(5), task).await;
     }
 
     result.map_err(|err| anyhow!("{err}"))

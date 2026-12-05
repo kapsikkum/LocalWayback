@@ -49,7 +49,8 @@ use crate::politeness::{Politeness, PolitenessConfig};
 use crate::quality;
 use crate::repo::{self, EnqueueUrl, SeedInsert};
 use crate::robots_cache::{Gate, RobotsCache, RobotsCacheConfig};
-use crate::scope::{OverwritePolicy, Scope};
+use crate::schedule::Schedule;
+use crate::scope::{MatchKind, OverwritePolicy, Scope};
 use crate::ssrf::TargetPolicy;
 use crate::traps;
 use crate::warc::{
@@ -177,6 +178,133 @@ pub struct StatusReport {
     pub hosts: Vec<crate::model::HostState>,
 }
 
+/// How often a watched URL is re-crawled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WatchSchedule {
+    Hourly,
+    Daily,
+    Weekly,
+}
+
+impl WatchSchedule {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim() {
+            "hourly" => Some(Self::Hourly),
+            "daily" => Some(Self::Daily),
+            "weekly" => Some(Self::Weekly),
+            _ => None,
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Hourly => "hourly",
+            Self::Daily => "daily",
+            Self::Weekly => "weekly",
+        }
+    }
+
+    /// The `schedule_cron` value stored on the seed (UTC).
+    pub const fn cron(self) -> &'static str {
+        match self {
+            Self::Hourly => "@hourly",
+            Self::Daily => "@daily",
+            Self::Weekly => "@weekly",
+        }
+    }
+
+    /// Smaller than the period so a run a few seconds early is not skipped as
+    /// "captured too recently"; `0` turns the check off.
+    const fn revisit_min_interval_h(self) -> u64 {
+        match self {
+            Self::Hourly => 0,
+            Self::Daily => 23,
+            Self::Weekly => 167,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UrlSeedRunState {
+    /// A new run was queued.
+    Started,
+    /// The seed already had a queued, running or paused run; none was added.
+    AlreadyActive,
+    /// The seed is paused or disabled; no run was started.
+    Blocked,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct UrlSeedOutcome {
+    pub seed_id: String,
+    pub run_id: Option<String>,
+    /// False when an existing seed for the same URL was reused.
+    pub created: bool,
+    pub run: UrlSeedRunState,
+    pub schedule: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DueRun {
+    pub seed_id: String,
+    pub run_id: String,
+}
+
+/// Run [`CrawlService::run_due_schedules`] every `every` until `shutdown`.
+/// Returns `None` (and spawns nothing) when the crawler is disabled. The first
+/// tick is immediate, so a restart picks up windows missed while down.
+pub fn spawn_scheduler(
+    service: Arc<CrawlService>,
+    shutdown: CancellationToken,
+    every: Duration,
+) -> Option<tokio::task::JoinHandle<()>> {
+    if !service.config.crawl.enabled {
+        return None;
+    }
+    Some(tokio::spawn(async move {
+        let mut tick = tokio::time::interval(every);
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            tokio::select! {
+                _ = shutdown.cancelled() => break,
+                _ = tick.tick() => {}
+            }
+            match service.run_due_schedules().await {
+                Ok(started) if !started.is_empty() => {
+                    info!(runs = started.len(), "scheduled crawl runs started");
+                }
+                Ok(_) => {}
+                Err(err) => warn!(error = %err, "crawl scheduler tick failed"),
+            }
+        }
+    }))
+}
+
+fn url_seed_scope(canonical_url: &str, watch: Option<WatchSchedule>) -> Result<Scope> {
+    let mut scope = Scope {
+        max_pages: 50,
+        max_depth: 2,
+        ..Scope::default()
+    };
+    match watch {
+        None => {
+            scope.match_kind = MatchKind::Prefix;
+            scope.value = canonical_url.to_string();
+            scope.revisit_min_interval_h = 0;
+        }
+        Some(watch) => {
+            let parsed = Url::parse(canonical_url)?;
+            scope.match_kind = MatchKind::Prefix;
+            scope.value = format!("{}/", origin_of(&parsed));
+            scope.same_host = true;
+            scope.revisit_min_interval_h = watch.revisit_min_interval_h();
+        }
+    }
+    Ok(scope)
+}
+
 /// One process-wide cookie store, keyed by run id then host. Cookies never
 /// outlive a run and never cross seeds.
 #[derive(Default)]
@@ -288,12 +416,21 @@ impl CrawlService {
         new.scope
             .to_json()
             .map_err(|err| CrawlError::Invalid(format!("invalid scope: {err}")))?;
+        let schedule_cron = new
+            .schedule_cron
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string);
+        if let Some(cron) = &schedule_cron {
+            Schedule::parse(cron)?;
+        }
         let insert = SeedInsert {
             name: new.name.trim().to_string(),
             kind: new.kind,
             entry_json: serde_json::to_string(&new.entry)?,
             scope_json: new.scope.to_json()?,
-            schedule_cron: new.schedule_cron,
+            schedule_cron,
             enabled: new.enabled,
         };
         Ok(repo::insert_seed(&self.pool, &insert).await?)
@@ -325,6 +462,10 @@ impl CrawlService {
 
     /// Create a run row and (when a queue exists) enqueue seed expansion.
     pub async fn start_run(&self, seed_id: &str) -> Result<String> {
+        self.start_run_at(seed_id, now_ms()).await
+    }
+
+    async fn start_run_at(&self, seed_id: &str, at: i64) -> Result<String> {
         self.ensure_enabled()?;
         let seed = self
             .seed(seed_id)
@@ -342,7 +483,7 @@ impl CrawlService {
             )));
         }
         let run_id = repo::insert_run(&self.pool, Some(seed_id), None, false).await?;
-        repo::set_seed_last_run(&self.pool, seed_id, &run_id).await?;
+        repo::set_seed_last_run_at(&self.pool, seed_id, &run_id, at).await?;
         if let Some(queue) = &self.queue {
             let job = queue
                 .enqueue(
@@ -354,6 +495,168 @@ impl CrawlService {
             repo::set_run_job(&self.pool, &run_id, &job).await?;
         }
         Ok(run_id)
+    }
+
+    // ------------------------------------------------------------ url seeds
+
+    /// Create (or reuse) a one-URL seed and start a run.
+    ///
+    /// `watch = None` is "capture now": scope is a prefix on the URL, no
+    /// schedule, and the revisit interval is off so the page really is fetched.
+    /// `watch = Some(_)` also follows same-host links (scope = the host's
+    /// origin) and sets a schedule the periodic scheduler understands.
+    /// An existing `url` seed with the same entry is reused; a one-shot seed
+    /// asked to watch is promoted. A run is started only when none is active.
+    pub async fn queue_url_capture(
+        &self,
+        url: &str,
+        watch: Option<WatchSchedule>,
+    ) -> Result<UrlSeedOutcome> {
+        self.ensure_enabled()?;
+        let url = url.trim();
+        let parsed = Url::parse(url)?;
+        if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
+            return Err(CrawlError::Invalid(format!("{url:?} is not an http(s) URL")));
+        }
+        let canonical = self
+            .canonicalizer
+            .canonicalize(url)
+            .ok_or_else(|| CrawlError::Invalid(format!("{url:?} cannot be crawled")))?;
+        let scope = url_seed_scope(&canonical.url, watch)?;
+
+        let existing = self.find_url_seed(url).await?;
+        let (seed, created) = match existing {
+            Some(seed) => {
+                if let Some(watch) = watch
+                    && seed.schedule_cron.as_deref() != Some(watch.cron())
+                {
+                    let promote = seed.schedule_cron.is_none();
+                    let scope_json = promote.then(|| scope.to_json()).transpose()?;
+                    repo::set_seed_watch(
+                        &self.pool,
+                        &seed.id,
+                        watch.cron(),
+                        scope_json.as_deref(),
+                    )
+                    .await?;
+                }
+                let seed = self
+                    .seed(&seed.id)
+                    .await?
+                    .ok_or_else(|| CrawlError::SeedNotFound(seed.id.clone()))?;
+                (seed, false)
+            }
+            None => {
+                let host = parsed.host_str().unwrap_or_default();
+                let path = parsed.path().trim_end_matches('/');
+                let id = self
+                    .add_seed(NewSeed {
+                        name: format!("{host}{path}"),
+                        kind: SeedKind::Url,
+                        entry: SeedEntry {
+                            url: Some(url.to_string()),
+                            ..SeedEntry::default()
+                        },
+                        scope,
+                        schedule_cron: watch.map(|watch| watch.cron().to_string()),
+                        enabled: true,
+                    })
+                    .await?;
+                let seed = self
+                    .seed(&id)
+                    .await?
+                    .ok_or_else(|| CrawlError::SeedNotFound(id.clone()))?;
+                (seed, true)
+            }
+        };
+
+        let (run, run_id) = if seed.paused || !seed.enabled {
+            (UrlSeedRunState::Blocked, None)
+        } else if let Some(active) = repo::active_run_for_seed(&self.pool, &seed.id).await? {
+            (UrlSeedRunState::AlreadyActive, Some(active.id))
+        } else {
+            let run_id = self.start_run(&seed.id).await?;
+            (UrlSeedRunState::Started, Some(run_id))
+        };
+        Ok(UrlSeedOutcome {
+            seed_id: seed.id,
+            run_id,
+            created,
+            run,
+            schedule: seed.schedule_cron,
+        })
+    }
+
+    async fn find_url_seed(&self, url: &str) -> Result<Option<Seed>> {
+        for seed in repo::list_seeds(&self.pool).await? {
+            if seed.kind != SeedKind::Url {
+                continue;
+            }
+            let Ok((entry, _)) = Self::seed_parts(&seed) else {
+                continue;
+            };
+            if entry_urls(&entry).iter().any(|candidate| candidate == url) {
+                return Ok(Some(seed));
+            }
+        }
+        Ok(None)
+    }
+
+    // ------------------------------------------------------------ schedules
+
+    /// Start a run for every due, enabled, unpaused seed without an active
+    /// run. Does nothing when `[crawl] enabled = false`.
+    pub async fn run_due_schedules(&self) -> Result<Vec<DueRun>> {
+        self.run_due_schedules_at(now_ms()).await
+    }
+
+    /// [`Self::run_due_schedules`] with an explicit clock (tests).
+    ///
+    /// Missed windows coalesce: a seed is due when any scheduled instant lies
+    /// after its latest run start, and starting the run moves that start to
+    /// `now`, so a long outage yields one catch-up run, not one per window.
+    pub async fn run_due_schedules_at(&self, now: i64) -> Result<Vec<DueRun>> {
+        if !self.config.crawl.enabled {
+            return Ok(Vec::new());
+        }
+        let mut started = Vec::new();
+        for seed in repo::seeds_due(&self.pool, 1_000).await? {
+            let Some(cron) = seed.schedule_cron.as_deref() else {
+                continue;
+            };
+            let schedule = match Schedule::parse(cron) {
+                Ok(schedule) => schedule,
+                Err(err) => {
+                    warn!(seed = %seed.id, error = %err, "seed has an unusable schedule");
+                    continue;
+                }
+            };
+            let anchor = seed.last_run_at.unwrap_or(seed.created_at);
+            if !schedule.is_due(anchor, now) {
+                continue;
+            }
+            match repo::active_run_for_seed(&self.pool, &seed.id).await {
+                Ok(None) => {}
+                Ok(Some(_)) => continue,
+                Err(err) => {
+                    warn!(seed = %seed.id, error = %err, "could not check for an active run");
+                    continue;
+                }
+            }
+            match self.start_run_at(&seed.id, now).await {
+                Ok(run_id) => {
+                    info!(seed = %seed.id, run = %run_id, schedule = cron, "scheduled crawl run started");
+                    started.push(DueRun {
+                        seed_id: seed.id.clone(),
+                        run_id,
+                    });
+                }
+                Err(err) => {
+                    warn!(seed = %seed.id, error = %err, "could not start a scheduled run");
+                }
+            }
+        }
+        Ok(started)
     }
 
     pub async fn seed(&self, seed_id: &str) -> Result<Option<Seed>> {
@@ -2060,6 +2363,13 @@ mod tests {
     async fn service_with(
         fetcher: StdArc<dyn HttpFetcher>,
     ) -> (tempfile::TempDir, StdArc<CrawlService>) {
+        service_with_enabled(fetcher, true).await
+    }
+
+    async fn service_with_enabled(
+        fetcher: StdArc<dyn HttpFetcher>,
+        enabled: bool,
+    ) -> (tempfile::TempDir, StdArc<CrawlService>) {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("crawl.db");
         let pool = localwayback_core::db::connect(&DatabaseConfig {
@@ -2073,7 +2383,7 @@ mod tests {
             .expect("migrate");
         let config = Config {
             crawl: CrawlConfig {
-                enabled: true,
+                enabled,
                 allow_private_targets: false,
                 ..CrawlConfig::default()
             },
@@ -2201,5 +2511,305 @@ mod tests {
                 .all(|url| !url.ends_with("/a") && !url.ends_with("/b")),
             "a dry run must not fetch pages: {calls:?}"
         );
+    }
+
+    fn quiet_fetcher() -> StdArc<dyn HttpFetcher> {
+        StdArc::new(DryRunFetcher {
+            calls: StdArc::new(Mutex::new(Vec::new())),
+        })
+    }
+
+    async fn watched_seed(service: &CrawlService, cron: &str) -> String {
+        service
+            .add_seed(NewSeed {
+                name: "watched".to_string(),
+                kind: SeedKind::Url,
+                entry: SeedEntry {
+                    url: Some("https://example.org/".to_string()),
+                    ..SeedEntry::default()
+                },
+                scope: Scope {
+                    value: "https://example.org/".to_string(),
+                    ..Scope::default()
+                },
+                schedule_cron: Some(cron.to_string()),
+                enabled: true,
+            })
+            .await
+            .expect("seed")
+    }
+
+    async fn run_count(service: &CrawlService, seed_id: &str) -> usize {
+        repo::list_runs(&service.pool, 100)
+            .await
+            .expect("runs")
+            .iter()
+            .filter(|run| run.seed_id.as_deref() == Some(seed_id))
+            .count()
+    }
+
+    async fn finish_runs(service: &CrawlService) {
+        for run in repo::list_runs(&service.pool, 100).await.expect("runs") {
+            if run.is_active() || run.status == RunStatus::Paused {
+                repo::set_run_status(&service.pool, &run.id, RunStatus::Done, None)
+                    .await
+                    .expect("finish");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn scheduler_starts_a_seed_only_when_due() {
+        let (_dir, service) = service_with(quiet_fetcher()).await;
+        let id = watched_seed(&service, "@hourly").await;
+        let created = service.seed(&id).await.expect("seed").expect("row").created_at;
+        let hourly = Schedule::parse("@hourly").expect("schedule");
+        let next = hourly.next_after(created).expect("next instant");
+
+        assert!(service.run_due_schedules_at(created).await.expect("tick").is_empty());
+        assert!(
+            service
+                .run_due_schedules_at(next - 1_000)
+                .await
+                .expect("tick")
+                .is_empty(),
+            "not due before the first instant"
+        );
+        let started = service.run_due_schedules_at(next).await.expect("tick");
+        assert_eq!(started.len(), 1);
+        assert_eq!(started[0].seed_id, id);
+        let seed = service.seed(&id).await.expect("seed").expect("row");
+        assert_eq!(seed.last_run_at, Some(next));
+        assert_eq!(seed.last_run_id.as_deref(), Some(started[0].run_id.as_str()));
+
+        assert!(
+            service.run_due_schedules_at(next).await.expect("tick").is_empty(),
+            "an active run blocks another"
+        );
+        finish_runs(&service).await;
+        assert!(
+            service.run_due_schedules_at(next).await.expect("tick").is_empty(),
+            "not due again inside the same window"
+        );
+        assert_eq!(
+            service
+                .run_due_schedules_at(next + 3_600_000)
+                .await
+                .expect("tick")
+                .len(),
+            1
+        );
+        assert_eq!(run_count(&service, &id).await, 2);
+    }
+
+    #[tokio::test]
+    async fn missed_windows_coalesce_into_one_catch_up_run() {
+        let (_dir, service) = service_with(quiet_fetcher()).await;
+        let id = watched_seed(&service, "@hourly").await;
+        let created = service.seed(&id).await.expect("seed").expect("row").created_at;
+        let outage = created + 5 * 86_400_000;
+
+        assert_eq!(service.run_due_schedules_at(outage).await.expect("tick").len(), 1);
+        finish_runs(&service).await;
+        assert!(service.run_due_schedules_at(outage).await.expect("tick").is_empty());
+        assert_eq!(
+            run_count(&service, &id).await,
+            1,
+            "120 missed hourly windows must not become 120 runs"
+        );
+        // The next real window starts exactly one more run.
+        let following = service
+            .run_due_schedules_at(outage + 3_600_000)
+            .await
+            .expect("tick");
+        assert_eq!(following.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn scheduler_skips_paused_disabled_and_active_seeds() {
+        let (_dir, service) = service_with(quiet_fetcher()).await;
+        let paused = watched_seed(&service, "@hourly").await;
+        let disabled = watched_seed(&service, "@hourly").await;
+        let active = watched_seed(&service, "@hourly").await;
+        service.set_seed_paused(&paused, true).await.expect("pause");
+        service
+            .set_seed_enabled(&disabled, false)
+            .await
+            .expect("disable");
+        service.start_run(&active).await.expect("manual run");
+        let far_future = now_ms() + 3 * 86_400_000;
+
+        let started = service.run_due_schedules_at(far_future).await.expect("tick");
+        assert!(started.is_empty(), "nothing is eligible: {started:?}");
+        assert_eq!(run_count(&service, &paused).await, 0);
+        assert_eq!(run_count(&service, &disabled).await, 0);
+        assert_eq!(run_count(&service, &active).await, 1);
+    }
+
+    #[tokio::test]
+    async fn disabled_crawler_never_starts_scheduled_runs() {
+        let (_dir, service) = service_with_enabled(quiet_fetcher(), false).await;
+        let id = repo::insert_seed(
+            &service.pool,
+            &SeedInsert {
+                name: "watched".to_string(),
+                kind: SeedKind::Url,
+                entry_json: r#"{"url":"https://example.org/"}"#.to_string(),
+                scope_json: Scope::default().to_json().expect("scope"),
+                schedule_cron: Some("@hourly".to_string()),
+                enabled: true,
+            },
+        )
+        .await
+        .expect("seed");
+        let far_future = now_ms() + 3 * 86_400_000;
+        assert!(service.run_due_schedules_at(far_future).await.expect("tick").is_empty());
+        assert_eq!(run_count(&service, &id).await, 0);
+        assert!(spawn_scheduler(service.clone(), CancellationToken::new(), Duration::from_secs(60)).is_none());
+    }
+
+    #[tokio::test]
+    async fn add_seed_rejects_unsupported_schedules() {
+        let (_dir, service) = service_with(quiet_fetcher()).await;
+        for bad in ["@reboot", "every 5 minutes", "0 0 * * MON", "61 * * * *"] {
+            let err = service
+                .add_seed(NewSeed {
+                    name: "bad".to_string(),
+                    kind: SeedKind::Url,
+                    entry: SeedEntry {
+                        url: Some("https://example.org/".to_string()),
+                        ..SeedEntry::default()
+                    },
+                    scope: Scope::default(),
+                    schedule_cron: Some(bad.to_string()),
+                    enabled: true,
+                })
+                .await
+                .expect_err(bad);
+            assert!(matches!(err, CrawlError::Invalid(_)), "{bad}: {err}");
+        }
+        assert!(repo::list_seeds(&service.pool).await.expect("seeds").is_empty());
+    }
+
+    #[tokio::test]
+    async fn capture_now_creates_one_seed_and_run_and_reuses_it() {
+        let (_dir, service) = service_with(quiet_fetcher()).await;
+        let url = "https://example.org/page";
+        let first = service.queue_url_capture(url, None).await.expect("capture");
+        assert!(first.created);
+        assert_eq!(first.run, UrlSeedRunState::Started);
+        assert!(first.run_id.is_some());
+        assert_eq!(first.schedule, None);
+
+        let seeds = repo::list_seeds(&service.pool).await.expect("seeds");
+        assert_eq!(seeds.len(), 1);
+        let (entry, scope) = CrawlService::seed_parts(&seeds[0]).expect("parts");
+        assert_eq!(seeds[0].kind, SeedKind::Url);
+        assert_eq!(entry.url.as_deref(), Some(url));
+        assert_eq!(scope.match_kind, MatchKind::Prefix);
+        assert_eq!(scope.value, url);
+        assert!(!scope.same_host);
+        assert_eq!((scope.max_pages, scope.max_depth), (50, 2));
+        assert_eq!(scope.revisit_min_interval_h, 0);
+        assert!(seeds[0].enabled && !seeds[0].paused);
+        assert!(seeds[0].schedule_cron.is_none());
+
+        let again = service.queue_url_capture(url, None).await.expect("again");
+        assert!(!again.created);
+        assert_eq!(again.seed_id, first.seed_id);
+        assert_eq!(again.run, UrlSeedRunState::AlreadyActive);
+        assert_eq!(again.run_id, first.run_id);
+        assert_eq!(run_count(&service, &first.seed_id).await, 1);
+
+        finish_runs(&service).await;
+        let third = service.queue_url_capture(url, None).await.expect("third");
+        assert!(!third.created);
+        assert_eq!(third.run, UrlSeedRunState::Started);
+        assert_eq!(repo::list_seeds(&service.pool).await.expect("seeds").len(), 1);
+        assert_eq!(run_count(&service, &first.seed_id).await, 2);
+    }
+
+    #[tokio::test]
+    async fn watch_sets_a_schedule_and_follows_same_host_links() {
+        let (_dir, service) = service_with(quiet_fetcher()).await;
+        let out = service
+            .queue_url_capture("https://example.org/news/", Some(WatchSchedule::Daily))
+            .await
+            .expect("watch");
+        assert!(out.created);
+        assert_eq!(out.schedule.as_deref(), Some("@daily"));
+        let seed = service.seed(&out.seed_id).await.expect("seed").expect("row");
+        assert_eq!(seed.schedule_cron.as_deref(), Some("@daily"));
+        let (_, scope) = CrawlService::seed_parts(&seed).expect("parts");
+        assert_eq!(scope.value, "https://example.org/");
+        assert!(scope.same_host);
+        assert_eq!((scope.max_pages, scope.max_depth), (50, 2));
+        assert_eq!(scope.revisit_min_interval_h, 23);
+        assert_eq!(seed.last_run_id, out.run_id);
+
+        // A later one-shot capture of the same URL reuses the watch seed.
+        finish_runs(&service).await;
+        let capture = service
+            .queue_url_capture("https://example.org/news/", None)
+            .await
+            .expect("capture");
+        assert_eq!(capture.seed_id, out.seed_id);
+        assert_eq!(capture.schedule.as_deref(), Some("@daily"));
+        assert_eq!(repo::list_seeds(&service.pool).await.expect("seeds").len(), 1);
+    }
+
+    #[tokio::test]
+    async fn watching_a_captured_url_promotes_the_existing_seed() {
+        let (_dir, service) = service_with(quiet_fetcher()).await;
+        let url = "https://example.org/page";
+        let first = service.queue_url_capture(url, None).await.expect("capture");
+        finish_runs(&service).await;
+        let watch = service
+            .queue_url_capture(url, Some(WatchSchedule::Weekly))
+            .await
+            .expect("watch");
+        assert_eq!(watch.seed_id, first.seed_id);
+        assert!(!watch.created);
+        assert_eq!(watch.schedule.as_deref(), Some("@weekly"));
+        let seed = service.seed(&watch.seed_id).await.expect("seed").expect("row");
+        let (_, scope) = CrawlService::seed_parts(&seed).expect("parts");
+        assert!(scope.same_host);
+        assert_eq!(scope.value, "https://example.org/");
+        assert_eq!(scope.revisit_min_interval_h, 167);
+        assert_eq!(repo::list_seeds(&service.pool).await.expect("seeds").len(), 1);
+    }
+
+    #[tokio::test]
+    async fn paused_seed_is_reused_but_not_run() {
+        let (_dir, service) = service_with(quiet_fetcher()).await;
+        let url = "https://example.org/page";
+        let first = service.queue_url_capture(url, None).await.expect("capture");
+        finish_runs(&service).await;
+        service.set_seed_paused(&first.seed_id, true).await.expect("pause");
+        let again = service.queue_url_capture(url, None).await.expect("again");
+        assert_eq!(again.run, UrlSeedRunState::Blocked);
+        assert_eq!(again.run_id, None);
+        assert_eq!(run_count(&service, &first.seed_id).await, 1);
+    }
+
+    #[tokio::test]
+    async fn disabled_crawler_and_bad_urls_create_no_seed() {
+        let (_dir, disabled) = service_with_enabled(quiet_fetcher(), false).await;
+        let err = disabled
+            .queue_url_capture("https://example.org/", None)
+            .await
+            .expect_err("disabled");
+        assert!(matches!(err, CrawlError::Disabled));
+        assert!(repo::list_seeds(&disabled.pool).await.expect("seeds").is_empty());
+        assert!(repo::list_runs(&disabled.pool, 10).await.expect("runs").is_empty());
+
+        let (_dir, service) = service_with(quiet_fetcher()).await;
+        for bad in ["ftp://example.org/", "javascript:alert(1)", "not a url", ""] {
+            assert!(
+                service.queue_url_capture(bad, None).await.is_err(),
+                "{bad:?} must be rejected"
+            );
+        }
+        assert!(repo::list_seeds(&service.pool).await.expect("seeds").is_empty());
     }
 }

@@ -21,6 +21,10 @@
 <div class="alert s-warn-box"><svg class="i"><use href="#i-alert"/></svg><div>{{ error }}</div></div>
 {% when None %}{% endmatch %}
 
+{% if let Some(flash) = flash %}
+<div class="alert {{ flash.class }}" id="web-flash"><svg class="i"><use href="#{% if flash.class == "s-ok-box" || flash.class == "s-info-box" %}i-check{% else %}i-alert{% endif %}"/></svg><div>{{ flash.message }}</div></div>
+{% endif %}
+
 {% if view.target.is_empty() %}
 <section class="panel">
   <div class="panel-h">
@@ -52,6 +56,50 @@
   </div>
 </section>
 {% else %}
+{% if let Some(actions) = actions %}
+<section class="panel" id="web-actions">
+  <div class="panel-h">
+    <h2><svg class="i"><use href="#i-download"/></svg>Nothing captured yet</h2>
+    <span class="t-xs t-3 mono">{{ actions.target }}</span>
+  </div>
+  <div class="panel-b stack">
+    <p class="t-sm t-2">LocalWayback has no capture of this URL. Each action runs as a background job and this page does not change until it finishes; reload it afterwards.</p>
+    {% if !actions.crawl_enabled %}
+    <div class="alert s-warn-box" id="web-crawl-disabled"><svg class="i"><use href="#i-alert"/></svg><div>The crawler is disabled, so capturing and watching are unavailable. Set <span class="mono">[crawl] enabled = true</span> in <span class="mono">config.toml</span> and restart the server; see <a href="/admin/crawl">/admin/crawl</a>. The Internet Archive backfill still works.</div></div>
+    {% else if !actions.queue_available %}
+    <div class="alert s-warn-box"><svg class="i"><use href="#i-alert"/></svg><div>The job queue is not running in this process, so nothing can be queued. Start the server with <span class="mono">localwayback serve</span>.</div></div>
+    {% endif %}
+    <div class="grid-3">
+      <form class="stack-sm" method="post" action="/web/backfill" id="web-backfill">
+        <input type="hidden" name="url" value="{{ actions.target }}">
+        <b>Backfill from the Internet Archive</b>
+        <p class="t-xs t-3">Looks this exact URL up in the Wayback CDX index and imports up to 100 captures. Works for pages that no longer exist.</p>
+        <button class="btn btn-primary" type="submit"{% if !actions.queue_available %} disabled{% endif %}><svg class="i"><use href="#i-download"/></svg>Backfill from archive.org</button>
+      </form>
+      <form class="stack-sm" method="post" action="/web/capture" id="web-capture">
+        <input type="hidden" name="url" value="{{ actions.target }}">
+        <b>Capture this page now</b>
+        <p class="t-xs t-3">Fetches the live page once, politely and honouring robots.txt, plus linked pages under this URL (at most 50, 2 links deep).</p>
+        <button class="btn" type="submit"{% if !actions.crawl_enabled || !actions.queue_available %} disabled{% endif %}><svg class="i"><use href="#i-globe"/></svg>Capture now</button>
+      </form>
+      <form class="stack-sm" method="post" action="/web/watch" id="web-watch">
+        <input type="hidden" name="url" value="{{ actions.target }}">
+        <b>Capture and keep watching</b>
+        <p class="t-xs t-3">Captures now, then re-crawls this page and same-site links found from it on a schedule (UTC), while the server runs.</p>
+        <div class="row">
+          <label class="label-t" for="web-watch-schedule">Re-crawl</label>
+          <select class="input" id="web-watch-schedule" name="schedule"{% if !actions.crawl_enabled || !actions.queue_available %} disabled{% endif %}>
+            <option value="hourly">hourly</option>
+            <option value="daily" selected>daily</option>
+            <option value="weekly">weekly</option>
+          </select>
+        </div>
+        <button class="btn" type="submit"{% if !actions.crawl_enabled || !actions.queue_available %} disabled{% endif %}><svg class="i"><use href="#i-clock"/></svg>Capture and watch</button>
+      </form>
+    </div>
+  </div>
+</section>
+{% endif %}
 <div class="cols-aside">
 <div class="stack">
   <section class="panel">

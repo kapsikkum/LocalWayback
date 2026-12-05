@@ -10,6 +10,7 @@
 //! * [`fetch`] — manual redirects, conditional GET, byte-faithful bodies.
 //! * [`warc`] — WARC/1.1 writer, gzip member per record.
 //! * [`frontier`] — durable, crash-resumable work list.
+//! * [`schedule`] — the cron subset behind watch seeds.
 //! * [`service`] — seed expansion, batch execution, budgets, manifests.
 //!
 //! The crate never executes JavaScript, never follows an out-of-scope link and
@@ -29,6 +30,7 @@ pub mod quality;
 pub mod repo;
 pub mod robots;
 pub mod robots_cache;
+pub mod schedule;
 pub mod scope;
 pub mod service;
 pub mod ssrf;
@@ -45,10 +47,11 @@ pub use model::{
     BudgetStop, CrawlCounters, CrawlRun, FrontierState, HostState, RunStatus, Seed, SeedKind,
     StopReason, UrlState,
 };
+pub use schedule::Schedule;
 pub use scope::{MatchKind, OverwritePolicy, Scope};
 pub use service::{
-    BatchReport, CrawlService, DryRunReport, ExpandReport, NewSeed, RunSummary, SeedEntry,
-    StatusReport,
+    BatchReport, CrawlService, DryRunReport, DueRun, ExpandReport, NewSeed, RunSummary, SeedEntry,
+    StatusReport, UrlSeedOutcome, UrlSeedRunState, WatchSchedule, spawn_scheduler,
 };
 pub use warc::{RecordedRequest, RecordedResponse, WarcSink};
 
