@@ -320,7 +320,7 @@ pub async fn count_with_payload_for_keys(pool: &SqlitePool, keys: &[String]) -> 
         return Ok(0);
     }
     let mut builder: QueryBuilder<'_, Sqlite> = QueryBuilder::new(
-        "SELECT COUNT(*) FROM web_captures WHERE payload_present = 1 AND url_key IN (",
+        "SELECT COUNT(*) FROM web_captures WHERE (payload_present = 1 OR warc_blob_hash IS NOT NULL) AND url_key IN (",
     );
     {
         let mut separated = builder.separated(", ");
@@ -341,11 +341,11 @@ pub async fn count(pool: &SqlitePool) -> Result<i64> {
 }
 
 pub async fn count_with_payload(pool: &SqlitePool) -> Result<i64> {
-    Ok(
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM web_captures WHERE payload_present = 1")
-            .fetch_one(pool)
-            .await?,
+    Ok(sqlx::query_scalar::<_, i64>(
+        "SELECT COUNT(*) FROM web_captures WHERE payload_present = 1 OR warc_blob_hash IS NOT NULL",
     )
+    .fetch_one(pool)
+    .await?)
 }
 
 pub async fn list_recent(pool: &SqlitePool, limit: i64) -> Result<Vec<CaptureRecord>> {

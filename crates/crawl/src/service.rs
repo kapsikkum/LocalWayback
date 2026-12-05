@@ -1914,6 +1914,9 @@ impl CrawlService {
                 new.warc_blob_hash = Some(outcome.blob_hash.clone());
                 new.warc_offset = Some(capture.warc_offset);
                 new.warc_length = Some(capture.warc_length);
+                // The response body lives inside the WARC record, so these
+                // bytes are replayable even without a separate payload blob.
+                new.payload_present = true;
                 new.record_type = Some(capture.record_type.clone());
                 new.source_ref = Some(format!("crawl:{run_id}"));
                 new.provenance_json = Some(

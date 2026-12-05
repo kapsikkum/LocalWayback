@@ -2047,7 +2047,7 @@ fn capture_view(record: &ia_repo::CaptureRecord) -> CaptureView {
         mime: record.mime.clone().unwrap_or_else(|| "—".to_string()),
         origin: capture_origin_label(&record.origin),
         origin_css: capture_origin_css(&record.origin),
-        payload: record.payload_present,
+        payload: record.payload_present || record.warc_blob_hash.is_some(),
         digest: record
             .digest
             .clone()
@@ -2865,7 +2865,7 @@ async fn web_replay(
     let relation = ia_replay::nearest_relation(&capture.timestamp_14, &requested_timestamp);
     let max_payload = app.config.wayback.max_payload_bytes;
 
-    if !capture.payload_present {
+    if !capture.payload_present && capture.warc_blob_hash.is_none() {
         return missing_asset_response(
             &app,
             theme,
