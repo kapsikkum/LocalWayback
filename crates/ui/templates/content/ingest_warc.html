@@ -19,7 +19,7 @@
 <div class="field">
 <label class="label-t" for="warc-file">WARC file</label>
 <input class="input" id="warc-file" name="file" type="file" accept=".warc,.warc.gz,application/gzip" required>
-<span class="hint">Only <span class="mono">.warc</span> and <span class="mono">.warc.gz</span> are accepted. Gzip framing is kept; replay reads records by offset.</span>
+<span class="hint">Only <span class="mono">.warc</span> and <span class="mono">.warc.gz</span> are accepted. Gzip framing is kept; replay reads records by offset. The HTTP request body limit (<span class="mono">server.request_body_limit_bytes</span>, 16 MiB by default) caps a browser upload; use <span class="mono">localwayback warc import</span> for larger files.</span>
 </div>
 <div class="grid-2">
 <div class="field"><label class="label-t" for="warc-collection">Collection (slug)</label><input class="input mono" id="warc-collection" name="collection" value="{{ collection }}" placeholder="optional collection slug"></div>
