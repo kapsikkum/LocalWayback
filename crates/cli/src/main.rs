@@ -840,8 +840,21 @@ fn prepare_dirs(config: &Config) -> Result<()> {
     Ok(())
 }
 
+async fn connect_database(config: &Config) -> Result<sqlx::AnyPool> {
+    db::connect(&config.database).await.map_err(|err| {
+        if config.database.url.starts_with("postgres") {
+            anyhow!(
+                "{err}\nPostgreSQL is the default database. Start it and check \
+                 database.url, or run `localwayback serve --sqlite` for a local SQLite instance."
+            )
+        } else {
+            anyhow!("{err}")
+        }
+    })
+}
+
 async fn open_pool(config: &Config) -> Result<sqlx::AnyPool> {
-    let pool = db::connect(&config.database).await?;
+    let pool = connect_database(config).await?;
     db::migrate(&pool).await?;
     db::ensure_instance_meta(&pool).await?;
     Ok(pool)
@@ -1146,7 +1159,7 @@ async fn serve(
 async fn migrate(config_path: Option<&Path>) -> Result<()> {
     let config = load_config(config_path)?;
     prepare_dirs(&config)?;
-    let pool = db::connect(&config.database).await?;
+    let pool = connect_database(&config).await?;
     db::migrate(&pool).await?;
     let applied = db::applied_migrations(&pool).await?;
     let instance = db::ensure_instance_meta(&pool).await?;
@@ -1170,7 +1183,7 @@ async fn doctor(config_path: Option<&Path>, fix: bool) -> Result<()> {
         );
     }
 
-    let pool = db::connect(&config.database)
+    let pool = connect_database(&config)
         .await
         .context("database connection failed")?;
     db::health(&pool).await.context("database ping failed")?;
