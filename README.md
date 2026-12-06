@@ -187,6 +187,11 @@ sudo -u localwayback env LW_CONFIG=/etc/localwayback/config.toml localwayback us
 the only path the systemd sandbox allows writes to — any local tier `root` you
 configure must stay under it. The metadata database lives in PostgreSQL.
 
+For several hosts, point every host at the same external PostgreSQL
+(`createDatabase = false`), give them a shared S3 tier, and set `role = "web"`
+on HTTP nodes and `role = "worker"` on background nodes. The worker holding the
+advisory lock schedules crawls and retention; the others retry and take over.
+
 ## First things to try
 
 Upload a file from the web UI, or import a directory:
