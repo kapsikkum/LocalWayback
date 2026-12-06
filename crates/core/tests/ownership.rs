@@ -5,9 +5,9 @@ use localwayback_core::db;
 use localwayback_core::repos::blocked_blobs;
 use localwayback_core::repos::items::{self, NewItem};
 use localwayback_core::repos::users;
-use sqlx::SqlitePool;
+use sqlx::AnyPool;
 
-async fn pool() -> (tempfile::TempDir, SqlitePool) {
+async fn pool() -> (tempfile::TempDir, AnyPool) {
     let dir = tempfile::tempdir().expect("tempdir");
     let pool = db::connect(&DatabaseConfig {
         url: format!("sqlite://{}", dir.path().join("t.db").display()),

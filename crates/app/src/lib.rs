@@ -17,11 +17,11 @@ use localwayback_core::jobs::JobQueue;
 use localwayback_ingest::IngestService;
 use localwayback_preview::PreviewService;
 use localwayback_storage::StorageRouter;
-use sqlx::SqlitePool;
+use sqlx::AnyPool;
 
 /// Shared server state.
 pub struct AppState {
-    pub pool: SqlitePool,
+    pub pool: AnyPool,
     pub router: Arc<StorageRouter>,
     pub ingest: Arc<IngestService>,
     /// Validated configuration, including tier layout and upload limits.
@@ -41,7 +41,7 @@ pub struct AppState {
 impl AppState {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
-        pool: SqlitePool,
+        pool: AnyPool,
         router: Arc<StorageRouter>,
         ingest: Arc<IngestService>,
         config: Arc<Config>,

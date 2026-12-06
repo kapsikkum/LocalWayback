@@ -8,7 +8,7 @@ use localwayback_core::config::Config;
 use localwayback_core::ids::now_ms;
 use localwayback_core::repos::audit;
 use serde::Serialize;
-use sqlx::SqlitePool;
+use sqlx::AnyPool;
 
 use crate::error::{Result, TorrentError};
 
@@ -35,7 +35,7 @@ impl TorrentsStatus {
     }
 }
 
-pub async fn status(pool: &SqlitePool, config: &Config) -> Result<TorrentsStatus> {
+pub async fn status(pool: &AnyPool, config: &Config) -> Result<TorrentsStatus> {
     let acknowledged_at = meta_i64(pool, TORRENTS_ACK_AT).await?;
     let acknowledged_by = meta_string(pool, TORRENTS_ACK_BY).await?;
     let dht_acknowledged_at = meta_i64(pool, DHT_ACK_AT).await?;
@@ -54,7 +54,7 @@ pub async fn status(pool: &SqlitePool, config: &Config) -> Result<TorrentsStatus
     })
 }
 
-pub async fn effective_torrents(pool: &SqlitePool, config: &Config) -> bool {
+pub async fn effective_torrents(pool: &AnyPool, config: &Config) -> bool {
     if !config.torrents.enabled {
         return false;
     }
@@ -64,7 +64,7 @@ pub async fn effective_torrents(pool: &SqlitePool, config: &Config) -> bool {
         .unwrap_or(false)
 }
 
-pub async fn effective_dht(pool: &SqlitePool, config: &Config) -> bool {
+pub async fn effective_dht(pool: &AnyPool, config: &Config) -> bool {
     if !config.torrents.enabled || !config.torrents.dht_enabled {
         return false;
     }
@@ -74,7 +74,7 @@ pub async fn effective_dht(pool: &SqlitePool, config: &Config) -> bool {
         .unwrap_or(false)
 }
 
-pub async fn acknowledge_torrents(pool: &SqlitePool, actor: &str) -> Result<i64> {
+pub async fn acknowledge_torrents(pool: &AnyPool, actor: &str) -> Result<i64> {
     acknowledge(pool, actor, TORRENTS_ACK_AT, TORRENTS_ACK_BY, "torrents").await?;
     let at = meta_i64(pool, TORRENTS_ACK_AT)
         .await?
@@ -82,7 +82,7 @@ pub async fn acknowledge_torrents(pool: &SqlitePool, actor: &str) -> Result<i64>
     Ok(at)
 }
 
-pub async fn acknowledge_dht(pool: &SqlitePool, actor: &str) -> Result<i64> {
+pub async fn acknowledge_dht(pool: &AnyPool, actor: &str) -> Result<i64> {
     if meta_i64(pool, TORRENTS_ACK_AT).await?.is_none() {
         return Err(TorrentError::Invalid(
             "DHT cannot be acknowledged before the torrent legal warning is accepted".to_string(),
@@ -96,7 +96,7 @@ pub async fn acknowledge_dht(pool: &SqlitePool, actor: &str) -> Result<i64> {
 }
 
 async fn acknowledge(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     actor: &str,
     at_key: &str,
     by_key: &str,
@@ -109,7 +109,7 @@ async fn acknowledge(
         ));
     }
     let now = now_ms();
-    sqlx::query(
+    localwayback_core::db::query(
         "INSERT INTO schema_meta (key, value) VALUES (?, ?)
          ON CONFLICT (key) DO NOTHING",
     )
@@ -117,7 +117,7 @@ async fn acknowledge(
     .bind(now.to_string())
     .execute(pool)
     .await?;
-    sqlx::query(
+    localwayback_core::db::query(
         "INSERT INTO schema_meta (key, value) VALUES (?, ?)
          ON CONFLICT (key) DO UPDATE SET value = excluded.value",
     )
@@ -140,7 +140,7 @@ async fn acknowledge(
 
 /// Log the single startup warning required when config asks for torrents but
 /// the database has no acknowledgement.
-pub async fn warn_if_unacknowledged(pool: &SqlitePool, config: &Config) {
+pub async fn warn_if_unacknowledged(pool: &AnyPool, config: &Config) {
     if !config.torrents.enabled {
         return;
     }
@@ -158,19 +158,21 @@ pub async fn warn_if_unacknowledged(pool: &SqlitePool, config: &Config) {
     }
 }
 
-async fn meta_i64(pool: &SqlitePool, key: &str) -> Result<Option<i64>> {
-    let value: Option<String> = sqlx::query_scalar("SELECT value FROM schema_meta WHERE key = ?")
-        .bind(key)
-        .fetch_optional(pool)
-        .await?;
+async fn meta_i64(pool: &AnyPool, key: &str) -> Result<Option<i64>> {
+    let value: Option<String> =
+        localwayback_core::db::query_scalar("SELECT value FROM schema_meta WHERE key = ?")
+            .bind(key)
+            .fetch_optional(pool)
+            .await?;
     Ok(value.and_then(|value| value.parse::<i64>().ok()))
 }
 
-async fn meta_string(pool: &SqlitePool, key: &str) -> Result<Option<String>> {
-    let value: Option<String> = sqlx::query_scalar("SELECT value FROM schema_meta WHERE key = ?")
-        .bind(key)
-        .fetch_optional(pool)
-        .await?;
+async fn meta_string(pool: &AnyPool, key: &str) -> Result<Option<String>> {
+    let value: Option<String> =
+        localwayback_core::db::query_scalar("SELECT value FROM schema_meta WHERE key = ?")
+            .bind(key)
+            .fetch_optional(pool)
+            .await?;
     Ok(value)
 }
 

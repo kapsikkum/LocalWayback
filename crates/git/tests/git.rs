@@ -17,12 +17,12 @@ use localwayback_core::db;
 use localwayback_git::{GitService, GitSettings, mirror::Mirror, store};
 use localwayback_storage::StorageRouter;
 use serde_json::{Value, json};
-use sqlx::SqlitePool;
+use sqlx::AnyPool;
 use tokio::io::AsyncReadExt;
 
 struct Env {
     _dir: tempfile::TempDir,
-    pool: SqlitePool,
+    pool: AnyPool,
     router: Arc<StorageRouter>,
     service: GitService,
     data_dir: PathBuf,
@@ -599,7 +599,7 @@ async fn enable_source_options(env: &Env, repo_id: &str, options: &str) {
         .await
         .expect("repo")
         .expect("repo row");
-    sqlx::query("UPDATE git_sources SET options_json = ? WHERE id = ?")
+    localwayback_core::db::query("UPDATE git_sources SET options_json = ? WHERE id = ?")
         .bind(options)
         .bind(&repo.source_id)
         .execute(&env.pool)

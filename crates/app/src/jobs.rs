@@ -13,7 +13,7 @@ use localwayback_storage::StorageRouter;
 use localwayback_storage::jobs::DerivativePurger;
 use serde::Deserialize;
 use serde_json::Value;
-use sqlx::SqlitePool;
+use sqlx::AnyPool;
 use tracing::warn;
 
 pub const PREVIEW_RENDER: &str = "preview_render";
@@ -28,14 +28,14 @@ pub struct PreviewRenderPayload {
 
 pub struct PreviewRenderHandler {
     previews: Arc<PreviewService>,
-    pool: SqlitePool,
+    pool: AnyPool,
     router: Arc<StorageRouter>,
 }
 
 impl PreviewRenderHandler {
     pub fn new(
         previews: Arc<PreviewService>,
-        pool: SqlitePool,
+        pool: AnyPool,
         router: Arc<StorageRouter>,
     ) -> Arc<Self> {
         Arc::new(Self {
@@ -227,7 +227,7 @@ impl DerivativePurger for PreviewPurger {
 pub fn register_preview_jobs(
     registry: &mut JobRegistry,
     previews: Arc<PreviewService>,
-    pool: SqlitePool,
+    pool: AnyPool,
     router: Arc<StorageRouter>,
 ) {
     registry.insert(PreviewRenderHandler::new(previews, pool, router));

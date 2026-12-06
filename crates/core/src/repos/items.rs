@@ -1,9 +1,11 @@
 //! Archive items, origin fixity checks and derivatives.
 
+use crate::db::QueryBuilder;
 use serde::Serialize;
-use sqlx::{QueryBuilder, Sqlite, SqliteConnection, SqlitePool};
+use sqlx::{AnyConnection, AnyPool};
 
 use crate::access::Access;
+use crate::db::DbBool;
 use crate::error::{CoreError, Result};
 use crate::ids::{new_id, now_ms};
 
@@ -27,7 +29,7 @@ pub struct ItemRecord {
     pub metadata_json: Option<String>,
     pub visibility: String,
     pub embargo_until: Option<i64>,
-    pub pinned: bool,
+    pub pinned: DbBool,
     pub version_of: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
@@ -136,15 +138,15 @@ pub fn decode_cursor(cursor: &str) -> Result<(i64, String)> {
     Ok((created_at, id.to_string()))
 }
 
-pub async fn insert(pool: &SqlitePool, item: &NewItem) -> Result<String> {
+pub async fn insert(pool: &AnyPool, item: &NewItem) -> Result<String> {
     let mut conn = pool.acquire().await?;
     insert_tx(&mut conn, item).await
 }
 
-pub async fn insert_tx(conn: &mut SqliteConnection, item: &NewItem) -> Result<String> {
+pub async fn insert_tx(conn: &mut AnyConnection, item: &NewItem) -> Result<String> {
     let id = new_id();
     let now = now_ms();
-    sqlx::query(
+    crate::db::query(
         "INSERT INTO items
              (id, title, description, original_filename, primary_blob_hash,
               media_kind, mime, mime_claimed, size_bytes, source_type, origin,
@@ -168,7 +170,7 @@ pub async fn insert_tx(conn: &mut SqliteConnection, item: &NewItem) -> Result<St
     .bind(item.provenance_json.as_deref())
     .bind(item.metadata_json.as_deref())
     .bind(&item.visibility)
-    .bind(item.pinned)
+    .bind(DbBool(item.pinned))
     .bind(now)
     .bind(now)
     .execute(conn)
@@ -176,9 +178,9 @@ pub async fn insert_tx(conn: &mut SqliteConnection, item: &NewItem) -> Result<St
     Ok(id)
 }
 
-pub async fn get(pool: &SqlitePool, id: &str) -> Result<Option<ItemRecord>> {
+pub async fn get(pool: &AnyPool, id: &str) -> Result<Option<ItemRecord>> {
     let sql = format!("SELECT {ITEM_COLUMNS} FROM items WHERE id = ?");
-    let row = sqlx::query_as::<_, ItemRecord>(&sql)
+    let row = crate::db::query_as::<ItemRecord>(&sql)
         .bind(id)
         .fetch_optional(pool)
         .await?;
@@ -187,16 +189,12 @@ pub async fn get(pool: &SqlitePool, id: &str) -> Result<Option<ItemRecord>> {
 
 /// Fetch one live item the caller may read by ID. Private, embargoed and
 /// deleted rows return `None`, indistinguishable from a missing row.
-pub async fn get_visible(
-    pool: &SqlitePool,
-    id: &str,
-    access: Access,
-) -> Result<Option<ItemRecord>> {
+pub async fn get_visible(pool: &AnyPool, id: &str, access: Access) -> Result<Option<ItemRecord>> {
     let sql = format!(
         "SELECT {ITEM_COLUMNS} FROM items WHERE id = ? AND {}",
         access.item_clause("", false)
     );
-    let row = sqlx::query_as::<_, ItemRecord>(&sql)
+    let row = crate::db::query_as::<ItemRecord>(&sql)
         .bind(id)
         .fetch_optional(pool)
         .await?;
@@ -204,8 +202,8 @@ pub async fn get_visible(
 }
 
 /// Record the upstream verification verdict (`verified|mismatch|not_published|not_checked`).
-pub async fn set_origin_verified(pool: &SqlitePool, id: &str, verdict: &str) -> Result<()> {
-    let result = sqlx::query(
+pub async fn set_origin_verified(pool: &AnyPool, id: &str, verdict: &str) -> Result<()> {
+    let result = crate::db::query(
         "UPDATE items SET origin_verified = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL",
     )
     .bind(verdict)
@@ -219,11 +217,11 @@ pub async fn set_origin_verified(pool: &SqlitePool, id: &str, verdict: &str) -> 
     Ok(())
 }
 
-pub async fn set_pinned(pool: &SqlitePool, id: &str, pinned: bool) -> Result<()> {
-    let result = sqlx::query(
+pub async fn set_pinned(pool: &AnyPool, id: &str, pinned: bool) -> Result<()> {
+    let result = crate::db::query(
         "UPDATE items SET pinned = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL",
     )
-    .bind(pinned)
+    .bind(DbBool(pinned))
     .bind(now_ms())
     .bind(id)
     .execute(pool)
@@ -234,8 +232,8 @@ pub async fn set_pinned(pool: &SqlitePool, id: &str, pinned: bool) -> Result<()>
     Ok(())
 }
 
-pub async fn soft_delete(pool: &SqlitePool, id: &str) -> Result<()> {
-    let result = sqlx::query(
+pub async fn soft_delete(pool: &AnyPool, id: &str) -> Result<()> {
+    let result = crate::db::query(
         "UPDATE items SET deleted_at = ?, updated_at = ?
          WHERE id = ? AND deleted_at IS NULL",
     )
@@ -252,8 +250,8 @@ pub async fn soft_delete(pool: &SqlitePool, id: &str) -> Result<()> {
 
 /// Record the signed-in user that created an item. Only the first call sticks:
 /// an owner is never silently replaced.
-pub async fn set_created_by(pool: &SqlitePool, id: &str, user_id: &str) -> Result<()> {
-    sqlx::query("UPDATE items SET created_by = ? WHERE id = ? AND created_by IS NULL")
+pub async fn set_created_by(pool: &AnyPool, id: &str, user_id: &str) -> Result<()> {
+    crate::db::query("UPDATE items SET created_by = ? WHERE id = ? AND created_by IS NULL")
         .bind(user_id)
         .bind(id)
         .execute(pool)
@@ -262,9 +260,9 @@ pub async fn set_created_by(pool: &SqlitePool, id: &str, user_id: &str) -> Resul
 }
 
 /// The user that created an item, if one was recorded.
-pub async fn created_by(pool: &SqlitePool, id: &str) -> Result<Option<String>> {
+pub async fn created_by(pool: &AnyPool, id: &str) -> Result<Option<String>> {
     let owner: Option<Option<String>> =
-        sqlx::query_scalar("SELECT created_by FROM items WHERE id = ?")
+        crate::db::query_scalar("SELECT created_by FROM items WHERE id = ?")
             .bind(id)
             .fetch_optional(pool)
             .await?;
@@ -273,13 +271,13 @@ pub async fn created_by(pool: &SqlitePool, id: &str) -> Result<Option<String>> {
 
 /// Patch mutable metadata. `None` leaves a field unchanged.
 pub async fn update(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     id: &str,
     title: Option<&str>,
     description: Option<&str>,
     visibility: Option<&str>,
 ) -> Result<Option<ItemRecord>> {
-    let result = sqlx::query(
+    let result = crate::db::query(
         "UPDATE items
          SET title = COALESCE(?, title),
              description = COALESCE(?, description),
@@ -302,19 +300,19 @@ pub async fn update(
 
 /// Item counts and bytes by origin inside one collection.
 pub async fn count_by_origin_in_collection(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     collection_id: &str,
     access: Access,
 ) -> Result<Vec<OriginStat>> {
     let sql = format!(
-        "SELECT i.origin, COUNT(*) AS count, COALESCE(SUM(i.size_bytes), 0) AS bytes
+        "SELECT i.origin, COUNT(*) AS count, CAST(COALESCE(SUM(i.size_bytes), 0) AS BIGINT) AS bytes
          FROM items i
          JOIN item_collections ic ON ic.item_id = i.id
          WHERE ic.collection_id = ? AND {}
          GROUP BY i.origin ORDER BY count DESC, i.origin ASC",
         access.item_clause("i", true)
     );
-    let rows = sqlx::query_as::<_, OriginStat>(&sql)
+    let rows = crate::db::query_as::<OriginStat>(&sql)
         .bind(collection_id)
         .fetch_all(pool)
         .await?;
@@ -323,14 +321,14 @@ pub async fn count_by_origin_in_collection(
 
 /// Cursor-paginated item listing with Phase 2 filters.
 pub async fn list(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     filter: &ItemFilter,
     cursor: Option<(i64, String)>,
     limit: i64,
     access: Access,
 ) -> Result<ItemPage> {
     let limit = limit.clamp(1, 200);
-    let mut query = QueryBuilder::<Sqlite>::new("SELECT ");
+    let mut query = QueryBuilder::new("SELECT ");
     query.push(ITEM_COLUMNS_I);
     query.push(" FROM items i WHERE ");
     query.push(access.item_clause("i", true));
@@ -400,7 +398,7 @@ pub async fn list(
 }
 
 pub async fn list_by_collection(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     collection_id: &str,
     limit: i64,
     offset: i64,
@@ -414,7 +412,7 @@ pub async fn list_by_collection(
          ORDER BY i.created_at DESC, i.id DESC LIMIT ? OFFSET ?",
         access.item_clause("i", true)
     );
-    let rows = sqlx::query_as::<_, ItemRecord>(&sql)
+    let rows = crate::db::query_as::<ItemRecord>(&sql)
         .bind(collection_id)
         .bind(limit)
         .bind(offset)
@@ -424,24 +422,24 @@ pub async fn list_by_collection(
 }
 
 /// Earliest public item datestamp, for `Identify`.
-pub async fn oai_earliest(pool: &SqlitePool) -> Result<Option<i64>> {
+pub async fn oai_earliest(pool: &AnyPool) -> Result<Option<i64>> {
     let sql = format!(
         "SELECT MIN(created_at) FROM items WHERE {}",
         Access::PUBLIC.item_clause("", true)
     );
-    Ok(sqlx::query_scalar::<_, Option<i64>>(&sql)
+    Ok(crate::db::query_scalar::<Option<i64>>(&sql)
         .fetch_one(pool)
         .await?)
 }
 
 /// OAI-PMH visibility: public, live and not under embargo, never unlisted.
 pub async fn oai_count(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     from_ms: Option<i64>,
     until_ms: Option<i64>,
     collection_id: Option<&str>,
 ) -> Result<i64> {
-    let mut query = QueryBuilder::<Sqlite>::new("SELECT COUNT(*) FROM items i WHERE ");
+    let mut query = QueryBuilder::new("SELECT COUNT(*) FROM items i WHERE ");
     query.push(Access::PUBLIC.item_clause("i", true));
     if let Some(from) = from_ms {
         query.push(" AND i.created_at >= ").push_bind(from);
@@ -465,7 +463,7 @@ pub async fn oai_count(
 /// One OAI page ordered oldest first. `cursor` is the last delivered
 /// `(created_at, id)` so a resumed token cannot duplicate or skip rows.
 pub async fn oai_page(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     from_ms: Option<i64>,
     until_ms: Option<i64>,
     collection_id: Option<&str>,
@@ -473,7 +471,7 @@ pub async fn oai_page(
     limit: i64,
 ) -> Result<Vec<ItemRecord>> {
     let limit = limit.clamp(1, 100);
-    let mut query = QueryBuilder::<Sqlite>::new("SELECT ");
+    let mut query = QueryBuilder::new("SELECT ");
     query.push(ITEM_COLUMNS_I);
     query.push(" FROM items i WHERE ");
     query.push(Access::PUBLIC.item_clause("i", true));
@@ -509,12 +507,12 @@ pub async fn oai_page(
 }
 
 /// Fetch one item under the OAI public rule (no unlisted/private/embargoed).
-pub async fn oai_get(pool: &SqlitePool, id: &str) -> Result<Option<ItemRecord>> {
+pub async fn oai_get(pool: &AnyPool, id: &str) -> Result<Option<ItemRecord>> {
     let sql = format!(
         "SELECT {ITEM_COLUMNS} FROM items WHERE id = ? AND {}",
         Access::PUBLIC.item_clause("", true)
     );
-    Ok(sqlx::query_as::<_, ItemRecord>(&sql)
+    Ok(crate::db::query_as::<ItemRecord>(&sql)
         .bind(id)
         .fetch_optional(pool)
         .await?)
@@ -528,9 +526,9 @@ pub struct OriginStat {
 }
 
 /// Item counts and stored bytes grouped by origin.
-pub async fn count_by_origin(pool: &SqlitePool) -> Result<Vec<OriginStat>> {
-    let rows = sqlx::query_as::<_, OriginStat>(
-        "SELECT origin, COUNT(*) AS count, COALESCE(SUM(size_bytes), 0) AS bytes
+pub async fn count_by_origin(pool: &AnyPool) -> Result<Vec<OriginStat>> {
+    let rows = crate::db::query_as::<OriginStat>(
+        "SELECT origin, COUNT(*) AS count, CAST(COALESCE(SUM(size_bytes), 0) AS BIGINT) AS bytes
          FROM items WHERE deleted_at IS NULL
          GROUP BY origin ORDER BY count DESC, origin ASC",
     )
@@ -540,36 +538,36 @@ pub async fn count_by_origin(pool: &SqlitePool) -> Result<Vec<OriginStat>> {
 }
 
 /// Item counts and bytes by origin among items the caller may list.
-pub async fn count_by_origin_visible(pool: &SqlitePool, access: Access) -> Result<Vec<OriginStat>> {
+pub async fn count_by_origin_visible(pool: &AnyPool, access: Access) -> Result<Vec<OriginStat>> {
     let sql = format!(
-        "SELECT origin, COUNT(*) AS count, COALESCE(SUM(size_bytes), 0) AS bytes
+        "SELECT origin, COUNT(*) AS count, CAST(COALESCE(SUM(size_bytes), 0) AS BIGINT) AS bytes
          FROM items WHERE {}
          GROUP BY origin ORDER BY count DESC, origin ASC",
         access.item_clause("", true)
     );
-    let rows = sqlx::query_as::<_, OriginStat>(&sql)
+    let rows = crate::db::query_as::<OriginStat>(&sql)
         .fetch_all(pool)
         .await?;
     Ok(rows)
 }
 
-pub async fn count(pool: &SqlitePool) -> Result<i64> {
+pub async fn count(pool: &AnyPool) -> Result<i64> {
     count_visible(pool, Access::PRIVILEGED).await
 }
 
 /// Number of items the caller may list.
-pub async fn count_visible(pool: &SqlitePool, access: Access) -> Result<i64> {
+pub async fn count_visible(pool: &AnyPool, access: Access) -> Result<i64> {
     let sql = format!(
         "SELECT COUNT(*) FROM items WHERE {}",
         access.item_clause("", true)
     );
-    let count: i64 = sqlx::query_scalar(&sql).fetch_one(pool).await?;
+    let count: i64 = crate::db::query_scalar(&sql).fetch_one(pool).await?;
     Ok(count)
 }
 
 /// Live items sharing a blob that the caller may read by ID.
 pub async fn find_by_blob_visible(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     blake3_hex: &str,
     access: Access,
 ) -> Result<Vec<ItemRecord>> {
@@ -579,7 +577,7 @@ pub async fn find_by_blob_visible(
          ORDER BY created_at DESC",
         access.item_clause("", true)
     );
-    let rows = sqlx::query_as::<_, ItemRecord>(&sql)
+    let rows = crate::db::query_as::<ItemRecord>(&sql)
         .bind(blake3_hex)
         .fetch_all(pool)
         .await?;
@@ -589,7 +587,7 @@ pub async fn find_by_blob_visible(
 /// Related items: same content hash, same SHA-256, or same lowercased title
 /// and size. Only rows the caller may list are returned.
 pub async fn find_related_visible(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     item_id: &str,
     title: &str,
     size_bytes: Option<i64>,
@@ -610,7 +608,7 @@ pub async fn find_related_visible(
          ORDER BY i.created_at DESC, i.id DESC LIMIT 24",
         access.item_clause("i", true)
     );
-    let rows = sqlx::query_as::<_, ItemRecord>(&sql)
+    let rows = crate::db::query_as::<ItemRecord>(&sql)
         .bind(item_id)
         .bind(blake3_hex)
         .bind(size_bytes)
@@ -621,13 +619,13 @@ pub async fn find_related_visible(
     Ok(rows)
 }
 
-pub async fn find_by_blob(pool: &SqlitePool, blake3_hex: &str) -> Result<Vec<ItemRecord>> {
+pub async fn find_by_blob(pool: &AnyPool, blake3_hex: &str) -> Result<Vec<ItemRecord>> {
     let sql = format!(
         "SELECT {ITEM_COLUMNS} FROM items
          WHERE primary_blob_hash = ? AND deleted_at IS NULL
          ORDER BY created_at DESC"
     );
-    let rows = sqlx::query_as::<_, ItemRecord>(&sql)
+    let rows = crate::db::query_as::<ItemRecord>(&sql)
         .bind(blake3_hex)
         .fetch_all(pool)
         .await?;
@@ -648,7 +646,7 @@ pub struct OriginCheckRecord {
 
 /// Record (or refresh) an upstream fixity claim for an item.
 pub async fn upsert_origin_check(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     item_id: &str,
     algorithm: &str,
     expected: Option<&str>,
@@ -656,7 +654,7 @@ pub async fn upsert_origin_check(
     verdict: &str,
     source_url: Option<&str>,
 ) -> Result<()> {
-    sqlx::query(
+    crate::db::query(
         "INSERT INTO origin_checks
              (id, item_id, algorithm, expected, actual, verdict, source_url, checked_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?)
@@ -680,8 +678,8 @@ pub async fn upsert_origin_check(
     Ok(())
 }
 
-pub async fn origin_checks(pool: &SqlitePool, item_id: &str) -> Result<Vec<OriginCheckRecord>> {
-    let rows = sqlx::query_as::<_, OriginCheckRecord>(
+pub async fn origin_checks(pool: &AnyPool, item_id: &str) -> Result<Vec<OriginCheckRecord>> {
+    let rows = crate::db::query_as::<OriginCheckRecord>(
         "SELECT id, item_id, algorithm, expected, actual, verdict, source_url, checked_at
          FROM origin_checks WHERE item_id = ? ORDER BY algorithm",
     )
@@ -692,13 +690,13 @@ pub async fn origin_checks(pool: &SqlitePool, item_id: &str) -> Result<Vec<Origi
 }
 
 pub async fn upsert_derivative(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     item_id: &str,
     kind: &str,
     params_json: &str,
     blob_hash: Option<&str>,
 ) -> Result<()> {
-    sqlx::query(
+    crate::db::query(
         "INSERT INTO item_derivatives (item_id, kind, params_json, blob_hash, created_at)
          VALUES (?, ?, ?, ?, ?)
          ON CONFLICT (item_id, kind, params_json) DO UPDATE SET

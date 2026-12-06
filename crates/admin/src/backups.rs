@@ -11,7 +11,7 @@ use localwayback_core::db;
 use localwayback_core::ids::{new_id, now_ms};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
-use sqlx::SqlitePool;
+use sqlx::AnyPool;
 use time::OffsetDateTime;
 use time::macros::format_description;
 use tokio::fs::File;
@@ -58,6 +58,13 @@ const BACKUP_COLUMNS: &str = "id, filename, path, size_bytes, sha256_hex, state,
 /// Create a timestamped snapshot under `<data_dir>/backups`.
 pub async fn create(state: &AdminState) -> Result<BackupRecord> {
     state.ensure_enabled()?;
+    if db::is_postgres() {
+        return Err(AdminError::Invalid(
+            "PostgreSQL backups are created with pg_dump, not the admin snapshot button. \
+             Run `pg_dump --format=custom --file=... $LW_DB_URL` from the host."
+                .to_string(),
+        ));
+    }
     let config = state.config()?;
     let data_dir = state.data_dir()?;
     let db_path = db::file_path_from_url(&config.database.url).ok_or_else(|| {
@@ -100,7 +107,10 @@ pub async fn create(state: &AdminState) -> Result<BackupRecord> {
     let path_text = path.to_string_lossy().into_owned();
     let escaped = path_text.replace('\'', "''");
     let sql = format!("VACUUM INTO '{escaped}'");
-    if let Err(err) = sqlx::query(&sql).execute(&state.pool).await {
+    if let Err(err) = localwayback_core::db::query(&sql)
+        .execute(&state.pool)
+        .await
+    {
         let _ = tokio::fs::remove_file(&path).await;
         return Err(AdminError::Database(err));
     }
@@ -116,7 +126,7 @@ pub async fn create(state: &AdminState) -> Result<BackupRecord> {
     let sha256_hex = sha256_file(&path).await.map_err(io_error)?;
     let created_at = now_ms();
 
-    sqlx::query(
+    localwayback_core::db::query(
         "INSERT INTO backups
              (id, filename, path, size_bytes, sha256_hex, state, created_at)
          VALUES (?, ?, ?, ?, ?, 'created', ?)",
@@ -147,17 +157,17 @@ pub async fn create(state: &AdminState) -> Result<BackupRecord> {
 }
 
 /// List snapshots newest first.
-pub async fn list(pool: &SqlitePool) -> Result<Vec<BackupRecord>> {
+pub async fn list(pool: &AnyPool) -> Result<Vec<BackupRecord>> {
     let sql = format!("SELECT {BACKUP_COLUMNS} FROM backups ORDER BY created_at DESC, id DESC");
-    let rows = sqlx::query_as::<_, BackupRecord>(&sql)
+    let rows = localwayback_core::db::query_as::<BackupRecord>(&sql)
         .fetch_all(pool)
         .await?;
     Ok(rows)
 }
 
-pub async fn get(pool: &SqlitePool, id: &str) -> Result<BackupRecord> {
+pub async fn get(pool: &AnyPool, id: &str) -> Result<BackupRecord> {
     let sql = format!("SELECT {BACKUP_COLUMNS} FROM backups WHERE id = ?");
-    sqlx::query_as::<_, BackupRecord>(&sql)
+    localwayback_core::db::query_as::<BackupRecord>(&sql)
         .bind(id)
         .fetch_optional(pool)
         .await?
@@ -207,13 +217,15 @@ pub async fn verify(state: &AdminState, id: &str) -> Result<VerificationResult> 
         }
     };
 
-    sqlx::query("UPDATE backups SET state = ?, verified_at = ?, last_error = ? WHERE id = ?")
-        .bind(&state_name)
-        .bind(checked_at)
-        .bind(error.as_deref())
-        .bind(id)
-        .execute(&state.pool)
-        .await?;
+    localwayback_core::db::query(
+        "UPDATE backups SET state = ?, verified_at = ?, last_error = ? WHERE id = ?",
+    )
+    .bind(&state_name)
+    .bind(checked_at)
+    .bind(error.as_deref())
+    .bind(id)
+    .execute(&state.pool)
+    .await?;
 
     commands::audit_change(
         state,
@@ -255,7 +267,7 @@ pub async fn delete(state: &AdminState, id: &str) -> Result<DeleteResult> {
             )));
         }
     };
-    sqlx::query("DELETE FROM backups WHERE id = ?")
+    localwayback_core::db::query("DELETE FROM backups WHERE id = ?")
         .bind(id)
         .execute(&state.pool)
         .await?;

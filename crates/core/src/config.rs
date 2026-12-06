@@ -101,6 +101,8 @@ pub struct Config {
     pub parity: ParityConfig,
     #[serde(default)]
     pub oai: OaiConfig,
+    #[serde(default)]
+    pub retention: RetentionConfig,
 }
 
 impl Config {
@@ -191,6 +193,7 @@ impl Config {
         self.notifications.validate()?;
         self.parity.validate()?;
         self.oai.validate()?;
+        self.retention.validate()?;
         if !self.auth.enabled && !self.bind_addr()?.ip().is_loopback() {
             return Err(CoreError::Config(format!(
                 "auth.enabled = false is only allowed on a loopback bind; \
@@ -323,7 +326,7 @@ pub struct DatabaseConfig {
 impl Default for DatabaseConfig {
     fn default() -> Self {
         Self {
-            url: "sqlite://./data/localwayback.db".to_string(),
+            url: "postgres://localwayback:localwayback@127.0.0.1:5432/localwayback".to_string(),
             max_connections: 8,
         }
     }
@@ -336,10 +339,12 @@ impl DatabaseConfig {
                 "database.url must not be empty".to_string(),
             ));
         }
-        if !self.url.starts_with("sqlite:") {
+        let supported = self.url.starts_with("sqlite:")
+            || self.url.starts_with("postgres://")
+            || self.url.starts_with("postgresql://");
+        if !supported {
             return Err(CoreError::Config(format!(
-                "database.url {:?} is unsupported in this build; only sqlite: URLs are \
-                 available (Postgres is a planned feature)",
+                "database.url {:?} is unsupported; use sqlite:, postgres:// or postgresql://",
                 redact_url(&self.url)
             )));
         }
@@ -1778,6 +1783,59 @@ pub fn level_rank(level: &str) -> Option<u8> {
         "warn" | "warning" => Some(2),
         "error" | "critical" | "fatal" => Some(3),
         _ => None,
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct RetentionConfig {
+    /// Delete terminal jobs and old audit rows in the background.
+    pub enabled: bool,
+    /// Keep terminal jobs (succeeded, failed, cancelled, dead) this long.
+    pub job_days: u64,
+    /// Keep audit-log rows this long.
+    pub audit_days: u64,
+    /// Rows removed per statement, to keep write locks short.
+    pub batch_size: u32,
+    /// How often the worker role sweeps.
+    pub sweep_interval_hours: u64,
+}
+
+impl Default for RetentionConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            job_days: 30,
+            audit_days: 180,
+            batch_size: 5_000,
+            sweep_interval_hours: 6,
+        }
+    }
+}
+
+impl RetentionConfig {
+    fn validate(&self) -> Result<()> {
+        if !(1..=3650).contains(&self.job_days) {
+            return Err(CoreError::Config(
+                "retention.job_days must be between 1 and 3650".to_string(),
+            ));
+        }
+        if !(1..=3650).contains(&self.audit_days) {
+            return Err(CoreError::Config(
+                "retention.audit_days must be between 1 and 3650".to_string(),
+            ));
+        }
+        if !(100..=100_000).contains(&self.batch_size) {
+            return Err(CoreError::Config(
+                "retention.batch_size must be between 100 and 100000".to_string(),
+            ));
+        }
+        if !(1..=168).contains(&self.sweep_interval_hours) {
+            return Err(CoreError::Config(
+                "retention.sweep_interval_hours must be between 1 and 168".to_string(),
+            ));
+        }
+        Ok(())
     }
 }
 

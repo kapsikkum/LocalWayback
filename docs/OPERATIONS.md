@@ -19,6 +19,23 @@ script on a clean machine.
 
 ## Backups
 
+### PostgreSQL
+
+PostgreSQL is the default database. The admin snapshot button is intentionally
+SQLite-only; use `pg_dump` so the backup includes roles, indexes and the
+`tsvector` data:
+
+```sh
+pg_dump --format=custom --no-owner --file=localwayback.dump "$LW_DB_URL"
+pg_restore --clean --if-exists --no-owner --dbname="$LW_DB_URL" localwayback.dump
+```
+
+Stop writers (or use a transaction-consistent `pg_dump`) before restoring.
+Blob bytes are separate on the configured tiers. `localwayback reindex`
+rebuilds PostgreSQL `tsvector` values as well as SQLite FTS5.
+
+### SQLite
+
 The admin screen `Admin → Backups` has one real action: **Backup now**. It runs
 SQLite `VACUUM INTO` and stores a timestamped file under
 `<storage.data_dir>/backups`. Each row records size, SHA-256 and one of
@@ -43,7 +60,7 @@ nix develop -c ./scripts/restore-drill.sh \
 It opens a copy, runs `PRAGMA integrity_check`, and checks every `present`
 replica has a file under the tier. It never writes to the tier.
 
-### Restore (manual, CLI only)
+### SQLite restore (manual, CLI only)
 
 There is no restore UI and no `localwayback restore` command in this build.
 
@@ -63,6 +80,12 @@ There is no restore UI and no `localwayback restore` command in this build.
 
 `doctor --fix` reconciles database replicas against tier files. `reindex`
 rebuilds the full-text index from canonical rows.
+
+## Retention
+
+`[retention]` deletes terminal jobs and old audit rows in bounded batches. The
+worker node holding the PostgreSQL scheduler advisory lock runs the sweep every
+`retention.sweep_interval_hours`. Set `enabled = false` to keep history forever.
 
 ## Takedowns
 

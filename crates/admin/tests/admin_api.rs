@@ -27,7 +27,7 @@ use tower::ServiceExt;
 
 struct Env {
     _dir: TempDir,
-    pool: sqlx::SqlitePool,
+    pool: sqlx::AnyPool,
     queue: Arc<JobQueue>,
     router: Arc<StorageRouter>,
     state: Arc<AdminState>,
@@ -281,7 +281,7 @@ async fn integrity_summary_counts_corruption_and_queues_scrub() {
     assert_eq!(json["quarantine"][0]["id"], quarantine_id);
 
     let now = localwayback_core::ids::now_ms();
-    sqlx::query(
+    localwayback_core::db::query(
         "INSERT INTO doctor_runs (id, started_at, finished_at, fix, tier_count,
              db_replicas, storage_files, missing_in_storage, adopted, mismatched,
              orphans, quarantined, still_missing, errors)
@@ -512,7 +512,7 @@ async fn notifications_list_and_mark_read() {
         .await
         .expect("get")
         .expect("row");
-    assert!(row.acknowledged);
+    assert!(*row.acknowledged);
 }
 
 async fn request_with_body(

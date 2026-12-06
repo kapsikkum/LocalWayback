@@ -1,7 +1,7 @@
 //! Collections and collection membership.
 
 use serde::Serialize;
-use sqlx::{SqliteConnection, SqlitePool};
+use sqlx::{AnyConnection, AnyPool};
 
 use crate::access::Access;
 use crate::error::{CoreError, Result};
@@ -38,11 +38,11 @@ pub struct CollectionSummary {
 }
 
 /// Collections with live membership counts, ordered by name.
-pub async fn list_with_counts(pool: &SqlitePool, access: Access) -> Result<Vec<CollectionSummary>> {
+pub async fn list_with_counts(pool: &AnyPool, access: Access) -> Result<Vec<CollectionSummary>> {
     let sql = format!(
         "SELECT c.id, c.parent_id, c.slug, c.name, c.description, c.default_tier,
                 c.visibility, c.created_at, c.updated_at,
-                COUNT(i.id) AS count, COALESCE(SUM(i.size_bytes), 0) AS bytes
+                COUNT(i.id) AS count, CAST(COALESCE(SUM(i.size_bytes), 0) AS BIGINT) AS bytes
          FROM collections c
          LEFT JOIN item_collections ic ON ic.collection_id = c.id
          LEFT JOIN items i ON i.id = ic.item_id AND {}
@@ -52,14 +52,14 @@ pub async fn list_with_counts(pool: &SqlitePool, access: Access) -> Result<Vec<C
         access.item_clause("i", true),
         access.collection_clause("c")
     );
-    let rows = sqlx::query_as::<_, CollectionSummary>(&sql)
+    let rows = crate::db::query_as::<CollectionSummary>(&sql)
         .fetch_all(pool)
         .await?;
     Ok(rows)
 }
 
 /// Ancestors from the root down to `id`, following `parent_id`.
-pub async fn ancestors(pool: &SqlitePool, id: &str) -> Result<Vec<CollectionRecord>> {
+pub async fn ancestors(pool: &AnyPool, id: &str) -> Result<Vec<CollectionRecord>> {
     let mut chain = Vec::new();
     let mut current = get(pool, id).await?;
     let mut guard = 0;
@@ -80,7 +80,7 @@ pub async fn ancestors(pool: &SqlitePool, id: &str) -> Result<Vec<CollectionReco
 }
 
 pub async fn create(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     slug: &str,
     name: &str,
     description: Option<&str>,
@@ -88,7 +88,7 @@ pub async fn create(
 ) -> Result<String> {
     let id = new_id();
     let now = now_ms();
-    let result = sqlx::query(
+    let result = crate::db::query(
         "INSERT INTO collections
              (id, parent_id, slug, name, description, visibility, created_at, updated_at)
          VALUES (?, ?, ?, ?, ?, 'public', ?, ?)",
@@ -113,7 +113,7 @@ pub async fn create(
 }
 
 pub async fn get_visible(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     id: &str,
     access: Access,
 ) -> Result<Option<CollectionRecord>> {
@@ -123,7 +123,7 @@ pub async fn get_visible(
          FROM collections WHERE id = ? AND {}",
         access.collection_clause("")
     );
-    let row = sqlx::query_as::<_, CollectionRecord>(&sql)
+    let row = crate::db::query_as::<CollectionRecord>(&sql)
         .bind(id)
         .fetch_optional(pool)
         .await?;
@@ -131,7 +131,7 @@ pub async fn get_visible(
 }
 
 pub async fn get_visible_by_slug(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     slug: &str,
     access: Access,
 ) -> Result<Option<CollectionRecord>> {
@@ -141,15 +141,15 @@ pub async fn get_visible_by_slug(
          FROM collections WHERE slug = ? AND {}",
         access.collection_clause("")
     );
-    let row = sqlx::query_as::<_, CollectionRecord>(&sql)
+    let row = crate::db::query_as::<CollectionRecord>(&sql)
         .bind(slug)
         .fetch_optional(pool)
         .await?;
     Ok(row)
 }
 
-pub async fn get(pool: &SqlitePool, id: &str) -> Result<Option<CollectionRecord>> {
-    let row = sqlx::query_as::<_, CollectionRecord>(
+pub async fn get(pool: &AnyPool, id: &str) -> Result<Option<CollectionRecord>> {
+    let row = crate::db::query_as::<CollectionRecord>(
         "SELECT id, parent_id, slug, name, description, default_tier, rules_json,
                 visibility, created_at, updated_at
          FROM collections WHERE id = ?",
@@ -160,8 +160,8 @@ pub async fn get(pool: &SqlitePool, id: &str) -> Result<Option<CollectionRecord>
     Ok(row)
 }
 
-pub async fn get_by_slug(pool: &SqlitePool, slug: &str) -> Result<Option<CollectionRecord>> {
-    let row = sqlx::query_as::<_, CollectionRecord>(
+pub async fn get_by_slug(pool: &AnyPool, slug: &str) -> Result<Option<CollectionRecord>> {
+    let row = crate::db::query_as::<CollectionRecord>(
         "SELECT id, parent_id, slug, name, description, default_tier, rules_json,
                 visibility, created_at, updated_at
          FROM collections WHERE slug = ?",
@@ -172,8 +172,8 @@ pub async fn get_by_slug(pool: &SqlitePool, slug: &str) -> Result<Option<Collect
     Ok(row)
 }
 
-pub async fn list(pool: &SqlitePool) -> Result<Vec<CollectionRecord>> {
-    let rows = sqlx::query_as::<_, CollectionRecord>(
+pub async fn list(pool: &AnyPool) -> Result<Vec<CollectionRecord>> {
+    let rows = crate::db::query_as::<CollectionRecord>(
         "SELECT id, parent_id, slug, name, description, default_tier, rules_json,
                 visibility, created_at, updated_at
          FROM collections ORDER BY name ASC, id ASC",
@@ -183,8 +183,8 @@ pub async fn list(pool: &SqlitePool) -> Result<Vec<CollectionRecord>> {
     Ok(rows)
 }
 
-pub async fn attach_item(pool: &SqlitePool, item_id: &str, collection_id: &str) -> Result<()> {
-    sqlx::query(
+pub async fn attach_item(pool: &AnyPool, item_id: &str, collection_id: &str) -> Result<()> {
+    crate::db::query(
         "INSERT INTO item_collections (item_id, collection_id) VALUES (?, ?)
          ON CONFLICT (item_id, collection_id) DO NOTHING",
     )
@@ -196,11 +196,11 @@ pub async fn attach_item(pool: &SqlitePool, item_id: &str, collection_id: &str) 
 }
 
 pub async fn attach_item_tx(
-    conn: &mut SqliteConnection,
+    conn: &mut AnyConnection,
     item_id: &str,
     collection_id: &str,
 ) -> Result<()> {
-    sqlx::query(
+    crate::db::query(
         "INSERT INTO item_collections (item_id, collection_id) VALUES (?, ?)
          ON CONFLICT (item_id, collection_id) DO NOTHING",
     )
@@ -211,8 +211,8 @@ pub async fn attach_item_tx(
     Ok(())
 }
 
-pub async fn detach_item(pool: &SqlitePool, item_id: &str, collection_id: &str) -> Result<()> {
-    sqlx::query("DELETE FROM item_collections WHERE item_id = ? AND collection_id = ?")
+pub async fn detach_item(pool: &AnyPool, item_id: &str, collection_id: &str) -> Result<()> {
+    crate::db::query("DELETE FROM item_collections WHERE item_id = ? AND collection_id = ?")
         .bind(item_id)
         .bind(collection_id)
         .execute(pool)
@@ -221,14 +221,14 @@ pub async fn detach_item(pool: &SqlitePool, item_id: &str, collection_id: &str) 
 }
 
 /// Items in a collection that the caller may list.
-pub async fn item_count(pool: &SqlitePool, collection_id: &str, access: Access) -> Result<i64> {
+pub async fn item_count(pool: &AnyPool, collection_id: &str, access: Access) -> Result<i64> {
     let sql = format!(
         "SELECT COUNT(*) FROM item_collections ic
          JOIN items i ON i.id = ic.item_id
          WHERE ic.collection_id = ? AND {}",
         access.item_clause("i", true)
     );
-    let count: i64 = sqlx::query_scalar(&sql)
+    let count: i64 = crate::db::query_scalar(&sql)
         .bind(collection_id)
         .fetch_one(pool)
         .await?;
@@ -248,7 +248,7 @@ pub fn valid_slug(slug: &str) -> bool {
 
 /// Patch a collection. `None` leaves a field unchanged.
 pub async fn update(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     id: &str,
     name: Option<&str>,
     description: Option<&str>,
@@ -264,7 +264,7 @@ pub async fn update(
         ));
     }
 
-    let result = sqlx::query(
+    let result = crate::db::query(
         "UPDATE collections SET
              name = COALESCE(?, name),
              description = COALESCE(?, description),
@@ -291,7 +291,7 @@ pub async fn update(
 }
 
 /// True when setting `parent_id` on `id` would form a cycle.
-pub async fn would_cycle(pool: &SqlitePool, id: &str, parent_id: &str) -> Result<bool> {
+pub async fn would_cycle(pool: &AnyPool, id: &str, parent_id: &str) -> Result<bool> {
     let mut current = Some(parent_id.to_string());
     let mut hops = 0;
     while let Some(candidate) = current {
@@ -304,7 +304,7 @@ pub async fn would_cycle(pool: &SqlitePool, id: &str, parent_id: &str) -> Result
                 "collection hierarchy is deeper than 128 levels".to_string(),
             ));
         }
-        current = sqlx::query_scalar::<_, Option<String>>(
+        current = crate::db::query_scalar::<Option<String>>(
             "SELECT parent_id FROM collections WHERE id = ?",
         )
         .bind(&candidate)
@@ -315,21 +315,21 @@ pub async fn would_cycle(pool: &SqlitePool, id: &str, parent_id: &str) -> Result
     Ok(false)
 }
 
-pub async fn list_visible(pool: &SqlitePool, access: Access) -> Result<Vec<CollectionRecord>> {
+pub async fn list_visible(pool: &AnyPool, access: Access) -> Result<Vec<CollectionRecord>> {
     let sql = format!(
         "SELECT id, parent_id, slug, name, description, default_tier, rules_json,
                 visibility, created_at, updated_at
          FROM collections WHERE {} ORDER BY name ASC, id ASC",
         access.collection_clause("")
     );
-    let rows = sqlx::query_as::<_, CollectionRecord>(&sql)
+    let rows = crate::db::query_as::<CollectionRecord>(&sql)
         .fetch_all(pool)
         .await?;
     Ok(rows)
 }
 
 pub async fn children_with_visibility(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     parent_id: Option<&str>,
     access: Access,
 ) -> Result<Vec<CollectionRecord>> {
@@ -339,17 +339,17 @@ pub async fn children_with_visibility(
                 visibility, created_at, updated_at
          FROM collections WHERE parent_id IS ? AND {clause} ORDER BY name"
     );
-    let rows = sqlx::query_as::<_, CollectionRecord>(&sql)
+    let rows = crate::db::query_as::<CollectionRecord>(&sql)
         .bind(parent_id)
         .fetch_all(pool)
         .await?;
     Ok(rows)
 }
 
-pub async fn children(pool: &SqlitePool, parent_id: Option<&str>) -> Result<Vec<CollectionRecord>> {
+pub async fn children(pool: &AnyPool, parent_id: Option<&str>) -> Result<Vec<CollectionRecord>> {
     let rows = match parent_id {
         Some(parent) => {
-            sqlx::query_as::<_, CollectionRecord>(
+            crate::db::query_as::<CollectionRecord>(
                 "SELECT id, parent_id, slug, name, description, default_tier, rules_json,
                         visibility, created_at, updated_at
                  FROM collections WHERE parent_id = ? ORDER BY name",
@@ -359,7 +359,7 @@ pub async fn children(pool: &SqlitePool, parent_id: Option<&str>) -> Result<Vec<
             .await?
         }
         None => {
-            sqlx::query_as::<_, CollectionRecord>(
+            crate::db::query_as::<CollectionRecord>(
                 "SELECT id, parent_id, slug, name, description, default_tier, rules_json,
                         visibility, created_at, updated_at
                  FROM collections WHERE parent_id IS NULL ORDER BY name",
@@ -372,18 +372,19 @@ pub async fn children(pool: &SqlitePool, parent_id: Option<&str>) -> Result<Vec<
 }
 
 /// Delete a collection only when it has no children and no items.
-pub async fn delete(pool: &SqlitePool, id: &str) -> Result<bool> {
-    let children: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM collections WHERE parent_id = ?")
-        .bind(id)
-        .fetch_one(pool)
-        .await?;
+pub async fn delete(pool: &AnyPool, id: &str) -> Result<bool> {
+    let children: i64 =
+        crate::db::query_scalar("SELECT COUNT(*) FROM collections WHERE parent_id = ?")
+            .bind(id)
+            .fetch_one(pool)
+            .await?;
     if children > 0 {
         return Err(CoreError::Conflict(
             "collection has child collections".to_string(),
         ));
     }
     let items: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM item_collections WHERE collection_id = ?")
+        crate::db::query_scalar("SELECT COUNT(*) FROM item_collections WHERE collection_id = ?")
             .bind(id)
             .fetch_one(pool)
             .await?;
@@ -392,7 +393,7 @@ pub async fn delete(pool: &SqlitePool, id: &str) -> Result<bool> {
             "collection still contains items".to_string(),
         ));
     }
-    let result = sqlx::query("DELETE FROM collections WHERE id = ?")
+    let result = crate::db::query("DELETE FROM collections WHERE id = ?")
         .bind(id)
         .execute(pool)
         .await?;
@@ -400,8 +401,8 @@ pub async fn delete(pool: &SqlitePool, id: &str) -> Result<bool> {
 }
 
 /// Collections an item belongs to.
-pub async fn for_item(pool: &SqlitePool, item_id: &str) -> Result<Vec<CollectionRecord>> {
-    let rows = sqlx::query_as::<_, CollectionRecord>(
+pub async fn for_item(pool: &AnyPool, item_id: &str) -> Result<Vec<CollectionRecord>> {
+    let rows = crate::db::query_as::<CollectionRecord>(
         "SELECT c.id, c.parent_id, c.slug, c.name, c.description, c.default_tier,
                 c.rules_json, c.visibility, c.created_at, c.updated_at
          FROM collections c

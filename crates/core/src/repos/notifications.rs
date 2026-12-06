@@ -4,10 +4,12 @@
 //! a detached task after the insert; a slow or unreachable endpoint never
 //! blocks ingest, a job or an admin request.
 
+use crate::db::QueryBuilder;
 use serde::Serialize;
 use serde_json::Value;
-use sqlx::{QueryBuilder, Sqlite, SqlitePool};
+use sqlx::AnyPool;
 
+use crate::db::DbBool;
 use crate::error::Result;
 use crate::ids::{new_id, now_ms};
 
@@ -18,7 +20,7 @@ pub struct NotificationRecord {
     pub code: String,
     pub message: String,
     pub detail_json: Option<String>,
-    pub acknowledged: bool,
+    pub acknowledged: DbBool,
     pub created_at: i64,
 }
 
@@ -37,7 +39,7 @@ const COLUMNS: &str = "id, level, code, message, detail_json, acknowledged, crea
 /// The insert is synchronous with respect to the caller (it is a local SQLite
 /// write); delivery is not.
 pub async fn insert(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     level: &str,
     code: &str,
     message: &str,
@@ -49,10 +51,10 @@ pub async fn insert(
         code: code.trim().to_string(),
         message: message.trim().to_string(),
         detail_json: detail.map(Value::to_string),
-        acknowledged: false,
+        acknowledged: DbBool(false),
         created_at: now_ms(),
     };
-    sqlx::query(
+    crate::db::query(
         "INSERT INTO notifications (id, level, code, message, detail_json, acknowledged, created_at)
          VALUES (?, ?, ?, ?, ?, 0, ?)",
     )
@@ -69,22 +71,22 @@ pub async fn insert(
     Ok(record)
 }
 
-pub async fn get(pool: &SqlitePool, id: &str) -> Result<Option<NotificationRecord>> {
+pub async fn get(pool: &AnyPool, id: &str) -> Result<Option<NotificationRecord>> {
     let sql = format!("SELECT {COLUMNS} FROM notifications WHERE id = ?");
-    Ok(sqlx::query_as::<_, NotificationRecord>(&sql)
+    Ok(crate::db::query_as::<NotificationRecord>(&sql)
         .bind(id)
         .fetch_optional(pool)
         .await?)
 }
 
 pub async fn list(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     unread_only: bool,
     limit: i64,
     offset: i64,
 ) -> Result<Vec<NotificationRecord>> {
     let limit = limit.clamp(1, 200);
-    let mut query = QueryBuilder::<Sqlite>::new("SELECT ");
+    let mut query = QueryBuilder::new("SELECT ");
     query.push(COLUMNS);
     query.push(" FROM notifications");
     if unread_only {
@@ -101,19 +103,19 @@ pub async fn list(
         .await?)
 }
 
-pub async fn unread_count(pool: &SqlitePool) -> Result<i64> {
+pub async fn unread_count(pool: &AnyPool) -> Result<i64> {
     let count: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM notifications WHERE acknowledged = 0")
+        crate::db::query_scalar("SELECT COUNT(*) FROM notifications WHERE acknowledged = 0")
             .fetch_one(pool)
             .await?;
     Ok(count)
 }
 
-pub async fn mark_ids(pool: &SqlitePool, ids: &[String]) -> Result<u64> {
+pub async fn mark_ids(pool: &AnyPool, ids: &[String]) -> Result<u64> {
     if ids.is_empty() {
         return Ok(0);
     }
-    let mut query = QueryBuilder::<Sqlite>::new(
+    let mut query = QueryBuilder::new(
         "UPDATE notifications SET acknowledged = 1 WHERE acknowledged = 0 AND id IN (",
     );
     let mut separated = query.separated(", ");
@@ -125,10 +127,11 @@ pub async fn mark_ids(pool: &SqlitePool, ids: &[String]) -> Result<u64> {
     Ok(result.rows_affected())
 }
 
-pub async fn mark_all(pool: &SqlitePool) -> Result<u64> {
-    let result = sqlx::query("UPDATE notifications SET acknowledged = 1 WHERE acknowledged = 0")
-        .execute(pool)
-        .await?;
+pub async fn mark_all(pool: &AnyPool) -> Result<u64> {
+    let result =
+        crate::db::query("UPDATE notifications SET acknowledged = 1 WHERE acknowledged = 0")
+            .execute(pool)
+            .await?;
     Ok(result.rows_affected())
 }
 
@@ -144,7 +147,7 @@ mod tests {
             code: "x".to_string(),
             message: "m".to_string(),
             detail_json: Some("not json".to_string()),
-            acknowledged: false,
+            acknowledged: DbBool(false),
             created_at: 0,
         };
         assert!(record.detail().is_none());

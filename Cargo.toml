@@ -58,6 +58,8 @@ sha1 = "0.10"
 sha2 = "0.10"
 sqlx = { version = "0.8", default-features = false, features = [
     "runtime-tokio",
+    "any",
+    "postgres",
     "sqlite",
     "macros",
     "migrate",

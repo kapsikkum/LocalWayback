@@ -160,7 +160,7 @@ async fn web_screens_read_real_captures() {
         capture.status = Some(200);
         capture.mime = Some("text/html".to_string());
         capture.digest = Some(format!("sha1:{timestamp}"));
-        capture.payload_present = timestamp != "20020101000000";
+        capture.payload_present = localwayback_core::db::DbBool(timestamp != "20020101000000");
         repo::insert_capture(&state.pool, &capture)
             .await
             .expect("insert");

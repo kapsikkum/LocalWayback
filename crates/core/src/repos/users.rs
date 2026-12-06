@@ -1,7 +1,8 @@
 //! Users (minimal Phase 1 support: identity rows for auth work in later phases).
 
-use sqlx::SqlitePool;
+use sqlx::AnyPool;
 
+use crate::db::DbBool;
 use crate::error::{CoreError, Result};
 use crate::ids::{new_id, now_ms};
 
@@ -14,7 +15,7 @@ pub struct UserRecord {
     pub quota_bytes: Option<i64>,
     pub used_bytes: i64,
     pub totp_secret: Option<String>,
-    pub disabled: bool,
+    pub disabled: DbBool,
     pub created_at: i64,
     pub last_login_at: Option<i64>,
 }
@@ -43,7 +44,7 @@ impl std::fmt::Debug for UserRecord {
 }
 
 pub async fn create(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     username: &str,
     password_hash: Option<&str>,
     role: &str,
@@ -54,7 +55,7 @@ pub async fn create(
         ));
     }
     let id = new_id();
-    let result = sqlx::query(
+    let result = crate::db::query(
         "INSERT INTO users (id, username, password_hash, role, created_at)
          VALUES (?, ?, ?, ?, ?)",
     )
@@ -75,8 +76,8 @@ pub async fn create(
     }
 }
 
-pub async fn get(pool: &SqlitePool, id: &str) -> Result<Option<UserRecord>> {
-    let row = sqlx::query_as::<_, UserRecord>(
+pub async fn get(pool: &AnyPool, id: &str) -> Result<Option<UserRecord>> {
+    let row = crate::db::query_as::<UserRecord>(
         "SELECT id, username, password_hash, role, quota_bytes, used_bytes,
                 totp_secret, disabled, created_at, last_login_at
          FROM users WHERE id = ?",
@@ -87,8 +88,8 @@ pub async fn get(pool: &SqlitePool, id: &str) -> Result<Option<UserRecord>> {
     Ok(row)
 }
 
-pub async fn get_by_username(pool: &SqlitePool, username: &str) -> Result<Option<UserRecord>> {
-    let row = sqlx::query_as::<_, UserRecord>(
+pub async fn get_by_username(pool: &AnyPool, username: &str) -> Result<Option<UserRecord>> {
+    let row = crate::db::query_as::<UserRecord>(
         "SELECT id, username, password_hash, role, quota_bytes, used_bytes,
                 totp_secret, disabled, created_at, last_login_at
          FROM users WHERE username = ?",
@@ -99,8 +100,8 @@ pub async fn get_by_username(pool: &SqlitePool, username: &str) -> Result<Option
     Ok(row)
 }
 
-pub async fn list(pool: &SqlitePool) -> Result<Vec<UserRecord>> {
-    let rows = sqlx::query_as::<_, UserRecord>(
+pub async fn list(pool: &AnyPool) -> Result<Vec<UserRecord>> {
+    let rows = crate::db::query_as::<UserRecord>(
         "SELECT id, username, password_hash, role, quota_bytes, used_bytes,
                 totp_secret, disabled, created_at, last_login_at
          FROM users ORDER BY username",
@@ -110,16 +111,16 @@ pub async fn list(pool: &SqlitePool) -> Result<Vec<UserRecord>> {
     Ok(rows)
 }
 
-pub async fn count(pool: &SqlitePool) -> Result<i64> {
-    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users")
+pub async fn count(pool: &AnyPool) -> Result<i64> {
+    let count: i64 = crate::db::query_scalar("SELECT COUNT(*) FROM users")
         .fetch_one(pool)
         .await?;
     Ok(count)
 }
 
 /// Replace a user's Argon2id PHC string.
-pub async fn set_password(pool: &SqlitePool, username: &str, password_hash: &str) -> Result<()> {
-    let result = sqlx::query("UPDATE users SET password_hash = ? WHERE username = ?")
+pub async fn set_password(pool: &AnyPool, username: &str, password_hash: &str) -> Result<()> {
+    let result = crate::db::query("UPDATE users SET password_hash = ? WHERE username = ?")
         .bind(password_hash)
         .bind(username)
         .execute(pool)
@@ -131,9 +132,9 @@ pub async fn set_password(pool: &SqlitePool, username: &str, password_hash: &str
 }
 
 /// Enable or disable an account.
-pub async fn set_disabled(pool: &SqlitePool, username: &str, disabled: bool) -> Result<()> {
-    let result = sqlx::query("UPDATE users SET disabled = ? WHERE username = ?")
-        .bind(disabled)
+pub async fn set_disabled(pool: &AnyPool, username: &str, disabled: bool) -> Result<()> {
+    let result = crate::db::query("UPDATE users SET disabled = ? WHERE username = ?")
+        .bind(DbBool(disabled))
         .bind(username)
         .execute(pool)
         .await?;
@@ -144,8 +145,8 @@ pub async fn set_disabled(pool: &SqlitePool, username: &str, disabled: bool) -> 
 }
 
 /// Record a successful login.
-pub async fn mark_login(pool: &SqlitePool, user_id: &str) -> Result<()> {
-    sqlx::query("UPDATE users SET last_login_at = ? WHERE id = ?")
+pub async fn mark_login(pool: &AnyPool, user_id: &str) -> Result<()> {
+    crate::db::query("UPDATE users SET last_login_at = ? WHERE id = ?")
         .bind(now_ms())
         .bind(user_id)
         .execute(pool)
@@ -154,8 +155,8 @@ pub async fn mark_login(pool: &SqlitePool, user_id: &str) -> Result<()> {
 }
 
 /// Add completed uploaded bytes to a user's quota usage.
-pub async fn add_used_bytes(pool: &SqlitePool, user_id: &str, bytes: i64) -> Result<()> {
-    sqlx::query("UPDATE users SET used_bytes = used_bytes + ? WHERE id = ?")
+pub async fn add_used_bytes(pool: &AnyPool, user_id: &str, bytes: i64) -> Result<()> {
+    crate::db::query("UPDATE users SET used_bytes = used_bytes + ? WHERE id = ?")
         .bind(bytes.max(0))
         .bind(user_id)
         .execute(pool)

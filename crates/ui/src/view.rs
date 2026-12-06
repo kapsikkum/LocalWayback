@@ -70,7 +70,7 @@ impl ItemView {
             verified_css,
             verified_label,
             source_ref: item.source_ref.clone(),
-            pinned: item.pinned,
+            pinned: *item.pinned,
         }
     }
 }

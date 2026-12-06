@@ -21,14 +21,14 @@ use std::sync::Arc;
 use localwayback_core::config::{AdminConfig, Config};
 use localwayback_core::jobs::JobQueue;
 use localwayback_storage::StorageRouter;
-use sqlx::SqlitePool;
+use sqlx::AnyPool;
 
 use crate::logs::{self, LogBuffer};
 
 /// Handles used by admin queries, commands and job handlers.
 #[derive(Clone)]
 pub struct AdminState {
-    pub pool: SqlitePool,
+    pub pool: AnyPool,
     pub jobs: Option<Arc<JobQueue>>,
     pub storage: Option<Arc<StorageRouter>>,
     pub enabled: bool,
@@ -79,7 +79,7 @@ impl<S: Send + Sync> axum::extract::FromRequestParts<S> for Actor {
 impl AdminState {
     /// Build an enabled admin state (the local-use default).
     pub fn new(
-        pool: SqlitePool,
+        pool: AnyPool,
         jobs: Option<Arc<JobQueue>>,
         storage: Option<Arc<StorageRouter>>,
     ) -> Arc<Self> {

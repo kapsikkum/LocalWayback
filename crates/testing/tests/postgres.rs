@@ -1,0 +1,146 @@
+//! PostgreSQL conformance smoke test.
+//!
+//! Runs only when `LW_TEST_POSTGRES_URL` points at a disposable database.
+//! Normal `cargo test` skips it so SQLite remains the zero-setup default.
+
+use std::time::Duration;
+
+use localwayback_core::access::Access;
+use localwayback_core::config::{Config, DatabaseConfig};
+use localwayback_core::db;
+use localwayback_core::jobs::JobQueue;
+use localwayback_core::repos::items::{self, NewItem};
+use localwayback_core::retention;
+use localwayback_core::search::{self, SearchFilter};
+use serde_json::json;
+
+#[tokio::test]
+async fn postgres_migrations_search_jobs_and_retention() {
+    let Ok(url) = std::env::var("LW_TEST_POSTGRES_URL") else {
+        eprintln!("LW_TEST_POSTGRES_URL not set; skipping PostgreSQL smoke test");
+        return;
+    };
+
+    let config = Config {
+        database: DatabaseConfig {
+            url,
+            max_connections: 4,
+        },
+        auth: localwayback_core::config::AuthConfig {
+            enabled: false,
+            ..Default::default()
+        },
+        ..Config::default()
+    };
+    config.validate().expect("config");
+    let pool = db::connect(&config.database).await.expect("connect");
+
+    // A disposable test database: reset public so repeated runs start clean.
+    db::query("DROP SCHEMA IF EXISTS public CASCADE")
+        .execute(&pool)
+        .await
+        .expect("drop schema");
+    db::query("CREATE SCHEMA public")
+        .execute(&pool)
+        .await
+        .expect("create schema");
+    db::migrate(&pool).await.expect("migrate");
+    db::ensure_instance_meta(&pool).await.expect("meta");
+
+    let item = NewItem {
+        title: "Postgres scaling test".to_string(),
+        description: Some("full text search and numeric booleans".to_string()),
+        source_type: "test".to_string(),
+        origin: "test".to_string(),
+        visibility: "public".to_string(),
+        pinned: false,
+        ..NewItem::new("Postgres scaling test", "test", "test")
+    };
+    let id = items::insert(&pool, &item).await.expect("insert item");
+
+    let page = search::search(
+        &pool,
+        "scaling",
+        &SearchFilter::default(),
+        10,
+        0,
+        Access::PUBLIC,
+    )
+    .await
+    .expect("search");
+    assert_eq!(page.total, 1);
+    assert_eq!(page.items[0].id, id);
+    assert!(!page.items[0].pinned.0);
+
+    items::set_pinned(&pool, &id, true).await.expect("pin");
+    let pinned = items::get(&pool, &id).await.expect("get").expect("item");
+    assert!(pinned.pinned.0);
+
+    let facets = search::facets(&pool, "scaling", Access::PUBLIC)
+        .await
+        .expect("facets");
+    assert_eq!(facets.origins.len(), 1);
+
+    let reindexed = search::reindex(&pool).await.expect("reindex");
+    assert!(reindexed >= 1);
+    let page = search::search(
+        &pool,
+        "scaling",
+        &SearchFilter::default(),
+        10,
+        0,
+        Access::PUBLIC,
+    )
+    .await
+    .expect("search after reindex");
+    assert_eq!(page.total, 1);
+
+    let queue_a = JobQueue::new(pool.clone(), "worker-a", Duration::from_secs(60));
+    let queue_b = JobQueue::new(pool.clone(), "worker-b", Duration::from_secs(60));
+    let job_a = queue_a
+        .enqueue("pg_test", &json!({"n": 1}), 0)
+        .await
+        .expect("enqueue a");
+    let job_b = queue_a
+        .enqueue("pg_test", &json!({"n": 2}), 0)
+        .await
+        .expect("enqueue b");
+    let (first, second) = tokio::join!(queue_a.claim("pg_test", 2), queue_b.claim("pg_test", 2));
+    let first = first.expect("claim a").expect("job a");
+    let second = second.expect("claim b").expect("job b");
+    assert_ne!(first.id, second.id);
+    let mut ids = vec![first.id, second.id];
+    ids.sort();
+    let mut expected = vec![job_a, job_b];
+    expected.sort();
+    assert_eq!(ids, expected);
+    queue_a.succeed(&ids[0]).await.expect("succeed a");
+    queue_a.succeed(&ids[1]).await.expect("succeed b");
+
+    let old = localwayback_core::ids::now_ms() - 400 * 24 * 60 * 60 * 1000;
+    db::query(
+        "INSERT INTO audit_log (id, actor, action, target_type, target_id, created_at)
+         VALUES (?, 'test', 'old.action', NULL, NULL, ?)",
+    )
+    .bind(localwayback_core::ids::new_id())
+    .bind(old)
+    .execute(&pool)
+    .await
+    .expect("audit");
+    db::query(
+        "INSERT INTO jobs
+             (id, kind, payload_json, status, run_after, created_at, updated_at)
+         VALUES ('old-job', 'test', '{}', 'succeeded', ?, ?, ?)",
+    )
+    .bind(old)
+    .bind(old)
+    .bind(old)
+    .execute(&pool)
+    .await
+    .expect("old job");
+    let report = retention::sweep(&pool, &config.retention, localwayback_core::ids::now_ms())
+        .await
+        .expect("retention");
+    assert!(report.audit >= 1);
+    assert!(report.jobs >= 1);
+}

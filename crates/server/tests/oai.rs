@@ -184,28 +184,30 @@ async fn only_public_live_items_are_listed_and_gotten() {
     let deleted = ingest(&fixture.state, "hidden-epsilon", "epsilon.txt", b"epsilon").await;
 
     let now = now_ms();
-    sqlx::query("UPDATE items SET visibility = 'private' WHERE id = ?")
+    localwayback_core::db::query("UPDATE items SET visibility = 'private' WHERE id = ?")
         .bind(&private)
         .execute(&fixture.state.pool)
         .await
         .expect("private");
-    sqlx::query("UPDATE items SET visibility = 'unlisted' WHERE id = ?")
+    localwayback_core::db::query("UPDATE items SET visibility = 'unlisted' WHERE id = ?")
         .bind(&unlisted)
         .execute(&fixture.state.pool)
         .await
         .expect("unlisted");
-    sqlx::query("UPDATE items SET embargo_until = ? WHERE id = ?")
+    localwayback_core::db::query("UPDATE items SET embargo_until = ? WHERE id = ?")
         .bind(now + 3_600_000)
         .bind(&embargoed)
         .execute(&fixture.state.pool)
         .await
         .expect("embargo");
-    sqlx::query("UPDATE items SET deleted_at = ?, takedown_notice = 'gone' WHERE id = ?")
-        .bind(now)
-        .bind(&deleted)
-        .execute(&fixture.state.pool)
-        .await
-        .expect("delete");
+    localwayback_core::db::query(
+        "UPDATE items SET deleted_at = ?, takedown_notice = 'gone' WHERE id = ?",
+    )
+    .bind(now)
+    .bind(&deleted)
+    .execute(&fixture.state.pool)
+    .await
+    .expect("delete");
 
     let tag_id = tags::ensure(&fixture.state.pool, "topic", "oai")
         .await
@@ -467,7 +469,7 @@ async fn item_created_at(fixture: &Fixture, title: &str, created_at_iso: &str) -
     .expect("timestamp")
     .unix_timestamp()
         * 1000;
-    sqlx::query("UPDATE items SET created_at = ? WHERE id = ?")
+    localwayback_core::db::query("UPDATE items SET created_at = ? WHERE id = ?")
         .bind(ms)
         .bind(&id)
         .execute(&fixture.state.pool)
@@ -542,7 +544,7 @@ async fn from_and_until_accept_exact_date_times_and_day_only_values() {
 async fn datestamps_are_second_granular_as_identify_advertises() {
     let fixture = fixture().await;
     let id = item_created_at(&fixture, "stamp", "2026-03-01T10:00:00Z").await;
-    sqlx::query("UPDATE items SET created_at = created_at + 123 WHERE id = ?")
+    localwayback_core::db::query("UPDATE items SET created_at = created_at + 123 WHERE id = ?")
         .bind(&id)
         .execute(&fixture.state.pool)
         .await

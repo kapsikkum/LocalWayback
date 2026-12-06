@@ -3,6 +3,22 @@
 All notable changes to LocalWayback are recorded here. Phases follow `PLAN.md`
 §16; the tree stays buildable at every entry.
 
+## Unreleased — PostgreSQL scaling and multi-node roles
+
+### Added
+- PostgreSQL driver through SQLx `Any`; PostgreSQL is the default `database.url`, while `serve --sqlite` keeps the zero-setup single-node path.
+- Separate `migrations/postgres` schema with `BIGINT`, `tsvector` and GIN full-text indexes; `migrations/sqlite` keeps FTS5.
+- PostgreSQL job claims use `FOR UPDATE SKIP LOCKED`; SQLite keeps `BEGIN IMMEDIATE`.
+- `serve --role web|worker|all`: HTTP-only, worker/scheduler-only, or the combined default.
+- Advisory-lock scheduler leadership so only one worker schedules crawls and retention in a multi-node deployment.
+- `[retention]` configuration and batched pruning of terminal jobs and audit history, run by the worker leader.
+- PostgreSQL smoke test in CI, and Compose now starts PostgreSQL by default.
+- NixOS module provisions local PostgreSQL and creates the database and role by default.
+
+### Fixed
+- PostgreSQL boolean columns are stored as `BIGINT` and decoded through `DbBool`; shared SQL uses portable `ON CONFLICT` and `$n` placeholders.
+- PostgreSQL admin stats use `pg_database_size`; PostgreSQL snapshot button explains that `pg_dump` is required.
+
 ## Unreleased — repository browsing, Docker and release polish
 
 ### Added

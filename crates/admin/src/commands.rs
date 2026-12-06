@@ -113,7 +113,7 @@ pub async fn retry_job(state: &AdminState, id: &str) -> Result<JobAction> {
         )));
     }
     let now = now_ms();
-    let result = sqlx::query(
+    let result = localwayback_core::db::query(
         "UPDATE jobs
          SET status = 'queued', attempts = 0, run_after = ?, in_flight_until = NULL,
              locked_by = NULL, locked_at = NULL, last_error = NULL, updated_at = ?
@@ -151,7 +151,7 @@ pub async fn retry_job(state: &AdminState, id: &str) -> Result<JobAction> {
 pub async fn cancel_job(state: &AdminState, id: &str) -> Result<JobAction> {
     state.ensure_enabled()?;
     let current = queries::job(&state.pool, id).await?;
-    let result = sqlx::query(
+    let result = localwayback_core::db::query(
         "UPDATE jobs SET status = 'cancelled', in_flight_until = NULL,
              locked_by = NULL, updated_at = ?
          WHERE id = ? AND status IN ('queued', 'running')",
@@ -203,7 +203,7 @@ async fn set_kind_concurrency(
             changed: false,
         });
     }
-    sqlx::query(
+    localwayback_core::db::query(
         "INSERT INTO job_kind_config (kind, concurrency, updated_at)
          VALUES (?, ?, ?)
          ON CONFLICT (kind) DO UPDATE SET

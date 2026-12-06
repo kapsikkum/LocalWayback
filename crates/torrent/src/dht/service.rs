@@ -10,7 +10,7 @@ use localwayback_core::config::TorrentsConfig;
 use localwayback_core::ids::now_ms;
 use serde::Serialize;
 use serde_json::json;
-use sqlx::SqlitePool;
+use sqlx::AnyPool;
 use tokio_util::sync::CancellationToken;
 use tracing::warn;
 
@@ -46,13 +46,13 @@ pub struct MetadataReport {
 }
 
 pub struct DhtService {
-    pool: SqlitePool,
+    pool: AnyPool,
     torrents: Arc<TorrentService>,
     config: TorrentsConfig,
 }
 
 impl DhtService {
-    pub fn new(pool: SqlitePool, torrents: Arc<TorrentService>, config: TorrentsConfig) -> Self {
+    pub fn new(pool: AnyPool, torrents: Arc<TorrentService>, config: TorrentsConfig) -> Self {
         Self {
             pool,
             torrents,

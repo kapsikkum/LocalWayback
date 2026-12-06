@@ -13,7 +13,7 @@ use localwayback_core::ids::{new_id, now_ms};
 use localwayback_core::repos::{audit, items};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sqlx::SqlitePool;
+use sqlx::AnyPool;
 
 use crate::commands;
 use crate::error::{AdminError, Result};
@@ -124,7 +124,7 @@ pub async fn create(state: &AdminState, request: &NewTakedown) -> Result<Takedow
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(str::to_string);
-    sqlx::query(
+    localwayback_core::db::query(
         "INSERT INTO takedowns
              (id, target_type, target_id, requester, reason, status, notice,
               created_at, updated_at)
@@ -155,18 +155,14 @@ pub async fn create(state: &AdminState, request: &NewTakedown) -> Result<Takedow
     get(&state.pool, &id).await
 }
 
-pub async fn list(
-    pool: &SqlitePool,
-    status: Option<&str>,
-    limit: i64,
-) -> Result<Vec<TakedownRecord>> {
+pub async fn list(pool: &AnyPool, status: Option<&str>, limit: i64) -> Result<Vec<TakedownRecord>> {
     let limit = limit.clamp(1, 500);
     let sql = format!(
         "SELECT {TAKEDOWN_COLUMNS} FROM takedowns
          WHERE (?1 IS NULL OR status = ?1)
          ORDER BY created_at DESC, id DESC LIMIT ?2"
     );
-    let rows = sqlx::query_as::<_, TakedownRecord>(&sql)
+    let rows = localwayback_core::db::query_as::<TakedownRecord>(&sql)
         .bind(status)
         .bind(limit)
         .fetch_all(pool)
@@ -174,9 +170,9 @@ pub async fn list(
     Ok(rows)
 }
 
-pub async fn get(pool: &SqlitePool, id: &str) -> Result<TakedownRecord> {
+pub async fn get(pool: &AnyPool, id: &str) -> Result<TakedownRecord> {
     let sql = format!("SELECT {TAKEDOWN_COLUMNS} FROM takedowns WHERE id = ?");
-    sqlx::query_as::<_, TakedownRecord>(&sql)
+    localwayback_core::db::query_as::<TakedownRecord>(&sql)
         .bind(id)
         .fetch_optional(pool)
         .await?
@@ -184,7 +180,7 @@ pub async fn get(pool: &SqlitePool, id: &str) -> Result<TakedownRecord> {
 }
 
 /// Describe exactly what applying the request would change.
-pub async fn preview(pool: &SqlitePool, id: &str) -> Result<TakedownPreview> {
+pub async fn preview(pool: &AnyPool, id: &str) -> Result<TakedownPreview> {
     let takedown = get(pool, id).await?;
     if takedown.target_type != "item" {
         return Err(AdminError::Invalid(
@@ -198,11 +194,12 @@ pub async fn preview(pool: &SqlitePool, id: &str) -> Result<TakedownPreview> {
     let affected_item_ids = affected_ids(&mut conn, &item).await?;
     let mut derivative_count: i64 = 0;
     for affected in &affected_item_ids {
-        let count: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM item_derivatives WHERE item_id = ?")
-                .bind(affected)
-                .fetch_one(&mut *conn)
-                .await?;
+        let count: i64 = localwayback_core::db::query_scalar(
+            "SELECT COUNT(*) FROM item_derivatives WHERE item_id = ?",
+        )
+        .bind(affected)
+        .fetch_one(&mut *conn)
+        .await?;
         derivative_count += count;
     }
     drop(conn);
@@ -241,12 +238,12 @@ pub async fn preview(pool: &SqlitePool, id: &str) -> Result<TakedownPreview> {
 /// Items a takedown of `item` touches: the target itself plus every live item
 /// whose primary blob is the same object. The target comes first.
 async fn affected_ids(
-    conn: &mut sqlx::SqliteConnection,
+    conn: &mut sqlx::AnyConnection,
     item: &items::ItemRecord,
 ) -> Result<Vec<String>> {
     let mut ids = vec![item.id.clone()];
     if let Some(hash) = &item.primary_blob_hash {
-        let siblings: Vec<String> = sqlx::query_scalar(
+        let siblings: Vec<String> = localwayback_core::db::query_scalar(
             "SELECT id FROM items
              WHERE primary_blob_hash = ? AND deleted_at IS NULL AND id <> ?
              ORDER BY created_at, id",
@@ -296,7 +293,7 @@ pub async fn apply(state: &AdminState, id: &str, notice: Option<&str>) -> Result
     let mut tx = state.pool.begin().await?;
     let affected = affected_ids(&mut tx, &item).await?;
     for affected_id in &affected {
-        sqlx::query(
+        localwayback_core::db::query(
             "UPDATE items
              SET deleted_at = COALESCE(deleted_at, ?), takedown_notice = ?, updated_at = ?
              WHERE id = ?",
@@ -327,7 +324,7 @@ pub async fn apply(state: &AdminState, id: &str, notice: Option<&str>) -> Result
         "metadata_retained": true,
         "notice": notice,
     });
-    let updated = sqlx::query(
+    let updated = localwayback_core::db::query(
         "UPDATE takedowns
          SET status = 'applied', notice = ?, action_json = ?, applied_at = ?,
              decided_at = ?, decided_by = ?, updated_at = ?
@@ -399,7 +396,7 @@ pub async fn apply(state: &AdminState, id: &str, notice: Option<&str>) -> Result
 
 /// Hashes that ingest refuses because a takedown removed their payload.
 pub async fn list_blocked(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     limit: i64,
 ) -> Result<Vec<localwayback_core::repos::blocked_blobs::BlockedBlob>> {
     Ok(localwayback_core::repos::blocked_blobs::list(pool, limit).await?)
@@ -457,7 +454,7 @@ pub async fn reject(state: &AdminState, id: &str, reason: &str) -> Result<Takedo
         )));
     }
     let now = now_ms();
-    let updated = sqlx::query(
+    let updated = localwayback_core::db::query(
         "UPDATE takedowns
          SET status = 'rejected', resolution = ?, decided_at = ?, decided_by = ?,
              updated_at = ?

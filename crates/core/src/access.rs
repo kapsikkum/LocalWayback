@@ -137,7 +137,7 @@ mod tests {
             metadata_json: None,
             visibility: visibility.to_string(),
             embargo_until: embargo,
-            pinned: false,
+            pinned: crate::db::DbBool(false),
             version_of: None,
             created_at: 0,
             updated_at: 0,

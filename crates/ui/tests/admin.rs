@@ -554,10 +554,11 @@ async fn users_page_is_real_and_forms_create_tokens_and_set_visibility() {
     .await;
     assert_eq!(status, StatusCode::SEE_OTHER);
 
-    let id: String = sqlx::query_scalar("SELECT id FROM users WHERE username = 'archivist'")
-        .fetch_one(&env.state.pool)
-        .await
-        .expect("created user");
+    let id: String =
+        localwayback_core::db::query_scalar("SELECT id FROM users WHERE username = 'archivist'")
+            .fetch_one(&env.state.pool)
+            .await
+            .expect("created user");
     let (status, body, _) = get(&app, &format!("/admin/users?user={id}")).await;
     assert_eq!(status, StatusCode::OK);
     assert!(body.contains("archivist"));
@@ -575,12 +576,13 @@ async fn users_page_is_real_and_forms_create_tokens_and_set_visibility() {
     assert!(body.contains("lwb_"), "raw token is shown once");
     assert!(body.contains("Copy this value now"));
 
-    let token_id: String =
-        sqlx::query_scalar("SELECT id FROM api_tokens WHERE user_id = ? AND name = 'nightly'")
-            .bind(&id)
-            .fetch_one(&env.state.pool)
-            .await
-            .expect("token row");
+    let token_id: String = localwayback_core::db::query_scalar(
+        "SELECT id FROM api_tokens WHERE user_id = ? AND name = 'nightly'",
+    )
+    .bind(&id)
+    .fetch_one(&env.state.pool)
+    .await
+    .expect("token row");
     let (status, _) = post_form(
         &app,
         &format!("/admin/users/{id}/tokens/{token_id}/delete"),
@@ -624,10 +626,11 @@ async fn failed_admin_forms_render_the_console_with_a_way_back() {
     )
     .await;
     assert_eq!(status, StatusCode::SEE_OTHER);
-    let id: String = sqlx::query_scalar("SELECT id FROM users WHERE username = 'onlyadmin'")
-        .fetch_one(&env.state.pool)
-        .await
-        .expect("created user");
+    let id: String =
+        localwayback_core::db::query_scalar("SELECT id FROM users WHERE username = 'onlyadmin'")
+            .fetch_one(&env.state.pool)
+            .await
+            .expect("created user");
 
     let (status, body) = post_form_body(
         &app,

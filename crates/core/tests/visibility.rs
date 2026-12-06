@@ -4,9 +4,9 @@ use localwayback_core::config::DatabaseConfig;
 use localwayback_core::repos::items::{self, ItemFilter, NewItem};
 use localwayback_core::repos::{collections, tags};
 use localwayback_core::{Access, db, search};
-use sqlx::SqlitePool;
+use sqlx::AnyPool;
 
-async fn pool() -> (tempfile::TempDir, SqlitePool) {
+async fn pool() -> (tempfile::TempDir, AnyPool) {
     let dir = tempfile::tempdir().expect("tempdir");
     let pool = db::connect(&DatabaseConfig {
         url: format!("sqlite://{}", dir.path().join("t.db").display()),
@@ -29,7 +29,7 @@ struct Seed {
 
 /// Six items that all match the search term `needle`, share the tag
 /// `topic:t` and sit in one collection.
-async fn seed(pool: &SqlitePool) -> (Seed, String) {
+async fn seed(pool: &AnyPool) -> (Seed, String) {
     let collection = collections::create(pool, "all", "All", None, None)
         .await
         .expect("collection");
@@ -55,13 +55,13 @@ async fn seed(pool: &SqlitePool) -> (Seed, String) {
             .expect("collect");
         ids.push(id);
     }
-    sqlx::query("UPDATE items SET embargo_until = ? WHERE id = ?")
+    localwayback_core::db::query("UPDATE items SET embargo_until = ? WHERE id = ?")
         .bind(now + 3_600_000)
         .bind(&ids[2])
         .execute(pool)
         .await
         .expect("embargo future");
-    sqlx::query("UPDATE items SET embargo_until = ? WHERE id = ?")
+    localwayback_core::db::query("UPDATE items SET embargo_until = ? WHERE id = ?")
         .bind(now - 3_600_000)
         .bind(&ids[3])
         .execute(pool)
@@ -83,7 +83,7 @@ async fn seed(pool: &SqlitePool) -> (Seed, String) {
     )
 }
 
-async fn readable(pool: &SqlitePool, id: &str, access: Access) -> bool {
+async fn readable(pool: &AnyPool, id: &str, access: Access) -> bool {
     items::get_visible(pool, id, access)
         .await
         .expect("get_visible")
@@ -281,14 +281,14 @@ async fn blob_siblings_listing_respects_visibility() {
     let (_dir, pool) = pool().await;
     let (seed, _) = seed(&pool).await;
     // `find_by_blob_visible` needs a blob row to attach to.
-    sqlx::query(
+    localwayback_core::db::query(
         "INSERT INTO blobs (blake3_hex, sha256_hex, size_bytes, created_at)
          VALUES ('b3', 's2', 10, 0)",
     )
     .execute(&pool)
     .await
     .expect("blob");
-    sqlx::query("UPDATE items SET primary_blob_hash = 'b3' WHERE id IN (?, ?)")
+    localwayback_core::db::query("UPDATE items SET primary_blob_hash = 'b3' WHERE id IN (?, ?)")
         .bind(&seed.public)
         .bind(&seed.private)
         .execute(&pool)
@@ -316,7 +316,7 @@ async fn sql_clause_and_row_predicate_agree() {
                 let mut item = NewItem::new("row", "upload", "upload");
                 item.visibility = visibility.to_string();
                 let id = items::insert(&pool, &item).await.expect("insert");
-                sqlx::query("UPDATE items SET embargo_until = ? WHERE id = ?")
+                localwayback_core::db::query("UPDATE items SET embargo_until = ? WHERE id = ?")
                     .bind(embargo)
                     .bind(&id)
                     .execute(&pool)
@@ -332,7 +332,7 @@ async fn sql_clause_and_row_predicate_agree() {
                             "SELECT COUNT(*) FROM items WHERE id = ? AND {}",
                             access.item_clause_at("", listed, now)
                         );
-                        let by_sql: i64 = sqlx::query_scalar(&sql)
+                        let by_sql: i64 = localwayback_core::db::query_scalar(&sql)
                             .bind(&id)
                             .fetch_one(&pool)
                             .await
@@ -360,7 +360,7 @@ async fn private_collection_is_hidden_from_public_lists() {
     let id = collections::create(&pool, "secret", "Secret", None, None)
         .await
         .expect("collection");
-    sqlx::query("UPDATE collections SET visibility = 'private' WHERE id = ?")
+    localwayback_core::db::query("UPDATE collections SET visibility = 'private' WHERE id = ?")
         .bind(&id)
         .execute(&pool)
         .await

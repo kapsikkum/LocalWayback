@@ -6,6 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use localwayback_core::db::QueryBuilder;
 use localwayback_core::ids::now_ms;
 use localwayback_core::jobs::{JobQueue, JobRecord};
 use localwayback_core::repos::blobs::{self, BlobRecord};
@@ -16,10 +17,11 @@ use localwayback_core::repos::replicas::{self, ReplicaRecord};
 use localwayback_core::repos::tiers::{self, TierRecord};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sqlx::{QueryBuilder, Sqlite, SqlitePool};
+use sqlx::AnyPool;
 
 use crate::error::{AdminError, Result};
 use crate::state::AdminState;
+use localwayback_core::db::DbBool;
 
 const JOB_COLUMNS: &str = "id, kind, payload_json, status, priority, attempts,
      max_attempts, run_after, in_flight_until, locked_by, locked_at, progress_json,
@@ -103,7 +105,7 @@ pub struct JobPage {
 }
 
 pub async fn list_jobs(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     filter: &JobFilter,
     cursor: Option<&str>,
     limit: i64,
@@ -111,7 +113,7 @@ pub async fn list_jobs(
     let limit = limit.clamp(1, 200);
     let decode = cursor.map(decode_cursor).transpose()?;
 
-    let mut query = QueryBuilder::<Sqlite>::new("SELECT ");
+    let mut query = QueryBuilder::new("SELECT ");
     query.push(JOB_COLUMNS);
     query.push(" FROM jobs WHERE 1 = 1");
     if let Some(status) = filter.status.as_deref().filter(|value| !value.is_empty()) {
@@ -151,9 +153,9 @@ pub async fn list_jobs(
     })
 }
 
-pub async fn job(pool: &SqlitePool, id: &str) -> Result<JobRecord> {
+pub async fn job(pool: &AnyPool, id: &str) -> Result<JobRecord> {
     let sql = format!("SELECT {JOB_COLUMNS} FROM jobs WHERE id = ?");
-    sqlx::query_as::<_, JobRecord>(&sql)
+    localwayback_core::db::query_as::<JobRecord>(&sql)
         .bind(id)
         .fetch_optional(pool)
         .await?
@@ -179,7 +181,7 @@ pub struct JobDetail {
     pub timings: JobTimings,
 }
 
-pub async fn job_detail(pool: &SqlitePool, id: &str) -> Result<JobDetail> {
+pub async fn job_detail(pool: &AnyPool, id: &str) -> Result<JobDetail> {
     let record = job(pool, id).await?;
     let payload: Value = serde_json::from_str(&record.payload_json)
         .unwrap_or_else(|_| Value::String(record.payload_json.clone()));
@@ -207,29 +209,32 @@ pub struct JobCount {
     pub count: i64,
 }
 
-pub async fn job_counts(pool: &SqlitePool) -> Result<Vec<JobCount>> {
-    let rows: Vec<(String, i64)> =
-        sqlx::query_as("SELECT status, COUNT(*) FROM jobs GROUP BY status ORDER BY status")
-            .fetch_all(pool)
-            .await?;
+pub async fn job_counts(pool: &AnyPool) -> Result<Vec<JobCount>> {
+    let rows: Vec<(String, i64)> = localwayback_core::db::query_as(
+        "SELECT status, COUNT(*) FROM jobs GROUP BY status ORDER BY status",
+    )
+    .fetch_all(pool)
+    .await?;
     Ok(rows
         .into_iter()
         .map(|(status, count)| JobCount { status, count })
         .collect())
 }
 
-pub async fn job_count(pool: &SqlitePool, status: &str) -> Result<i64> {
-    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM jobs WHERE status = ?")
-        .bind(status)
-        .fetch_one(pool)
-        .await?;
+pub async fn job_count(pool: &AnyPool, status: &str) -> Result<i64> {
+    let count: i64 =
+        localwayback_core::db::query_scalar("SELECT COUNT(*) FROM jobs WHERE status = ?")
+            .bind(status)
+            .fetch_one(pool)
+            .await?;
     Ok(count)
 }
 
-pub async fn job_kinds(pool: &SqlitePool) -> Result<Vec<String>> {
-    let rows: Vec<(String,)> = sqlx::query_as("SELECT DISTINCT kind FROM jobs ORDER BY kind")
-        .fetch_all(pool)
-        .await?;
+pub async fn job_kinds(pool: &AnyPool) -> Result<Vec<String>> {
+    let rows: Vec<(String,)> =
+        localwayback_core::db::query_as("SELECT DISTINCT kind FROM jobs ORDER BY kind")
+            .fetch_all(pool)
+            .await?;
     Ok(rows.into_iter().map(|(kind,)| kind).collect())
 }
 
@@ -240,11 +245,12 @@ pub struct JobKindState {
     pub updated_at: Option<i64>,
 }
 
-pub async fn job_kind_states(pool: &SqlitePool) -> Result<Vec<JobKindState>> {
-    let rows: Vec<(String, i64, i64)> =
-        sqlx::query_as("SELECT kind, concurrency, updated_at FROM job_kind_config ORDER BY kind")
-            .fetch_all(pool)
-            .await?;
+pub async fn job_kind_states(pool: &AnyPool) -> Result<Vec<JobKindState>> {
+    let rows: Vec<(String, i64, i64)> = localwayback_core::db::query_as(
+        "SELECT kind, concurrency, updated_at FROM job_kind_config ORDER BY kind",
+    )
+    .fetch_all(pool)
+    .await?;
     Ok(rows
         .into_iter()
         .map(|(kind, concurrency, updated_at)| JobKindState {
@@ -256,12 +262,13 @@ pub async fn job_kind_states(pool: &SqlitePool) -> Result<Vec<JobKindState>> {
 }
 
 /// Knobs exposed by the UI for pausing a kind.
-pub async fn job_kind_state(pool: &SqlitePool, kind: &str) -> Result<Option<JobKindState>> {
-    let row: Option<(String, i64, i64)> =
-        sqlx::query_as("SELECT kind, concurrency, updated_at FROM job_kind_config WHERE kind = ?")
-            .bind(kind)
-            .fetch_optional(pool)
-            .await?;
+pub async fn job_kind_state(pool: &AnyPool, kind: &str) -> Result<Option<JobKindState>> {
+    let row: Option<(String, i64, i64)> = localwayback_core::db::query_as(
+        "SELECT kind, concurrency, updated_at FROM job_kind_config WHERE kind = ?",
+    )
+    .bind(kind)
+    .fetch_optional(pool)
+    .await?;
     Ok(row.map(|(kind, concurrency, updated_at)| JobKindState {
         kind,
         concurrency,
@@ -270,9 +277,9 @@ pub async fn job_kind_state(pool: &SqlitePool, kind: &str) -> Result<Option<JobK
 }
 
 /// Paused kinds are a convenience view over `job_kind_config`.
-pub async fn paused_kinds(pool: &SqlitePool) -> Result<BTreeSet<String>> {
+pub async fn paused_kinds(pool: &AnyPool) -> Result<BTreeSet<String>> {
     let rows: Vec<(String,)> =
-        sqlx::query_as("SELECT kind FROM job_kind_config WHERE concurrency = 0")
+        localwayback_core::db::query_as("SELECT kind FROM job_kind_config WHERE concurrency = 0")
             .fetch_all(pool)
             .await?;
     Ok(rows.into_iter().map(|(kind,)| kind).collect())
@@ -334,7 +341,7 @@ pub fn parse_time_ms(value: &str) -> Result<i64> {
 }
 
 pub async fn audit_log(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     filter: &AuditFilter,
     cursor: Option<&str>,
     limit: i64,
@@ -348,7 +355,7 @@ pub async fn audit_log(
         .map(parse_time_ms)
         .transpose()?;
 
-    let mut query = QueryBuilder::<Sqlite>::new(
+    let mut query = QueryBuilder::new(
         "SELECT id, actor, action, target_type, target_id, detail_json, ip, created_at
          FROM audit_log WHERE 1 = 1",
     );
@@ -393,7 +400,7 @@ pub async fn audit_log(
         None
     };
 
-    let mut count_query = QueryBuilder::<Sqlite>::new("SELECT COUNT(*) FROM audit_log WHERE 1 = 1");
+    let mut count_query = QueryBuilder::new("SELECT COUNT(*) FROM audit_log WHERE 1 = 1");
     if let Some(actor) = filter.actor.as_deref().filter(|value| !value.is_empty()) {
         count_query.push(" AND actor = ").push_bind(actor);
     }
@@ -431,7 +438,7 @@ pub struct DoctorRun {
     pub id: String,
     pub started_at: i64,
     pub finished_at: Option<i64>,
-    pub fix: bool,
+    pub fix: DbBool,
     pub tier_count: i64,
     pub db_replicas: i64,
     pub storage_files: i64,
@@ -459,11 +466,12 @@ pub struct IntegritySummary {
     pub last_doctor: Option<DoctorRun>,
 }
 
-pub async fn integrity_summary(pool: &SqlitePool) -> Result<IntegritySummary> {
-    let state_rows: Vec<(String, i64)> =
-        sqlx::query_as("SELECT state, COUNT(*) FROM blob_replicas GROUP BY state ORDER BY state")
-            .fetch_all(pool)
-            .await?;
+pub async fn integrity_summary(pool: &AnyPool) -> Result<IntegritySummary> {
+    let state_rows: Vec<(String, i64)> = localwayback_core::db::query_as(
+        "SELECT state, COUNT(*) FROM blob_replicas GROUP BY state ORDER BY state",
+    )
+    .fetch_all(pool)
+    .await?;
     let mut present = 0;
     let mut corrupt = 0;
     let mut missing = 0;
@@ -478,7 +486,7 @@ pub async fn integrity_summary(pool: &SqlitePool) -> Result<IntegritySummary> {
         replica_states.push(ReplicaStateCount { state, count });
     }
 
-    let last_scrub = sqlx::query_as::<_, JobRecord>(&format!(
+    let last_scrub = localwayback_core::db::query_as::<JobRecord>(&format!(
         "SELECT {JOB_COLUMNS} FROM jobs WHERE kind = 'scrub_blobs'
          ORDER BY created_at DESC, id DESC LIMIT 1"
     ))
@@ -501,8 +509,8 @@ pub async fn integrity_summary(pool: &SqlitePool) -> Result<IntegritySummary> {
     })
 }
 
-pub async fn latest_doctor_run(pool: &SqlitePool) -> Result<Option<DoctorRun>> {
-    let row = sqlx::query_as::<_, DoctorRun>(
+pub async fn latest_doctor_run(pool: &AnyPool) -> Result<Option<DoctorRun>> {
+    let row = localwayback_core::db::query_as::<DoctorRun>(
         "SELECT id, started_at, finished_at, fix, tier_count, db_replicas,
                 storage_files, missing_in_storage, adopted, mismatched, orphans,
                 quarantined, still_missing, errors, details_json, last_error
@@ -513,7 +521,7 @@ pub async fn latest_doctor_run(pool: &SqlitePool) -> Result<Option<DoctorRun>> {
     Ok(row)
 }
 
-pub async fn quarantined(pool: &SqlitePool, limit: i64) -> Result<Vec<QuarantineRecord>> {
+pub async fn quarantined(pool: &AnyPool, limit: i64) -> Result<Vec<QuarantineRecord>> {
     quarantine::open(pool, limit.clamp(1, 500))
         .await
         .map_err(Into::into)
@@ -532,8 +540,8 @@ pub struct TrashEntry {
     pub purged_at: Option<i64>,
 }
 
-pub async fn trash_entries(pool: &SqlitePool, limit: i64) -> Result<Vec<TrashEntry>> {
-    let rows = sqlx::query_as::<_, TrashEntry>(
+pub async fn trash_entries(pool: &AnyPool, limit: i64) -> Result<Vec<TrashEntry>> {
+    let rows = localwayback_core::db::query_as::<TrashEntry>(
         "SELECT id, blob_hash, tier, backend_key, trash_key, size_bytes,
                 trashed_at, expires_at, purged_at
          FROM trash WHERE purged_at IS NULL
@@ -545,10 +553,11 @@ pub async fn trash_entries(pool: &SqlitePool, limit: i64) -> Result<Vec<TrashEnt
     Ok(rows)
 }
 
-pub async fn trash_pending_count(pool: &SqlitePool) -> Result<i64> {
-    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM trash WHERE purged_at IS NULL")
-        .fetch_one(pool)
-        .await?;
+pub async fn trash_pending_count(pool: &AnyPool) -> Result<i64> {
+    let count: i64 =
+        localwayback_core::db::query_scalar("SELECT COUNT(*) FROM trash WHERE purged_at IS NULL")
+            .fetch_one(pool)
+            .await?;
     Ok(count)
 }
 
@@ -562,8 +571,8 @@ pub struct ProblemReplica {
     pub size_bytes: Option<i64>,
 }
 
-pub async fn problem_replicas(pool: &SqlitePool, limit: i64) -> Result<Vec<ProblemReplica>> {
-    let rows = sqlx::query_as::<_, ProblemReplica>(
+pub async fn problem_replicas(pool: &AnyPool, limit: i64) -> Result<Vec<ProblemReplica>> {
+    let rows = localwayback_core::db::query_as::<ProblemReplica>(
         "SELECT r.blob_hash, r.tier, r.state, r.last_error, r.updated_at,
                 COALESCE(r.bytes_on_disk, b.size_bytes) AS size_bytes
          FROM blob_replicas r JOIN blobs b ON b.blake3_hex = r.blob_hash
@@ -594,7 +603,7 @@ pub struct BlobDetail {
 }
 
 /// Resolve a full BLAKE3 hash, a unique prefix, or the `latest` alias.
-pub async fn resolve_blob(pool: &SqlitePool, hash: &str) -> Result<BlobRecord> {
+pub async fn resolve_blob(pool: &AnyPool, hash: &str) -> Result<BlobRecord> {
     let trimmed = hash.trim();
     if trimmed.is_empty() {
         return Err(AdminError::Invalid(
@@ -602,7 +611,7 @@ pub async fn resolve_blob(pool: &SqlitePool, hash: &str) -> Result<BlobRecord> {
         ));
     }
     if trimmed == "latest" {
-        let row = sqlx::query_as::<_, BlobRecord>(
+        let row = localwayback_core::db::query_as::<BlobRecord>(
             "SELECT blake3_hex, sha256_hex, size_bytes, mime, media_kind, format_id,
                     created_at, last_accessed_at, refcount_derived
              FROM blobs ORDER BY created_at DESC, blake3_hex DESC LIMIT 1",
@@ -621,7 +630,7 @@ pub async fn resolve_blob(pool: &SqlitePool, hash: &str) -> Result<BlobRecord> {
             "blob hash must be 4..64 hex characters".to_string(),
         ));
     }
-    let rows = sqlx::query_as::<_, BlobRecord>(
+    let rows = localwayback_core::db::query_as::<BlobRecord>(
         "SELECT blake3_hex, sha256_hex, size_bytes, mime, media_kind, format_id,
                 created_at, last_accessed_at, refcount_derived
          FROM blobs WHERE blake3_hex LIKE ? ORDER BY created_at DESC LIMIT 2",
@@ -641,7 +650,7 @@ pub async fn resolve_blob(pool: &SqlitePool, hash: &str) -> Result<BlobRecord> {
     }
 }
 
-pub async fn blob_detail(pool: &SqlitePool, hash: &str) -> Result<BlobDetail> {
+pub async fn blob_detail(pool: &AnyPool, hash: &str) -> Result<BlobDetail> {
     let blob = resolve_blob(pool, hash).await?;
     let replicas = replicas::list_for_blob(pool, &blob.blake3_hex).await?;
     let present_replicas = replica_present_count(pool, &blob.blake3_hex).await?;
@@ -662,8 +671,8 @@ pub async fn blob_detail(pool: &SqlitePool, hash: &str) -> Result<BlobDetail> {
     })
 }
 
-async fn replica_present_count(pool: &SqlitePool, hash: &str) -> Result<i64> {
-    let count: i64 = sqlx::query_scalar(
+async fn replica_present_count(pool: &AnyPool, hash: &str) -> Result<i64> {
+    let count: i64 = localwayback_core::db::query_scalar(
         "SELECT COUNT(*) FROM blob_replicas WHERE blob_hash = ? AND state = 'present'",
     )
     .bind(hash)
@@ -681,8 +690,8 @@ pub struct RecentBlob {
     pub created_at: i64,
 }
 
-pub async fn recent_blobs(pool: &SqlitePool, limit: i64) -> Result<Vec<RecentBlob>> {
-    let rows = sqlx::query_as::<_, RecentBlob>(
+pub async fn recent_blobs(pool: &AnyPool, limit: i64) -> Result<Vec<RecentBlob>> {
+    let rows = localwayback_core::db::query_as::<RecentBlob>(
         "SELECT blake3_hex, size_bytes, mime, media_kind, created_at
          FROM blobs ORDER BY created_at DESC, blake3_hex DESC LIMIT ?",
     )
@@ -767,7 +776,7 @@ pub async fn storage_overview(state: &AdminState) -> Result<StorageOverview> {
     Ok(StorageOverview { tiers, last_probe })
 }
 
-pub async fn tier_rows(pool: &SqlitePool) -> Result<Vec<TierStorage>> {
+pub async fn tier_rows(pool: &AnyPool) -> Result<Vec<TierStorage>> {
     let rows = tiers::list(pool).await?;
     let states = replica_state_counts_by_tier(pool).await?;
     let mut out = Vec::with_capacity(rows.len());
@@ -789,8 +798,8 @@ fn tier_storage(
         backend_type: row.backend_type.clone(),
         role: row.role.clone(),
         priority: row.priority,
-        writable: row.writable,
-        readable: row.readable,
+        writable: *row.writable,
+        readable: *row.readable,
         used_bytes,
         max_bytes: row.max_bytes,
         high_watermark_pct: row.high_watermark_pct,
@@ -801,16 +810,16 @@ fn tier_storage(
 }
 
 /// Per-tier used bytes from present replica bookkeeping.
-pub async fn tier_used_bytes(pool: &SqlitePool, tier: &str) -> Result<i64> {
+pub async fn tier_used_bytes(pool: &AnyPool, tier: &str) -> Result<i64> {
     replicas::tier_used_bytes(pool, tier)
         .await
         .map_err(Into::into)
 }
 
 pub async fn replica_state_counts_by_tier(
-    pool: &SqlitePool,
+    pool: &AnyPool,
 ) -> Result<BTreeMap<String, Vec<ReplicaStateCount>>> {
-    let rows: Vec<(String, String, i64)> = sqlx::query_as(
+    let rows: Vec<(String, String, i64)> = localwayback_core::db::query_as(
         "SELECT tier, state, COUNT(*) FROM blob_replicas
          GROUP BY tier, state ORDER BY tier, state",
     )
@@ -826,14 +835,14 @@ pub async fn replica_state_counts_by_tier(
 }
 
 pub async fn record_tier_probe(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     tier: &str,
     checked_at: i64,
     healthy: bool,
     latency_ms: i64,
     error: Option<&str>,
 ) -> Result<()> {
-    sqlx::query(
+    localwayback_core::db::query(
         "INSERT INTO tier_probes (tier, checked_at, healthy, latency_ms, error)
          VALUES (?, ?, ?, ?, ?)
          ON CONFLICT (tier) DO UPDATE SET
@@ -844,7 +853,7 @@ pub async fn record_tier_probe(
     )
     .bind(tier)
     .bind(checked_at)
-    .bind(healthy)
+    .bind(DbBool(healthy))
     .bind(latency_ms)
     .bind(error)
     .execute(pool)
@@ -852,8 +861,8 @@ pub async fn record_tier_probe(
     Ok(())
 }
 
-pub async fn tier_probe(pool: &SqlitePool, tier: &str) -> Result<Option<TierProbe>> {
-    let row: Option<(i64, bool, i64, Option<String>)> = sqlx::query_as(
+pub async fn tier_probe(pool: &AnyPool, tier: &str) -> Result<Option<TierProbe>> {
+    let row: Option<(i64, DbBool, i64, Option<String>)> = localwayback_core::db::query_as(
         "SELECT checked_at, healthy, latency_ms, error FROM tier_probes WHERE tier = ?",
     )
     .bind(tier)
@@ -862,22 +871,23 @@ pub async fn tier_probe(pool: &SqlitePool, tier: &str) -> Result<Option<TierProb
     Ok(
         row.map(|(checked_at, healthy, latency_ms, error)| TierProbe {
             checked_at,
-            healthy,
+            healthy: healthy.0,
             latency_ms,
             error,
         }),
     )
 }
 
-pub async fn latest_tier_probe(pool: &SqlitePool) -> Result<Option<i64>> {
-    let row: Option<i64> = sqlx::query_scalar("SELECT MAX(checked_at) FROM tier_probes")
-        .fetch_one(pool)
-        .await?;
+pub async fn latest_tier_probe(pool: &AnyPool) -> Result<Option<i64>> {
+    let row: Option<i64> =
+        localwayback_core::db::query_scalar("SELECT MAX(checked_at) FROM tier_probes")
+            .fetch_one(pool)
+            .await?;
     Ok(row)
 }
 
 /// Fill used bytes for a single tier view (queries above sum replicas lazily).
-pub async fn fill_tier_usage(pool: &SqlitePool, tier: &mut TierStorage) -> Result<()> {
+pub async fn fill_tier_usage(pool: &AnyPool, tier: &mut TierStorage) -> Result<()> {
     tier.used_bytes = replicas::tier_used_bytes(pool, &tier.name).await?;
     Ok(())
 }
@@ -937,29 +947,38 @@ pub async fn stats(state: &AdminState) -> Result<Stats> {
 }
 
 /// Database file size in bytes (SQLite `page_count * page_size`).
-pub async fn database_bytes(pool: &SqlitePool) -> Result<i64> {
-    let pages: i64 = sqlx::query_scalar("PRAGMA page_count")
+pub async fn database_bytes(pool: &AnyPool) -> Result<i64> {
+    if localwayback_core::db::is_postgres() {
+        return Ok(localwayback_core::db::query_scalar(
+            "SELECT pg_database_size(current_database())",
+        )
+        .fetch_one(pool)
+        .await?);
+    }
+    let pages: i64 = localwayback_core::db::query_scalar("PRAGMA page_count")
         .fetch_one(pool)
         .await?;
-    let size: i64 = sqlx::query_scalar("PRAGMA page_size")
+    let size: i64 = localwayback_core::db::query_scalar("PRAGMA page_size")
         .fetch_one(pool)
         .await?;
     Ok(pages.saturating_mul(size))
 }
 
-pub async fn instance_id(pool: &SqlitePool) -> Result<Option<String>> {
-    let value: Option<String> =
-        sqlx::query_scalar("SELECT value FROM schema_meta WHERE key = 'instance_id'")
-            .fetch_optional(pool)
-            .await?;
+pub async fn instance_id(pool: &AnyPool) -> Result<Option<String>> {
+    let value: Option<String> = localwayback_core::db::query_scalar(
+        "SELECT value FROM schema_meta WHERE key = 'instance_id'",
+    )
+    .fetch_optional(pool)
+    .await?;
     Ok(value)
 }
 
 /// Queue stats for the overview cards.
-pub async fn waiting_jobs(pool: &SqlitePool) -> Result<i64> {
-    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM jobs WHERE status = 'queued'")
-        .fetch_one(pool)
-        .await?;
+pub async fn waiting_jobs(pool: &AnyPool) -> Result<i64> {
+    let count: i64 =
+        localwayback_core::db::query_scalar("SELECT COUNT(*) FROM jobs WHERE status = 'queued'")
+            .fetch_one(pool)
+            .await?;
     Ok(count)
 }
 
@@ -972,7 +991,7 @@ pub fn queue_present(state: &AdminState) -> Option<&Arc<JobQueue>> {
 
 /// Parity sets with their recorded shard count. No bytes are read: this is the
 /// list view, not a verification.
-pub async fn parity_sets(pool: &SqlitePool, limit: i64) -> Result<Vec<ParitySetSummary>> {
+pub async fn parity_sets(pool: &AnyPool, limit: i64) -> Result<Vec<ParitySetSummary>> {
     Ok(parity::list_with_counts(pool, limit).await?)
 }
 

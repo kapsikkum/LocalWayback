@@ -1,7 +1,7 @@
 //! Tags: namespaced (`year:1998`) or plain.
 
 use serde::Serialize;
-use sqlx::{SqliteConnection, SqlitePool};
+use sqlx::{AnyConnection, AnyPool};
 
 use crate::access::Access;
 use crate::error::Result;
@@ -15,10 +15,10 @@ pub struct TagRecord {
 }
 
 /// Return the id of a tag, creating it if needed.
-pub async fn ensure(pool: &SqlitePool, namespace: &str, value: &str) -> Result<String> {
+pub async fn ensure(pool: &AnyPool, namespace: &str, value: &str) -> Result<String> {
     // Cheap read first; the insert is race-safe via the unique constraint.
     if let Some(id) =
-        sqlx::query_scalar::<_, String>("SELECT id FROM tags WHERE namespace = ? AND value = ?")
+        crate::db::query_scalar::<String>("SELECT id FROM tags WHERE namespace = ? AND value = ?")
             .bind(namespace)
             .bind(value)
             .fetch_optional(pool)
@@ -28,7 +28,7 @@ pub async fn ensure(pool: &SqlitePool, namespace: &str, value: &str) -> Result<S
     }
 
     let id = new_id();
-    sqlx::query(
+    crate::db::query(
         "INSERT INTO tags (id, namespace, value) VALUES (?, ?, ?)
          ON CONFLICT (namespace, value) DO NOTHING",
     )
@@ -38,11 +38,12 @@ pub async fn ensure(pool: &SqlitePool, namespace: &str, value: &str) -> Result<S
     .execute(pool)
     .await?;
 
-    let id: String = sqlx::query_scalar("SELECT id FROM tags WHERE namespace = ? AND value = ?")
-        .bind(namespace)
-        .bind(value)
-        .fetch_one(pool)
-        .await?;
+    let id: String =
+        crate::db::query_scalar("SELECT id FROM tags WHERE namespace = ? AND value = ?")
+            .bind(namespace)
+            .bind(value)
+            .fetch_one(pool)
+            .await?;
     Ok(id)
 }
 
@@ -54,8 +55,8 @@ pub fn split_tag(tag: &str) -> (&str, &str) {
     }
 }
 
-pub async fn attach_item(pool: &SqlitePool, item_id: &str, tag_id: &str) -> Result<()> {
-    sqlx::query(
+pub async fn attach_item(pool: &AnyPool, item_id: &str, tag_id: &str) -> Result<()> {
+    crate::db::query(
         "INSERT INTO item_tags (item_id, tag_id) VALUES (?, ?)
          ON CONFLICT (item_id, tag_id) DO NOTHING",
     )
@@ -66,13 +67,9 @@ pub async fn attach_item(pool: &SqlitePool, item_id: &str, tag_id: &str) -> Resu
     Ok(())
 }
 
-pub async fn ensure_tx(
-    conn: &mut SqliteConnection,
-    namespace: &str,
-    value: &str,
-) -> Result<String> {
+pub async fn ensure_tx(conn: &mut AnyConnection, namespace: &str, value: &str) -> Result<String> {
     if let Some(id) =
-        sqlx::query_scalar::<_, String>("SELECT id FROM tags WHERE namespace = ? AND value = ?")
+        crate::db::query_scalar::<String>("SELECT id FROM tags WHERE namespace = ? AND value = ?")
             .bind(namespace)
             .bind(value)
             .fetch_optional(&mut *conn)
@@ -81,7 +78,7 @@ pub async fn ensure_tx(
         return Ok(id);
     }
     let id = new_id();
-    sqlx::query(
+    crate::db::query(
         "INSERT INTO tags (id, namespace, value) VALUES (?, ?, ?)
          ON CONFLICT (namespace, value) DO NOTHING",
     )
@@ -90,20 +87,17 @@ pub async fn ensure_tx(
     .bind(value)
     .execute(&mut *conn)
     .await?;
-    let id: String = sqlx::query_scalar("SELECT id FROM tags WHERE namespace = ? AND value = ?")
-        .bind(namespace)
-        .bind(value)
-        .fetch_one(&mut *conn)
-        .await?;
+    let id: String =
+        crate::db::query_scalar("SELECT id FROM tags WHERE namespace = ? AND value = ?")
+            .bind(namespace)
+            .bind(value)
+            .fetch_one(&mut *conn)
+            .await?;
     Ok(id)
 }
 
-pub async fn attach_item_tx(
-    conn: &mut SqliteConnection,
-    item_id: &str,
-    tag_id: &str,
-) -> Result<()> {
-    sqlx::query(
+pub async fn attach_item_tx(conn: &mut AnyConnection, item_id: &str, tag_id: &str) -> Result<()> {
+    crate::db::query(
         "INSERT INTO item_tags (item_id, tag_id) VALUES (?, ?)
          ON CONFLICT (item_id, tag_id) DO NOTHING",
     )
@@ -115,15 +109,15 @@ pub async fn attach_item_tx(
 }
 
 /// Attach a `namespace:value` tag string to an item.
-pub async fn tag_item(pool: &SqlitePool, item_id: &str, tag: &str) -> Result<String> {
+pub async fn tag_item(pool: &AnyPool, item_id: &str, tag: &str) -> Result<String> {
     let (namespace, value) = split_tag(tag);
     let tag_id = ensure(pool, namespace, value).await?;
     attach_item(pool, item_id, &tag_id).await?;
     Ok(tag_id)
 }
 
-pub async fn for_item(pool: &SqlitePool, item_id: &str) -> Result<Vec<TagRecord>> {
-    let rows = sqlx::query_as::<_, TagRecord>(
+pub async fn for_item(pool: &AnyPool, item_id: &str) -> Result<Vec<TagRecord>> {
+    let rows = crate::db::query_as::<TagRecord>(
         "SELECT t.id, t.namespace, t.value
          FROM tags t JOIN item_tags it ON it.tag_id = t.id
          WHERE it.item_id = ?
@@ -137,11 +131,11 @@ pub async fn for_item(pool: &SqlitePool, item_id: &str) -> Result<Vec<TagRecord>
 
 /// Look up one tag by its `namespace:value` form.
 pub async fn get_by_name(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     namespace: &str,
     value: &str,
 ) -> Result<Option<TagRecord>> {
-    let row = sqlx::query_as::<_, TagRecord>(
+    let row = crate::db::query_as::<TagRecord>(
         "SELECT id, namespace, value FROM tags WHERE namespace = ? AND value = ?",
     )
     .bind(namespace)
@@ -151,8 +145,8 @@ pub async fn get_by_name(
     Ok(row)
 }
 
-pub async fn count(pool: &SqlitePool) -> Result<i64> {
-    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM tags")
+pub async fn count(pool: &AnyPool) -> Result<i64> {
+    let count: i64 = crate::db::query_scalar("SELECT COUNT(*) FROM tags")
         .fetch_one(pool)
         .await?;
     Ok(count)
@@ -167,7 +161,7 @@ pub struct TagCount {
 
 /// Tags ordered by usage, optionally restricted to one namespace.
 pub async fn list_with_counts(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     namespace: Option<&str>,
     limit: i64,
     access: Access,
@@ -192,7 +186,7 @@ pub async fn list_with_counts(
          LIMIT ?",
         access.item_clause("i", true)
     );
-    let rows = sqlx::query_as::<_, TagCount>(&sql)
+    let rows = crate::db::query_as::<TagCount>(&sql)
         .bind(namespace)
         .bind(namespace)
         .bind(limit.clamp(1, 1000))
@@ -203,7 +197,7 @@ pub async fn list_with_counts(
 
 /// Number of live items carrying a tag.
 pub async fn item_count(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     namespace: &str,
     value: &str,
     access: Access,
@@ -215,7 +209,7 @@ pub async fn item_count(
          WHERE t.namespace = ? AND t.value = ?",
         access.item_clause("i", true)
     );
-    let count: i64 = sqlx::query_scalar(&sql)
+    let count: i64 = crate::db::query_scalar(&sql)
         .bind(namespace)
         .bind(value)
         .fetch_one(pool)
@@ -225,7 +219,7 @@ pub async fn item_count(
 
 /// Tags that appear on items also carrying `namespace:value`.
 pub async fn co_occurring(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     namespace: &str,
     value: &str,
     limit: i64,
@@ -244,7 +238,7 @@ pub async fn co_occurring(
          LIMIT ?",
         access.item_clause("i", true)
     );
-    let rows = sqlx::query_as::<_, TagCount>(&sql)
+    let rows = crate::db::query_as::<TagCount>(&sql)
         .bind(namespace)
         .bind(value)
         .bind(limit.clamp(1, 100))
@@ -253,16 +247,16 @@ pub async fn co_occurring(
     Ok(rows)
 }
 
-pub async fn namespaces(pool: &SqlitePool) -> Result<Vec<String>> {
+pub async fn namespaces(pool: &AnyPool) -> Result<Vec<String>> {
     let rows: Vec<String> =
-        sqlx::query_scalar("SELECT DISTINCT namespace FROM tags ORDER BY namespace")
+        crate::db::query_scalar("SELECT DISTINCT namespace FROM tags ORDER BY namespace")
             .fetch_all(pool)
             .await?;
     Ok(rows)
 }
 
-pub async fn detach_item(pool: &SqlitePool, item_id: &str, tag_id: &str) -> Result<()> {
-    sqlx::query("DELETE FROM item_tags WHERE item_id = ? AND tag_id = ?")
+pub async fn detach_item(pool: &AnyPool, item_id: &str, tag_id: &str) -> Result<()> {
+    crate::db::query("DELETE FROM item_tags WHERE item_id = ? AND tag_id = ?")
         .bind(item_id)
         .bind(tag_id)
         .execute(pool)
@@ -271,9 +265,9 @@ pub async fn detach_item(pool: &SqlitePool, item_id: &str, tag_id: &str) -> Resu
 }
 
 /// Remove a `namespace:value` tag from an item.
-pub async fn untag_item(pool: &SqlitePool, item_id: &str, tag: &str) -> Result<bool> {
+pub async fn untag_item(pool: &AnyPool, item_id: &str, tag: &str) -> Result<bool> {
     let (namespace, value) = split_tag(tag);
-    let result = sqlx::query(
+    let result = crate::db::query(
         "DELETE FROM item_tags
          WHERE item_id = ?
            AND tag_id IN (SELECT id FROM tags WHERE namespace = ? AND value = ?)",

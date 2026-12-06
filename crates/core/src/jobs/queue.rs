@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use serde_json::Value;
-use sqlx::{Sqlite, SqlitePool};
+use sqlx::{Any, AnyPool};
 
 use crate::domain::JobStatus;
 use crate::error::{CoreError, Result};
@@ -18,13 +18,13 @@ const JOB_COLUMNS: &str = "id, kind, payload_json, status, priority, attempts,
 
 /// Queue handle. `owner` identifies this process/worker in `locked_by`.
 pub struct JobQueue {
-    pool: SqlitePool,
+    pool: AnyPool,
     owner: String,
     default_lease: Duration,
 }
 
 impl JobQueue {
-    pub fn new(pool: SqlitePool, owner: impl Into<String>, default_lease: Duration) -> Self {
+    pub fn new(pool: AnyPool, owner: impl Into<String>, default_lease: Duration) -> Self {
         Self {
             pool,
             owner: owner.into(),
@@ -32,7 +32,7 @@ impl JobQueue {
         }
     }
 
-    pub fn pool(&self) -> &SqlitePool {
+    pub fn pool(&self) -> &AnyPool {
         &self.pool
     }
 
@@ -72,7 +72,7 @@ impl JobQueue {
         let payload_json = serde_json::to_string(payload)?;
         let id = new_id();
         let now = now_ms();
-        sqlx::query(
+        crate::db::query(
             "INSERT INTO jobs
                  (id, kind, payload_json, status, priority, attempts, max_attempts,
                   run_after, progress_json, last_error, parent_job_id, created_at, updated_at)
@@ -94,7 +94,7 @@ impl JobQueue {
 
     pub async fn get(&self, id: &str) -> Result<Option<JobRecord>> {
         let sql = format!("SELECT {JOB_COLUMNS} FROM jobs WHERE id = ?");
-        let row = sqlx::query_as::<_, JobRecord>(&sql)
+        let row = crate::db::query_as::<JobRecord>(&sql)
             .bind(id)
             .fetch_optional(&self.pool)
             .await?;
@@ -114,31 +114,103 @@ impl JobQueue {
         let lease_ms = i64::try_from(self.default_lease.as_millis()).unwrap_or(i64::MAX);
         let lease_until = now.saturating_add(lease_ms);
 
+        if crate::db::is_postgres() {
+            return self
+                .claim_postgres(kind, per_kind_limit as i64, now, lease_until)
+                .await;
+        }
+
         let mut conn = self.pool.acquire().await?;
-        sqlx::query("BEGIN IMMEDIATE").execute(&mut *conn).await?;
+        crate::db::query("BEGIN IMMEDIATE")
+            .execute(&mut *conn)
+            .await?;
 
         let outcome = self
             .claim_inner(&mut conn, kind, per_kind_limit as i64, now, lease_until)
             .await;
 
         match outcome {
-            Ok(job) => match sqlx::query("COMMIT").execute(&mut *conn).await {
+            Ok(job) => match crate::db::query("COMMIT").execute(&mut *conn).await {
                 Ok(_) => Ok(job),
                 Err(err) => {
-                    let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
+                    let _ = crate::db::query("ROLLBACK").execute(&mut *conn).await;
                     Err(err.into())
                 }
             },
             Err(err) => {
-                let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
+                let _ = crate::db::query("ROLLBACK").execute(&mut *conn).await;
                 Err(err)
             }
         }
     }
 
+    async fn claim_postgres(
+        &self,
+        kind: &str,
+        per_kind_limit: i64,
+        now: i64,
+        lease_until: i64,
+    ) -> Result<Option<JobRecord>> {
+        let mut tx = self.pool.begin().await?;
+        let sql = format!(
+            "SELECT {JOB_COLUMNS} FROM jobs
+             WHERE status = 'queued'
+               AND kind = ?
+               AND run_after <= ?
+               AND NOT EXISTS (
+                   SELECT 1 FROM job_kind_config paused
+                   WHERE paused.kind = jobs.kind AND paused.concurrency = 0
+               )
+               AND (SELECT COUNT(*) FROM jobs running
+                    WHERE running.status = 'running' AND running.kind = jobs.kind) < ?
+             ORDER BY priority DESC, run_after ASC, created_at ASC, id ASC
+             LIMIT 1
+             FOR UPDATE SKIP LOCKED"
+        );
+        let selected = crate::db::query_as::<JobRecord>(&sql)
+            .bind(kind)
+            .bind(now)
+            .bind(per_kind_limit)
+            .fetch_optional(&mut *tx)
+            .await?;
+
+        let Some(mut job) = selected else {
+            tx.commit().await?;
+            return Ok(None);
+        };
+
+        let updated = crate::db::query(
+            "UPDATE jobs
+             SET status = 'running', attempts = attempts + 1, locked_by = ?,
+                 locked_at = ?, in_flight_until = ?, updated_at = ?
+             WHERE id = ? AND status = 'queued'",
+        )
+        .bind(&self.owner)
+        .bind(now)
+        .bind(lease_until)
+        .bind(now)
+        .bind(&job.id)
+        .execute(&mut *tx)
+        .await?;
+
+        if updated.rows_affected() != 1 {
+            tx.rollback().await?;
+            return Ok(None);
+        }
+        tx.commit().await?;
+
+        job.status = JobStatus::Running.as_str().to_string();
+        job.attempts += 1;
+        job.locked_by = Some(self.owner.clone());
+        job.locked_at = Some(now);
+        job.in_flight_until = Some(lease_until);
+        job.updated_at = now;
+        Ok(Some(job))
+    }
+
     async fn claim_inner(
         &self,
-        conn: &mut sqlx::pool::PoolConnection<Sqlite>,
+        conn: &mut sqlx::pool::PoolConnection<Any>,
         kind: &str,
         per_kind_limit: i64,
         now: i64,
@@ -158,7 +230,7 @@ impl JobQueue {
              ORDER BY priority DESC, run_after ASC, created_at ASC, id ASC
              LIMIT 1"
         );
-        let selected = sqlx::query_as::<_, JobRecord>(&sql)
+        let selected = crate::db::query_as::<JobRecord>(&sql)
             .bind(kind)
             .bind(now)
             .bind(per_kind_limit)
@@ -169,7 +241,7 @@ impl JobQueue {
             return Ok(None);
         };
 
-        let updated = sqlx::query(
+        let updated = crate::db::query(
             "UPDATE jobs
              SET status = 'running', attempts = attempts + 1, locked_by = ?,
                  locked_at = ?, in_flight_until = ?, updated_at = ?
@@ -200,7 +272,7 @@ impl JobQueue {
     pub async fn heartbeat(&self, id: &str) -> Result<bool> {
         let now = now_ms();
         let lease_ms = i64::try_from(self.default_lease.as_millis()).unwrap_or(i64::MAX);
-        let result = sqlx::query(
+        let result = crate::db::query(
             "UPDATE jobs SET in_flight_until = ?, updated_at = ?
              WHERE id = ? AND status = 'running' AND locked_by = ?",
         )
@@ -214,7 +286,7 @@ impl JobQueue {
     }
 
     pub async fn succeed(&self, id: &str) -> Result<()> {
-        sqlx::query(
+        crate::db::query(
             "UPDATE jobs
              SET status = 'succeeded', in_flight_until = NULL, locked_by = NULL,
                  last_error = NULL, updated_at = ?
@@ -229,7 +301,7 @@ impl JobQueue {
 
     /// Permanently fail a job.
     pub async fn fail(&self, id: &str, error: &str) -> Result<()> {
-        sqlx::query(
+        crate::db::query(
             "UPDATE jobs
              SET status = 'failed', in_flight_until = NULL, locked_by = NULL,
                  last_error = ?, updated_at = ?
@@ -249,7 +321,7 @@ impl JobQueue {
     pub async fn reschedule(&self, job: &JobRecord, error: &str, delay: Duration) -> Result<bool> {
         let now = now_ms();
         if job.attempts >= job.max_attempts {
-            sqlx::query(
+            crate::db::query(
                 "UPDATE jobs
                  SET status = 'dead', in_flight_until = NULL, locked_by = NULL,
                      last_error = ?, updated_at = ?
@@ -264,7 +336,7 @@ impl JobQueue {
         }
 
         let delay_ms = i64::try_from(delay.as_millis()).unwrap_or(i64::MAX);
-        sqlx::query(
+        crate::db::query(
             "UPDATE jobs
              SET status = 'queued', in_flight_until = NULL, locked_by = NULL,
                  run_after = ?, last_error = ?, updated_at = ?
@@ -281,7 +353,7 @@ impl JobQueue {
 
     /// Request cancellation. Running handlers observe it through their token.
     pub async fn cancel(&self, id: &str) -> Result<bool> {
-        let result = sqlx::query(
+        let result = crate::db::query(
             "UPDATE jobs SET status = 'cancelled', in_flight_until = NULL,
                  locked_by = NULL, updated_at = ?
              WHERE id = ? AND status IN ('queued', 'running')",
@@ -300,7 +372,7 @@ impl JobQueue {
     pub async fn reclaim_expired(&self) -> Result<u64> {
         let now = now_ms();
 
-        let dead = sqlx::query(
+        let dead = crate::db::query(
             "UPDATE jobs
              SET status = 'dead', in_flight_until = NULL, locked_by = NULL,
                  last_error = 'lease expired after final attempt', updated_at = ?
@@ -314,7 +386,7 @@ impl JobQueue {
         .await?
         .rows_affected();
 
-        let requeued = sqlx::query(
+        let requeued = crate::db::query(
             "UPDATE jobs
              SET status = 'queued', in_flight_until = NULL, locked_by = NULL,
                  last_error = 'lease expired; worker presumed dead', updated_at = ?
@@ -333,7 +405,7 @@ impl JobQueue {
     /// Throttled progress update for a running job we own.
     pub async fn update_progress(&self, id: &str, progress: &Value) -> Result<()> {
         let json = serde_json::to_string(progress)?;
-        sqlx::query(
+        crate::db::query(
             "UPDATE jobs SET progress_json = ?, updated_at = ?
              WHERE id = ? AND status = 'running' AND locked_by = ?",
         )
@@ -347,26 +419,28 @@ impl JobQueue {
     }
 
     pub async fn count_running(&self, kind: &str) -> Result<i64> {
-        let count: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM jobs WHERE status = 'running' AND kind = ?")
-                .bind(kind)
-                .fetch_one(&self.pool)
-                .await?;
+        let count: i64 = crate::db::query_scalar(
+            "SELECT COUNT(*) FROM jobs WHERE status = 'running' AND kind = ?",
+        )
+        .bind(kind)
+        .fetch_one(&self.pool)
+        .await?;
         Ok(count)
     }
 
     pub async fn stats(&self) -> Result<Vec<(String, i64)>> {
-        let rows: Vec<(String, i64)> =
-            sqlx::query_as("SELECT status, COUNT(*) FROM jobs GROUP BY status ORDER BY status")
-                .fetch_all(&self.pool)
-                .await?;
+        let rows: Vec<(String, i64)> = crate::db::query_as(
+            "SELECT status, COUNT(*) FROM jobs GROUP BY status ORDER BY status",
+        )
+        .fetch_all(&self.pool)
+        .await?;
         Ok(rows)
     }
 
     pub async fn list(&self, limit: i64) -> Result<Vec<JobRecord>> {
         let sql =
             format!("SELECT {JOB_COLUMNS} FROM jobs ORDER BY created_at DESC, id DESC LIMIT ?");
-        let rows = sqlx::query_as::<_, JobRecord>(&sql)
+        let rows = crate::db::query_as::<JobRecord>(&sql)
             .bind(limit)
             .fetch_all(&self.pool)
             .await?;
@@ -414,7 +488,7 @@ mod tests {
         assert!(queue.claim("demo", 1).await.expect("claim").is_none());
 
         // Force the lease to be expired.
-        sqlx::query("UPDATE jobs SET in_flight_until = ? WHERE id = ?")
+        crate::db::query("UPDATE jobs SET in_flight_until = ? WHERE id = ?")
             .bind(now_ms() - 1_000)
             .bind(&id)
             .execute(queue.pool())

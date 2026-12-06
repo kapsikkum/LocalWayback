@@ -568,6 +568,7 @@ async fn items_collections_tags_crud_and_cursor_pagination() {
             .expect("item")
             .expect("exists")
             .pinned
+            .0
     );
 
     let (status, _) = harness
@@ -689,7 +690,7 @@ async fn upload_sweep_expires_stale_sessions() {
         )
         .await
         .expect("append");
-    sqlx::query("UPDATE uploads SET expires_at = ? WHERE id = ?")
+    localwayback_core::db::query("UPDATE uploads SET expires_at = ? WHERE id = ?")
         .bind(now_ms() - 1_000)
         .bind(&created.upload_id)
         .execute(&harness.env.pool)

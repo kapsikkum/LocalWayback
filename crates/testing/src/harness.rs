@@ -16,7 +16,7 @@ use localwayback_storage::backend::{BlobReader, StorageBackend};
 use localwayback_storage::integrity::{Digests, DualHasher};
 use localwayback_storage::jobs::register_storage_jobs;
 use localwayback_storage::router::PlacementReceipt;
-use sqlx::SqlitePool;
+use sqlx::AnyPool;
 use tempfile::TempDir;
 use tokio::io::{AsyncRead, ReadBuf};
 
@@ -24,7 +24,7 @@ use tokio::io::{AsyncRead, ReadBuf};
 pub struct TestEnv {
     pub dir: TempDir,
     pub config: Config,
-    pub pool: SqlitePool,
+    pub pool: AnyPool,
     pub queue: Arc<JobQueue>,
     pub router: Arc<StorageRouter>,
     pub registry: Arc<JobRegistry>,
@@ -252,7 +252,7 @@ pub async fn drain_counted(mut reader: BlobReader) -> (Digests, u64, u64) {
 /// Build a router over explicit backends (fault wrappers, observers).
 pub async fn router_with_backends(
     config: &Config,
-    pool: SqlitePool,
+    pool: AnyPool,
     queue: Arc<JobQueue>,
     backends: Vec<(String, Arc<dyn StorageBackend>)>,
 ) -> Arc<StorageRouter> {

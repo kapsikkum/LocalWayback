@@ -1,6 +1,6 @@
 //! Append-only audit log.
 
-use sqlx::{SqliteConnection, SqlitePool};
+use sqlx::{AnyConnection, AnyPool};
 
 use crate::error::Result;
 use crate::ids::{new_id, now_ms};
@@ -19,7 +19,7 @@ pub struct AuditRecord {
 
 /// Append an audit entry. Callers must never include secrets in `detail_json`.
 pub async fn append(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     actor: &str,
     action: &str,
     target_type: Option<&str>,
@@ -43,7 +43,7 @@ pub async fn append(
 /// Append an audit entry on an open connection or transaction, so a state
 /// change and its audit row commit together.
 pub async fn append_tx(
-    conn: &mut SqliteConnection,
+    conn: &mut AnyConnection,
     actor: &str,
     action: &str,
     target_type: Option<&str>,
@@ -52,7 +52,7 @@ pub async fn append_tx(
     ip: Option<&str>,
 ) -> Result<String> {
     let id = new_id();
-    sqlx::query(
+    crate::db::query(
         "INSERT INTO audit_log
              (id, actor, action, target_type, target_id, detail_json, ip, created_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
@@ -70,8 +70,8 @@ pub async fn append_tx(
     Ok(id)
 }
 
-pub async fn recent(pool: &SqlitePool, limit: i64) -> Result<Vec<AuditRecord>> {
-    let rows = sqlx::query_as::<_, AuditRecord>(
+pub async fn recent(pool: &AnyPool, limit: i64) -> Result<Vec<AuditRecord>> {
+    let rows = crate::db::query_as::<AuditRecord>(
         "SELECT id, actor, action, target_type, target_id, detail_json, ip, created_at
          FROM audit_log ORDER BY created_at DESC, id DESC LIMIT ?",
     )
@@ -82,11 +82,11 @@ pub async fn recent(pool: &SqlitePool, limit: i64) -> Result<Vec<AuditRecord>> {
 }
 
 pub async fn for_target(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     target_type: &str,
     target_id: &str,
 ) -> Result<Vec<AuditRecord>> {
-    let rows = sqlx::query_as::<_, AuditRecord>(
+    let rows = crate::db::query_as::<AuditRecord>(
         "SELECT id, actor, action, target_type, target_id, detail_json, ip, created_at
          FROM audit_log WHERE target_type = ? AND target_id = ?
          ORDER BY created_at DESC, id DESC",

@@ -510,7 +510,7 @@ async fn search(
                             query: row.query.clone(),
                             filter_summary: filter_summary(&filters),
                             run_href: format!("/search?saved={}", row.id),
-                            has_feed: row.has_feed_token,
+                            has_feed: *row.has_feed_token,
                         }
                     })
                     .collect();

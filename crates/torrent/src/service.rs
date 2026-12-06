@@ -14,7 +14,7 @@ use localwayback_core::repos::audit;
 use localwayback_ingest::{IngestRequest, IngestService};
 use localwayback_storage::BlobReader;
 use serde_json::json;
-use sqlx::SqlitePool;
+use sqlx::AnyPool;
 
 use crate::error::{Result, TorrentError};
 use crate::magnet::{MagnetMetadata, parse_magnet};
@@ -27,13 +27,13 @@ use crate::repo::{self, NewTorrent};
 const ACTOR: &str = "torrent";
 
 pub struct TorrentService {
-    pool: SqlitePool,
+    pool: AnyPool,
     ingest: Arc<IngestService>,
     client: reqwest::Client,
 }
 
 impl TorrentService {
-    pub fn new(pool: SqlitePool, ingest: Arc<IngestService>) -> Self {
+    pub fn new(pool: AnyPool, ingest: Arc<IngestService>) -> Self {
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(60))
             .user_agent(concat!("LocalWayback/", env!("CARGO_PKG_VERSION")))
@@ -46,7 +46,7 @@ impl TorrentService {
         }
     }
 
-    pub fn pool(&self) -> &SqlitePool {
+    pub fn pool(&self) -> &AnyPool {
         &self.pool
     }
 

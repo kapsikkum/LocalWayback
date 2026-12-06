@@ -23,7 +23,7 @@ use tower::ServiceExt;
 
 struct Env {
     _dir: TempDir,
-    pool: sqlx::SqlitePool,
+    pool: sqlx::AnyPool,
     state: Arc<AdminState>,
     data_dir: std::path::PathBuf,
 }

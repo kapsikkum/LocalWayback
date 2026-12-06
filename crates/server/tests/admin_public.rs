@@ -24,7 +24,7 @@ use tower::ServiceExt;
 
 struct Env {
     _dir: TempDir,
-    pool: sqlx::SqlitePool,
+    pool: sqlx::AnyPool,
     app: Router,
 }
 
@@ -107,7 +107,7 @@ async fn request(
     (status, String::from_utf8_lossy(&bytes).to_string())
 }
 
-async fn seed_item(pool: &sqlx::SqlitePool, data: &[u8], title: &str) -> String {
+async fn seed_item(pool: &sqlx::AnyPool, data: &[u8], title: &str) -> String {
     let hash = blake3::hash(data).to_hex().to_string();
     let sha256 = hex::encode(sha2::Sha256::digest(data));
     let now = localwayback_core::ids::now_ms();

@@ -190,7 +190,7 @@ async fn session_expires_and_logout_invalidates() {
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(json_body(response).await["authenticated"], true);
 
-    sqlx::query("UPDATE sessions SET expires_at = 1")
+    localwayback_core::db::query("UPDATE sessions SET expires_at = 1")
         .execute(&fixture.state.pool)
         .await
         .expect("expire");

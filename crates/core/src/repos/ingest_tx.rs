@@ -1,6 +1,6 @@
 //! Multi-table ingest transactions.
 
-use sqlx::SqlitePool;
+use sqlx::AnyPool;
 
 use crate::error::Result;
 use crate::ids::now_ms;
@@ -26,7 +26,7 @@ pub struct IngestRows<'a> {
 ///
 /// File placement has already happened before this call; if the transaction
 /// fails, the caller can treat the placed objects as orphans for `doctor`.
-pub async fn persist(pool: &SqlitePool, rows: &IngestRows<'_>) -> Result<String> {
+pub async fn persist(pool: &AnyPool, rows: &IngestRows<'_>) -> Result<String> {
     let now = now_ms();
     let mut tx = pool.begin().await?;
 
@@ -48,7 +48,7 @@ pub async fn persist(pool: &SqlitePool, rows: &IngestRows<'_>) -> Result<String>
     }
 
     if let Some(upload_id) = rows.upload_id {
-        let updated = sqlx::query(
+        let updated = crate::db::query(
             "UPDATE uploads
              SET state = 'complete', item_id = ?, error = NULL, updated_at = ?
              WHERE id = ? AND state = 'completing'",

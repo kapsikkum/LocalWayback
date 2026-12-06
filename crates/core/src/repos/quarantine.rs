@@ -1,7 +1,7 @@
 //! Quarantine records for objects that cannot be adopted or trusted.
 
 use serde::Serialize;
-use sqlx::SqlitePool;
+use sqlx::AnyPool;
 
 use crate::error::Result;
 use crate::ids::new_id;
@@ -24,7 +24,7 @@ const QUARANTINE_COLUMNS: &str = "id, tier, backend_key, quarantine_key, reason,
 
 #[allow(clippy::too_many_arguments)]
 pub async fn insert(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     tier: &str,
     backend_key: &str,
     quarantine_key: &str,
@@ -33,7 +33,7 @@ pub async fn insert(
     now: i64,
 ) -> Result<String> {
     let id = new_id();
-    sqlx::query(
+    crate::db::query(
         "INSERT INTO quarantine
              (id, tier, backend_key, quarantine_key, reason, size_bytes, created_at)
          VALUES (?, ?, ?, ?, ?, ?, ?)",
@@ -50,29 +50,29 @@ pub async fn insert(
     Ok(id)
 }
 
-pub async fn open(pool: &SqlitePool, limit: i64) -> Result<Vec<QuarantineRecord>> {
+pub async fn open(pool: &AnyPool, limit: i64) -> Result<Vec<QuarantineRecord>> {
     let sql = format!(
         "SELECT {QUARANTINE_COLUMNS} FROM quarantine
          WHERE resolved_at IS NULL ORDER BY created_at ASC LIMIT ?"
     );
-    let rows = sqlx::query_as::<_, QuarantineRecord>(&sql)
+    let rows = crate::db::query_as::<QuarantineRecord>(&sql)
         .bind(limit)
         .fetch_all(pool)
         .await?;
     Ok(rows)
 }
 
-pub async fn count_open(pool: &SqlitePool) -> Result<i64> {
+pub async fn count_open(pool: &AnyPool) -> Result<i64> {
     let count: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM quarantine WHERE resolved_at IS NULL")
+        crate::db::query_scalar("SELECT COUNT(*) FROM quarantine WHERE resolved_at IS NULL")
             .fetch_one(pool)
             .await?;
     Ok(count)
 }
 
-pub async fn get(pool: &SqlitePool, id: &str) -> Result<Option<QuarantineRecord>> {
+pub async fn get(pool: &AnyPool, id: &str) -> Result<Option<QuarantineRecord>> {
     let sql = format!("SELECT {QUARANTINE_COLUMNS} FROM quarantine WHERE id = ?");
-    let row = sqlx::query_as::<_, QuarantineRecord>(&sql)
+    let row = crate::db::query_as::<QuarantineRecord>(&sql)
         .bind(id)
         .fetch_optional(pool)
         .await?;
@@ -80,8 +80,8 @@ pub async fn get(pool: &SqlitePool, id: &str) -> Result<Option<QuarantineRecord>
 }
 
 /// Close a quarantine entry. `action` is `adopt` or `purge`.
-pub async fn resolve(pool: &SqlitePool, id: &str, action: &str, now: i64) -> Result<bool> {
-    let result = sqlx::query(
+pub async fn resolve(pool: &AnyPool, id: &str, action: &str, now: i64) -> Result<bool> {
+    let result = crate::db::query(
         "UPDATE quarantine SET resolved_at = ?, action = ?
          WHERE id = ? AND resolved_at IS NULL",
     )

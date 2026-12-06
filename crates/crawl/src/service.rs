@@ -21,7 +21,7 @@ use futures::stream::{self, StreamExt};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use sqlx::SqlitePool;
+use sqlx::AnyPool;
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 use url::Url;
@@ -313,7 +313,7 @@ struct CookieJar {
 }
 
 pub struct CrawlService {
-    pool: SqlitePool,
+    pool: AnyPool,
     config: Arc<Config>,
     ingest: Option<Arc<IngestService>>,
     data_dir: PathBuf,
@@ -328,7 +328,7 @@ pub struct CrawlService {
 
 impl CrawlService {
     pub fn new(
-        pool: SqlitePool,
+        pool: AnyPool,
         config: Arc<Config>,
         ingest: Option<Arc<IngestService>>,
         data_dir: PathBuf,
@@ -1922,7 +1922,7 @@ impl CrawlService {
                 new.warc_length = Some(capture.warc_length);
                 // The response body lives inside the WARC record, so these
                 // bytes are replayable even without a separate payload blob.
-                new.payload_present = true;
+                new.payload_present = localwayback_core::db::DbBool(true);
                 new.record_type = Some(capture.record_type.clone());
                 new.source_ref = Some(format!("crawl:{run_id}"));
                 new.provenance_json = Some(

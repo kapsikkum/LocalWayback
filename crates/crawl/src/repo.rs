@@ -4,7 +4,7 @@
 //! inline. `claim_batch` runs in one `BEGIN IMMEDIATE` transaction: two
 //! processes cannot hand the same frontier row to two fetchers.
 
-use sqlx::SqlitePool;
+use sqlx::AnyPool;
 
 use localwayback_core::Result as CoreResult;
 use localwayback_core::ids::{new_id, now_ms};
@@ -14,6 +14,7 @@ use crate::model::{
     CrawlCounters, CrawlRun, FrontierEntry, FrontierState, HostState, RunStatus, Seed, SeedKind,
     UrlState,
 };
+use localwayback_core::db::DbBool;
 
 // ---------------------------------------------------------------- seeds
 
@@ -35,8 +36,8 @@ struct SeedRow {
     entry_json: String,
     scope_json: String,
     schedule_cron: Option<String>,
-    enabled: bool,
-    paused: bool,
+    enabled: DbBool,
+    paused: DbBool,
     created_at: i64,
     updated_at: i64,
     last_run_at: Option<i64>,
@@ -54,8 +55,8 @@ impl TryFrom<SeedRow> for Seed {
             entry_json: row.entry_json,
             scope_json: row.scope_json,
             schedule_cron: row.schedule_cron,
-            enabled: row.enabled,
-            paused: row.paused,
+            enabled: *row.enabled,
+            paused: *row.paused,
             created_at: row.created_at,
             updated_at: row.updated_at,
             last_run_at: row.last_run_at,
@@ -67,10 +68,10 @@ impl TryFrom<SeedRow> for Seed {
 const SEED_COLUMNS: &str = "id, name, kind, entry_json, scope_json, schedule_cron, enabled, \
      paused, created_at, updated_at, last_run_at, last_run_id";
 
-pub async fn insert_seed(pool: &SqlitePool, insert: &SeedInsert) -> CoreResult<String> {
+pub async fn insert_seed(pool: &AnyPool, insert: &SeedInsert) -> CoreResult<String> {
     let id = new_id();
     let now = now_ms();
-    sqlx::query(
+    localwayback_core::db::query(
         "INSERT INTO web_seeds
              (id, name, kind, entry_json, scope_json, schedule_cron, enabled, paused,
               created_at, updated_at)
@@ -82,7 +83,7 @@ pub async fn insert_seed(pool: &SqlitePool, insert: &SeedInsert) -> CoreResult<S
     .bind(&insert.entry_json)
     .bind(&insert.scope_json)
     .bind(&insert.schedule_cron)
-    .bind(insert.enabled)
+    .bind(DbBool(insert.enabled))
     .bind(now)
     .bind(now)
     .execute(pool)
@@ -90,55 +91,61 @@ pub async fn insert_seed(pool: &SqlitePool, insert: &SeedInsert) -> CoreResult<S
     Ok(id)
 }
 
-pub async fn get_seed(pool: &SqlitePool, id: &str) -> Result<Option<Seed>> {
+pub async fn get_seed(pool: &AnyPool, id: &str) -> Result<Option<Seed>> {
     let sql = format!("SELECT {SEED_COLUMNS} FROM web_seeds WHERE id = ?");
-    let row = sqlx::query_as::<_, SeedRow>(&sql)
+    let row = localwayback_core::db::query_as::<SeedRow>(&sql)
         .bind(id)
         .fetch_optional(pool)
         .await?;
     row.map(Seed::try_from).transpose()
 }
 
-pub async fn list_seeds(pool: &SqlitePool) -> CoreResult<Vec<Seed>> {
+pub async fn list_seeds(pool: &AnyPool) -> CoreResult<Vec<Seed>> {
     let sql = format!("SELECT {SEED_COLUMNS} FROM web_seeds ORDER BY created_at ASC, id ASC");
-    let rows = sqlx::query_as::<_, SeedRow>(&sql).fetch_all(pool).await?;
+    let rows = localwayback_core::db::query_as::<SeedRow>(&sql)
+        .fetch_all(pool)
+        .await?;
     Ok(rows
         .into_iter()
         .filter_map(|row| Seed::try_from(row).ok())
         .collect())
 }
 
-pub async fn set_seed_paused(pool: &SqlitePool, id: &str, paused: bool) -> CoreResult<bool> {
-    let result = sqlx::query("UPDATE web_seeds SET paused = ?, updated_at = ? WHERE id = ?")
-        .bind(paused)
-        .bind(now_ms())
-        .bind(id)
-        .execute(pool)
-        .await?;
+pub async fn set_seed_paused(pool: &AnyPool, id: &str, paused: bool) -> CoreResult<bool> {
+    let result = localwayback_core::db::query(
+        "UPDATE web_seeds SET paused = ?, updated_at = ? WHERE id = ?",
+    )
+    .bind(DbBool(paused))
+    .bind(now_ms())
+    .bind(id)
+    .execute(pool)
+    .await?;
     Ok(result.rows_affected() == 1)
 }
 
-pub async fn set_seed_enabled(pool: &SqlitePool, id: &str, enabled: bool) -> CoreResult<bool> {
-    let result = sqlx::query("UPDATE web_seeds SET enabled = ?, updated_at = ? WHERE id = ?")
-        .bind(enabled)
-        .bind(now_ms())
-        .bind(id)
-        .execute(pool)
-        .await?;
+pub async fn set_seed_enabled(pool: &AnyPool, id: &str, enabled: bool) -> CoreResult<bool> {
+    let result = localwayback_core::db::query(
+        "UPDATE web_seeds SET enabled = ?, updated_at = ? WHERE id = ?",
+    )
+    .bind(DbBool(enabled))
+    .bind(now_ms())
+    .bind(id)
+    .execute(pool)
+    .await?;
     Ok(result.rows_affected() == 1)
 }
 
-pub async fn set_seed_last_run(pool: &SqlitePool, id: &str, run_id: &str) -> CoreResult<()> {
+pub async fn set_seed_last_run(pool: &AnyPool, id: &str, run_id: &str) -> CoreResult<()> {
     set_seed_last_run_at(pool, id, run_id, now_ms()).await
 }
 
 pub async fn set_seed_last_run_at(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     id: &str,
     run_id: &str,
     at: i64,
 ) -> CoreResult<()> {
-    sqlx::query(
+    localwayback_core::db::query(
         "UPDATE web_seeds SET last_run_at = ?, last_run_id = ?, updated_at = ? WHERE id = ?",
     )
     .bind(at)
@@ -152,12 +159,12 @@ pub async fn set_seed_last_run_at(
 
 /// Set a seed's schedule, and optionally replace its scope (watch promotion).
 pub async fn set_seed_watch(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     id: &str,
     schedule_cron: &str,
     scope_json: Option<&str>,
 ) -> CoreResult<bool> {
-    let result = sqlx::query(
+    let result = localwayback_core::db::query(
         "UPDATE web_seeds SET schedule_cron = ?, scope_json = COALESCE(?, scope_json),
              updated_at = ? WHERE id = ?",
     )
@@ -170,13 +177,13 @@ pub async fn set_seed_watch(
     Ok(result.rows_affected() == 1)
 }
 
-pub async fn seeds_due(pool: &SqlitePool, limit: i64) -> CoreResult<Vec<Seed>> {
+pub async fn seeds_due(pool: &AnyPool, limit: i64) -> CoreResult<Vec<Seed>> {
     let sql = format!(
         "SELECT {SEED_COLUMNS} FROM web_seeds
          WHERE enabled = 1 AND paused = 0 AND schedule_cron IS NOT NULL
          ORDER BY last_run_at ASC LIMIT ?"
     );
-    let rows = sqlx::query_as::<_, SeedRow>(&sql)
+    let rows = localwayback_core::db::query_as::<SeedRow>(&sql)
         .bind(limit)
         .fetch_all(pool)
         .await?;
@@ -198,7 +205,7 @@ struct RunRow {
     finished_at: Option<i64>,
     counters_json: String,
     stopped_reason: Option<String>,
-    dry_run: bool,
+    dry_run: DbBool,
     created_at: i64,
     updated_at: i64,
 }
@@ -216,7 +223,7 @@ impl TryFrom<RunRow> for CrawlRun {
             finished_at: row.finished_at,
             counters_json: row.counters_json,
             stopped_reason: row.stopped_reason,
-            dry_run: row.dry_run,
+            dry_run: *row.dry_run,
             created_at: row.created_at,
             updated_at: row.updated_at,
         })
@@ -227,14 +234,14 @@ const RUN_COLUMNS: &str = "id, seed_id, job_id, status, started_at, finished_at,
      stopped_reason, dry_run, created_at, updated_at";
 
 pub async fn insert_run(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     seed_id: Option<&str>,
     job_id: Option<&str>,
     dry_run: bool,
 ) -> CoreResult<String> {
     let id = new_id();
     let now = now_ms();
-    sqlx::query(
+    localwayback_core::db::query(
         "INSERT INTO crawl_runs
              (id, seed_id, job_id, status, counters_json, dry_run, created_at, updated_at)
          VALUES (?, ?, ?, 'queued', '{}', ?, ?, ?)",
@@ -242,7 +249,7 @@ pub async fn insert_run(
     .bind(&id)
     .bind(seed_id)
     .bind(job_id)
-    .bind(dry_run)
+    .bind(DbBool(dry_run))
     .bind(now)
     .bind(now)
     .execute(pool)
@@ -250,18 +257,18 @@ pub async fn insert_run(
     Ok(id)
 }
 
-pub async fn get_run(pool: &SqlitePool, id: &str) -> Result<Option<CrawlRun>> {
+pub async fn get_run(pool: &AnyPool, id: &str) -> Result<Option<CrawlRun>> {
     let sql = format!("SELECT {RUN_COLUMNS} FROM crawl_runs WHERE id = ?");
-    let row = sqlx::query_as::<_, RunRow>(&sql)
+    let row = localwayback_core::db::query_as::<RunRow>(&sql)
         .bind(id)
         .fetch_optional(pool)
         .await?;
     row.map(CrawlRun::try_from).transpose()
 }
 
-pub async fn list_runs(pool: &SqlitePool, limit: i64) -> CoreResult<Vec<CrawlRun>> {
+pub async fn list_runs(pool: &AnyPool, limit: i64) -> CoreResult<Vec<CrawlRun>> {
     let sql = format!("SELECT {RUN_COLUMNS} FROM crawl_runs ORDER BY created_at DESC LIMIT ?");
-    let rows = sqlx::query_as::<_, RunRow>(&sql)
+    let rows = localwayback_core::db::query_as::<RunRow>(&sql)
         .bind(limit)
         .fetch_all(pool)
         .await?;
@@ -271,45 +278,47 @@ pub async fn list_runs(pool: &SqlitePool, limit: i64) -> CoreResult<Vec<CrawlRun
         .collect())
 }
 
-pub async fn latest_run_for_seed(pool: &SqlitePool, seed_id: &str) -> CoreResult<Option<CrawlRun>> {
+pub async fn latest_run_for_seed(pool: &AnyPool, seed_id: &str) -> CoreResult<Option<CrawlRun>> {
     let sql = format!(
         "SELECT {RUN_COLUMNS} FROM crawl_runs WHERE seed_id = ?
          ORDER BY created_at DESC LIMIT 1"
     );
-    let row = sqlx::query_as::<_, RunRow>(&sql)
+    let row = localwayback_core::db::query_as::<RunRow>(&sql)
         .bind(seed_id)
         .fetch_optional(pool)
         .await?;
     Ok(row.and_then(|row| CrawlRun::try_from(row).ok()))
 }
 
-pub async fn active_run_for_seed(pool: &SqlitePool, seed_id: &str) -> CoreResult<Option<CrawlRun>> {
+pub async fn active_run_for_seed(pool: &AnyPool, seed_id: &str) -> CoreResult<Option<CrawlRun>> {
     let sql = format!(
         "SELECT {RUN_COLUMNS} FROM crawl_runs
          WHERE seed_id = ? AND status IN ('queued', 'running', 'paused')
          ORDER BY created_at DESC LIMIT 1"
     );
-    let row = sqlx::query_as::<_, RunRow>(&sql)
+    let row = localwayback_core::db::query_as::<RunRow>(&sql)
         .bind(seed_id)
         .fetch_optional(pool)
         .await?;
     Ok(row.and_then(|row| CrawlRun::try_from(row).ok()))
 }
 
-pub async fn active_runs(pool: &SqlitePool) -> CoreResult<Vec<CrawlRun>> {
+pub async fn active_runs(pool: &AnyPool) -> CoreResult<Vec<CrawlRun>> {
     let sql = format!(
         "SELECT {RUN_COLUMNS} FROM crawl_runs
          WHERE status IN ('queued', 'running') ORDER BY created_at ASC"
     );
-    let rows = sqlx::query_as::<_, RunRow>(&sql).fetch_all(pool).await?;
+    let rows = localwayback_core::db::query_as::<RunRow>(&sql)
+        .fetch_all(pool)
+        .await?;
     Ok(rows
         .into_iter()
         .filter_map(|row| CrawlRun::try_from(row).ok())
         .collect())
 }
 
-pub async fn set_run_job(pool: &SqlitePool, id: &str, job_id: &str) -> CoreResult<()> {
-    sqlx::query("UPDATE crawl_runs SET job_id = ?, updated_at = ? WHERE id = ?")
+pub async fn set_run_job(pool: &AnyPool, id: &str, job_id: &str) -> CoreResult<()> {
+    localwayback_core::db::query("UPDATE crawl_runs SET job_id = ?, updated_at = ? WHERE id = ?")
         .bind(job_id)
         .bind(now_ms())
         .bind(id)
@@ -318,9 +327,9 @@ pub async fn set_run_job(pool: &SqlitePool, id: &str, job_id: &str) -> CoreResul
     Ok(())
 }
 
-pub async fn set_run_running(pool: &SqlitePool, id: &str) -> CoreResult<()> {
+pub async fn set_run_running(pool: &AnyPool, id: &str) -> CoreResult<()> {
     let now = now_ms();
-    sqlx::query(
+    localwayback_core::db::query(
         "UPDATE crawl_runs SET status = 'running', started_at = COALESCE(started_at, ?),
              updated_at = ? WHERE id = ? AND status IN ('queued', 'running', 'paused')",
     )
@@ -333,7 +342,7 @@ pub async fn set_run_running(pool: &SqlitePool, id: &str) -> CoreResult<()> {
 }
 
 pub async fn set_run_status(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     id: &str,
     status: RunStatus,
     stopped_reason: Option<&str>,
@@ -344,7 +353,7 @@ pub async fn set_run_status(
         RunStatus::Done | RunStatus::Aborted | RunStatus::Failed
     )
     .then_some(now);
-    sqlx::query(
+    localwayback_core::db::query(
         "UPDATE crawl_runs SET status = ?, stopped_reason = COALESCE(?, stopped_reason),
              finished_at = COALESCE(?, finished_at), updated_at = ? WHERE id = ?",
     )
@@ -359,22 +368,24 @@ pub async fn set_run_status(
 }
 
 pub async fn update_run_counters(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     id: &str,
     counters: &CrawlCounters,
 ) -> CoreResult<()> {
     let json = serde_json::to_string(counters)?;
-    sqlx::query("UPDATE crawl_runs SET counters_json = ?, updated_at = ? WHERE id = ?")
-        .bind(json)
-        .bind(now_ms())
-        .bind(id)
-        .execute(pool)
-        .await?;
+    localwayback_core::db::query(
+        "UPDATE crawl_runs SET counters_json = ?, updated_at = ? WHERE id = ?",
+    )
+    .bind(json)
+    .bind(now_ms())
+    .bind(id)
+    .execute(pool)
+    .await?;
     Ok(())
 }
 
-pub async fn pause_run(pool: &SqlitePool, id: &str) -> CoreResult<bool> {
-    let result = sqlx::query(
+pub async fn pause_run(pool: &AnyPool, id: &str) -> CoreResult<bool> {
+    let result = localwayback_core::db::query(
         "UPDATE crawl_runs SET status = 'paused', updated_at = ?
          WHERE id = ? AND status IN ('queued', 'running')",
     )
@@ -385,8 +396,8 @@ pub async fn pause_run(pool: &SqlitePool, id: &str) -> CoreResult<bool> {
     Ok(result.rows_affected() == 1)
 }
 
-pub async fn resume_run(pool: &SqlitePool, id: &str) -> CoreResult<bool> {
-    let result = sqlx::query(
+pub async fn resume_run(pool: &AnyPool, id: &str) -> CoreResult<bool> {
+    let result = localwayback_core::db::query(
         "UPDATE crawl_runs SET status = 'queued', updated_at = ?
          WHERE id = ? AND status = 'paused'",
     )
@@ -397,8 +408,8 @@ pub async fn resume_run(pool: &SqlitePool, id: &str) -> CoreResult<bool> {
     Ok(result.rows_affected() == 1)
 }
 
-pub async fn cancel_run(pool: &SqlitePool, id: &str) -> CoreResult<bool> {
-    let result = sqlx::query(
+pub async fn cancel_run(pool: &AnyPool, id: &str) -> CoreResult<bool> {
+    let result = localwayback_core::db::query(
         "UPDATE crawl_runs SET status = 'aborted', stopped_reason = 'cancelled',
              finished_at = ?, updated_at = ?
          WHERE id = ? AND status IN ('queued', 'running', 'paused')",
@@ -459,11 +470,12 @@ pub struct EnqueueUrl {
 }
 
 /// Insert one URL. Returns `true` when it was new for this run.
-pub async fn enqueue(pool: &SqlitePool, run_id: &str, item: &EnqueueUrl) -> CoreResult<bool> {
-    let result = sqlx::query(
-        "INSERT OR IGNORE INTO crawl_frontier
+pub async fn enqueue(pool: &AnyPool, run_id: &str, item: &EnqueueUrl) -> CoreResult<bool> {
+    let result = localwayback_core::db::query(
+        "INSERT INTO crawl_frontier
              (run_id, url, url_key, depth, parent_url, priority, state, attempts, scheduled_at)
-         VALUES (?, ?, ?, ?, ?, ?, 'queued', 0, ?)",
+         VALUES (?, ?, ?, ?, ?, ?, 'queued', 0, ?)
+         ON CONFLICT DO NOTHING",
     )
     .bind(run_id)
     .bind(&item.url)
@@ -478,11 +490,7 @@ pub async fn enqueue(pool: &SqlitePool, run_id: &str, item: &EnqueueUrl) -> Core
 }
 
 /// Insert many URLs in one transaction. Returns the number newly inserted.
-pub async fn enqueue_many(
-    pool: &SqlitePool,
-    run_id: &str,
-    items: &[EnqueueUrl],
-) -> CoreResult<u64> {
+pub async fn enqueue_many(pool: &AnyPool, run_id: &str, items: &[EnqueueUrl]) -> CoreResult<u64> {
     if items.is_empty() {
         return Ok(0);
     }
@@ -490,10 +498,11 @@ pub async fn enqueue_many(
     let mut tx = pool.begin().await?;
     let mut inserted = 0u64;
     for item in items {
-        let result = sqlx::query(
-            "INSERT OR IGNORE INTO crawl_frontier
+        let result = localwayback_core::db::query(
+            "INSERT INTO crawl_frontier
                  (run_id, url, url_key, depth, parent_url, priority, state, attempts, scheduled_at)
-             VALUES (?, ?, ?, ?, ?, ?, 'queued', 0, ?)",
+             VALUES (?, ?, ?, ?, ?, ?, 'queued', 0, ?)
+             ON CONFLICT DO NOTHING",
         )
         .bind(run_id)
         .bind(&item.url)
@@ -512,7 +521,7 @@ pub async fn enqueue_many(
 
 /// Atomically mark up to `limit` queued rows as inflight and return them.
 pub async fn claim_batch(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     run_id: &str,
     limit: usize,
 ) -> CoreResult<Vec<FrontierEntry>> {
@@ -528,7 +537,7 @@ pub async fn claim_batch(
          ORDER BY priority DESC, depth ASC, scheduled_at ASC, url_key ASC
          LIMIT ?"
     );
-    let rows = sqlx::query_as::<_, FrontierRow>(&sql)
+    let rows = localwayback_core::db::query_as::<FrontierRow>(&sql)
         .bind(run_id)
         .bind(now)
         .bind(i64::try_from(limit).unwrap_or(i64::MAX))
@@ -537,7 +546,7 @@ pub async fn claim_batch(
 
     let mut claimed = Vec::with_capacity(rows.len());
     for row in rows {
-        let result = sqlx::query(
+        let result = localwayback_core::db::query(
             "UPDATE crawl_frontier SET state = 'inflight', attempts = attempts + 1,
                  scheduled_at = ?
              WHERE run_id = ? AND url_key = ? AND state = 'queued'",
@@ -560,13 +569,13 @@ pub async fn claim_batch(
 }
 
 pub async fn complete(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     run_id: &str,
     url_key: &str,
     state: FrontierState,
     last_error: Option<&str>,
 ) -> CoreResult<()> {
-    sqlx::query(
+    localwayback_core::db::query(
         "UPDATE crawl_frontier SET state = ?, last_error = ?, completed_at = ?
          WHERE run_id = ? AND url_key = ?",
     )
@@ -581,13 +590,13 @@ pub async fn complete(
 }
 
 pub async fn requeue(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     run_id: &str,
     url_key: &str,
     last_error: Option<&str>,
     run_after_ms: i64,
 ) -> CoreResult<()> {
-    sqlx::query(
+    localwayback_core::db::query(
         "UPDATE crawl_frontier SET state = 'queued', last_error = ?, scheduled_at = ?,
              completed_at = NULL
          WHERE run_id = ? AND url_key = ?",
@@ -604,13 +613,13 @@ pub async fn requeue(
 /// Crash recovery: reset inflight rows to queued. `older_than_ms` is a
 /// `scheduled_at` cutoff (epoch millis) or `None` for every inflight row.
 pub async fn reset_inflight(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     run_id: Option<&str>,
     older_than_ms: Option<i64>,
 ) -> CoreResult<u64> {
     let result = match (run_id, older_than_ms) {
         (Some(run_id), Some(cutoff)) => {
-            sqlx::query(
+            localwayback_core::db::query(
                 "UPDATE crawl_frontier SET state = 'queued', scheduled_at = ?
                  WHERE run_id = ? AND state = 'inflight'
                    AND (scheduled_at IS NULL OR scheduled_at < ?)",
@@ -622,7 +631,7 @@ pub async fn reset_inflight(
             .await?
         }
         (Some(run_id), None) => {
-            sqlx::query(
+            localwayback_core::db::query(
                 "UPDATE crawl_frontier SET state = 'queued', scheduled_at = ?
                  WHERE run_id = ? AND state = 'inflight'",
             )
@@ -632,7 +641,7 @@ pub async fn reset_inflight(
             .await?
         }
         (None, Some(cutoff)) => {
-            sqlx::query(
+            localwayback_core::db::query(
                 "UPDATE crawl_frontier SET state = 'queued', scheduled_at = ?
                  WHERE state = 'inflight' AND (scheduled_at IS NULL OR scheduled_at < ?)",
             )
@@ -642,7 +651,7 @@ pub async fn reset_inflight(
             .await?
         }
         (None, None) => {
-            sqlx::query(
+            localwayback_core::db::query(
                 "UPDATE crawl_frontier SET state = 'queued', scheduled_at = ?
                  WHERE state = 'inflight'",
             )
@@ -654,18 +663,19 @@ pub async fn reset_inflight(
     Ok(result.rows_affected())
 }
 
-pub async fn count_state(pool: &SqlitePool, run_id: &str, state: FrontierState) -> CoreResult<i64> {
-    let count: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM crawl_frontier WHERE run_id = ? AND state = ?")
-            .bind(run_id)
-            .bind(state.as_str())
-            .fetch_one(pool)
-            .await?;
+pub async fn count_state(pool: &AnyPool, run_id: &str, state: FrontierState) -> CoreResult<i64> {
+    let count: i64 = localwayback_core::db::query_scalar(
+        "SELECT COUNT(*) FROM crawl_frontier WHERE run_id = ? AND state = ?",
+    )
+    .bind(run_id)
+    .bind(state.as_str())
+    .fetch_one(pool)
+    .await?;
     Ok(count)
 }
 
-pub async fn pending_count(pool: &SqlitePool, run_id: &str) -> CoreResult<i64> {
-    let count: i64 = sqlx::query_scalar(
+pub async fn pending_count(pool: &AnyPool, run_id: &str) -> CoreResult<i64> {
+    let count: i64 = localwayback_core::db::query_scalar(
         "SELECT COUNT(*) FROM crawl_frontier
          WHERE run_id = ? AND state IN ('queued', 'inflight')",
     )
@@ -676,7 +686,7 @@ pub async fn pending_count(pool: &SqlitePool, run_id: &str) -> CoreResult<i64> {
 }
 
 pub async fn list_frontier(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     run_id: &str,
     state: Option<FrontierState>,
     limit: i64,
@@ -691,7 +701,7 @@ pub async fn list_frontier(
              WHERE run_id = ? ORDER BY depth ASC, url_key ASC LIMIT ?"
         ),
     };
-    let mut query = sqlx::query_as::<_, FrontierRow>(&sql).bind(run_id);
+    let mut query = localwayback_core::db::query_as::<FrontierRow>(&sql).bind(run_id);
     if let Some(state) = state {
         query = query.bind(state.as_str());
     }
@@ -717,7 +727,7 @@ struct HostRow {
     consecutive_failures: i64,
     rate_429: i64,
     circuit_open_until: Option<i64>,
-    blocklisted: bool,
+    blocklisted: DbBool,
     bytes_today: i64,
     day_key: Option<String>,
 }
@@ -736,7 +746,7 @@ impl From<HostRow> for HostState {
             consecutive_failures: row.consecutive_failures,
             rate_429: row.rate_429,
             circuit_open_until: row.circuit_open_until,
-            blocklisted: row.blocklisted,
+            blocklisted: *row.blocklisted,
             bytes_today: row.bytes_today,
             day_key: row.day_key,
         }
@@ -747,18 +757,18 @@ const HOST_COLUMNS: &str = "host, robots_json, robots_etag, robots_fetched_at, r
      robots_sitemaps_json, crawl_delay_ms, last_contact_at, consecutive_failures, rate_429, \
      circuit_open_until, blocklisted, bytes_today, day_key";
 
-pub async fn get_host(pool: &SqlitePool, host: &str) -> CoreResult<Option<HostState>> {
+pub async fn get_host(pool: &AnyPool, host: &str) -> CoreResult<Option<HostState>> {
     let sql = format!("SELECT {HOST_COLUMNS} FROM crawl_hosts WHERE host = ?");
-    let row = sqlx::query_as::<_, HostRow>(&sql)
+    let row = localwayback_core::db::query_as::<HostRow>(&sql)
         .bind(host)
         .fetch_optional(pool)
         .await?;
     Ok(row.map(HostState::from))
 }
 
-pub async fn list_hosts(pool: &SqlitePool, limit: i64) -> CoreResult<Vec<HostState>> {
+pub async fn list_hosts(pool: &AnyPool, limit: i64) -> CoreResult<Vec<HostState>> {
     let sql = format!("SELECT {HOST_COLUMNS} FROM crawl_hosts ORDER BY host ASC LIMIT ?");
-    let rows = sqlx::query_as::<_, HostRow>(&sql)
+    let rows = localwayback_core::db::query_as::<HostRow>(&sql)
         .bind(limit)
         .fetch_all(pool)
         .await?;
@@ -767,7 +777,7 @@ pub async fn list_hosts(pool: &SqlitePool, limit: i64) -> CoreResult<Vec<HostSta
 
 #[allow(clippy::too_many_arguments)]
 pub async fn upsert_robots(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     host: &str,
     robots_json: &str,
     etag: Option<&str>,
@@ -776,7 +786,7 @@ pub async fn upsert_robots(
     crawl_delay_ms: Option<i64>,
     fetched_at: i64,
 ) -> CoreResult<()> {
-    sqlx::query(
+    localwayback_core::db::query(
         "INSERT INTO crawl_hosts
              (host, robots_json, robots_etag, robots_fetched_at, robots_status,
               robots_sitemaps_json, crawl_delay_ms)
@@ -801,8 +811,8 @@ pub async fn upsert_robots(
     Ok(())
 }
 
-pub async fn touch_host(pool: &SqlitePool, host: &str, at: i64) -> CoreResult<()> {
-    sqlx::query(
+pub async fn touch_host(pool: &AnyPool, host: &str, at: i64) -> CoreResult<()> {
+    localwayback_core::db::query(
         "INSERT INTO crawl_hosts (host, last_contact_at) VALUES (?, ?)
          ON CONFLICT(host) DO UPDATE SET last_contact_at = excluded.last_contact_at",
     )
@@ -813,8 +823,8 @@ pub async fn touch_host(pool: &SqlitePool, host: &str, at: i64) -> CoreResult<()
     Ok(())
 }
 
-pub async fn record_host_success(pool: &SqlitePool, host: &str) -> CoreResult<()> {
-    sqlx::query(
+pub async fn record_host_success(pool: &AnyPool, host: &str) -> CoreResult<()> {
+    localwayback_core::db::query(
         "INSERT INTO crawl_hosts (host, consecutive_failures, rate_429, circuit_open_until)
          VALUES (?, 0, 0, NULL)
          ON CONFLICT(host) DO UPDATE SET consecutive_failures = 0, rate_429 = 0,
@@ -827,11 +837,11 @@ pub async fn record_host_success(pool: &SqlitePool, host: &str) -> CoreResult<()
 }
 
 pub async fn record_host_failure(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     host: &str,
     circuit_open_until: Option<i64>,
 ) -> CoreResult<()> {
-    sqlx::query(
+    localwayback_core::db::query(
         "INSERT INTO crawl_hosts (host, consecutive_failures, circuit_open_until)
          VALUES (?, 1, ?)
          ON CONFLICT(host) DO UPDATE SET
@@ -847,11 +857,11 @@ pub async fn record_host_failure(
 }
 
 pub async fn record_host_429(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     host: &str,
     circuit_open_until: Option<i64>,
 ) -> CoreResult<()> {
-    sqlx::query(
+    localwayback_core::db::query(
         "INSERT INTO crawl_hosts (host, rate_429, circuit_open_until) VALUES (?, 1, ?)
          ON CONFLICT(host) DO UPDATE SET
              rate_429 = crawl_hosts.rate_429 + 1,
@@ -867,12 +877,12 @@ pub async fn record_host_429(
 
 /// Add bytes to the host's UTC-day budget and return the new total.
 pub async fn add_host_bytes(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     host: &str,
     bytes: i64,
     day_key: &str,
 ) -> CoreResult<i64> {
-    sqlx::query(
+    localwayback_core::db::query(
         "INSERT INTO crawl_hosts (host, bytes_today, day_key) VALUES (?, ?, ?)
          ON CONFLICT(host) DO UPDATE SET
              bytes_today = CASE WHEN crawl_hosts.day_key = excluded.day_key
@@ -885,15 +895,16 @@ pub async fn add_host_bytes(
     .bind(day_key)
     .execute(pool)
     .await?;
-    let total: i64 = sqlx::query_scalar("SELECT bytes_today FROM crawl_hosts WHERE host = ?")
-        .bind(host)
-        .fetch_one(pool)
-        .await?;
+    let total: i64 =
+        localwayback_core::db::query_scalar("SELECT bytes_today FROM crawl_hosts WHERE host = ?")
+            .bind(host)
+            .fetch_one(pool)
+            .await?;
     Ok(total)
 }
 
-pub async fn set_host_blocklisted(pool: &SqlitePool, host: &str, blocked: bool) -> CoreResult<()> {
-    sqlx::query(
+pub async fn set_host_blocklisted(pool: &AnyPool, host: &str, blocked: bool) -> CoreResult<()> {
+    localwayback_core::db::query(
         "INSERT INTO crawl_hosts (host, blocklisted) VALUES (?, ?)
          ON CONFLICT(host) DO UPDATE SET blocklisted = excluded.blocklisted",
     )
@@ -905,11 +916,11 @@ pub async fn set_host_blocklisted(pool: &SqlitePool, host: &str, blocked: bool) 
 }
 
 pub async fn hosts_with_stale_robots(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     cutoff_ms: i64,
     limit: i64,
 ) -> CoreResult<Vec<String>> {
-    let rows: Vec<(String,)> = sqlx::query_as(
+    let rows: Vec<(String,)> = localwayback_core::db::query_as(
         "SELECT host FROM crawl_hosts
          WHERE robots_fetched_at IS NULL OR robots_fetched_at < ?
          ORDER BY robots_fetched_at ASC LIMIT ?",
@@ -959,17 +970,17 @@ impl From<UrlStateRow> for UrlState {
 const URL_STATE_COLUMNS: &str = "url_key, host, last_status, last_capture_ts, last_etag, \
      last_modified, content_digest, last_record_id, times_seen, query_variants, last_seen_at";
 
-pub async fn get_url_state(pool: &SqlitePool, url_key: &str) -> CoreResult<Option<UrlState>> {
+pub async fn get_url_state(pool: &AnyPool, url_key: &str) -> CoreResult<Option<UrlState>> {
     let sql = format!("SELECT {URL_STATE_COLUMNS} FROM crawl_url_state WHERE url_key = ?");
-    let row = sqlx::query_as::<_, UrlStateRow>(&sql)
+    let row = localwayback_core::db::query_as::<UrlStateRow>(&sql)
         .bind(url_key)
         .fetch_optional(pool)
         .await?;
     Ok(row.map(UrlState::from))
 }
 
-pub async fn touch_url_state(pool: &SqlitePool, url_key: &str, host: &str) -> CoreResult<()> {
-    sqlx::query(
+pub async fn touch_url_state(pool: &AnyPool, url_key: &str, host: &str) -> CoreResult<()> {
+    localwayback_core::db::query(
         "INSERT INTO crawl_url_state (url_key, host, times_seen, last_seen_at)
          VALUES (?, ?, 1, ?)
          ON CONFLICT(url_key) DO UPDATE SET
@@ -987,12 +998,8 @@ pub async fn touch_url_state(pool: &SqlitePool, url_key: &str, host: &str) -> Co
 
 /// Increment the query-variant counter for a host+path and return the new
 /// value. The caller compares it with the configured cap.
-pub async fn bump_query_variants(
-    pool: &SqlitePool,
-    variant_key: &str,
-    host: &str,
-) -> CoreResult<i64> {
-    sqlx::query(
+pub async fn bump_query_variants(pool: &AnyPool, variant_key: &str, host: &str) -> CoreResult<i64> {
+    localwayback_core::db::query(
         "INSERT INTO crawl_url_state (url_key, host, query_variants) VALUES (?, ?, 1)
          ON CONFLICT(url_key) DO UPDATE SET
              query_variants = crawl_url_state.query_variants + 1",
@@ -1001,17 +1008,18 @@ pub async fn bump_query_variants(
     .bind(host)
     .execute(pool)
     .await?;
-    let count: i64 =
-        sqlx::query_scalar("SELECT query_variants FROM crawl_url_state WHERE url_key = ?")
-            .bind(variant_key)
-            .fetch_one(pool)
-            .await?;
+    let count: i64 = localwayback_core::db::query_scalar(
+        "SELECT query_variants FROM crawl_url_state WHERE url_key = ?",
+    )
+    .bind(variant_key)
+    .fetch_one(pool)
+    .await?;
     Ok(count)
 }
 
 #[allow(clippy::too_many_arguments)]
 pub async fn record_capture_state(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     url_key: &str,
     host: &str,
     status: i64,
@@ -1021,7 +1029,7 @@ pub async fn record_capture_state(
     digest: Option<&str>,
     record_id: Option<&str>,
 ) -> CoreResult<()> {
-    sqlx::query(
+    localwayback_core::db::query(
         "INSERT INTO crawl_url_state
              (url_key, host, last_status, last_capture_ts, last_etag, last_modified,
               content_digest, last_record_id, times_seen, last_seen_at)
@@ -1052,12 +1060,12 @@ pub async fn record_capture_state(
 }
 
 pub async fn record_revisit_state(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     url_key: &str,
     status: i64,
     timestamp_14: &str,
 ) -> CoreResult<()> {
-    sqlx::query(
+    localwayback_core::db::query(
         "UPDATE crawl_url_state SET last_status = ?, last_capture_ts = ?, last_seen_at = ?,
              times_seen = times_seen + 1
          WHERE url_key = ?",
@@ -1074,17 +1082,21 @@ pub async fn record_revisit_state(
 // ---------------------------------------------------------------- redirects
 
 pub async fn insert_redirect(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     run_id: &str,
     from_url_key: &str,
     to_url: &str,
     status: i64,
     ordinal: i64,
 ) -> CoreResult<()> {
-    sqlx::query(
-        "INSERT OR REPLACE INTO crawl_redirects
+    localwayback_core::db::query(
+        "INSERT INTO crawl_redirects
              (run_id, from_url_key, to_url, status, ordinal, created_at)
-         VALUES (?, ?, ?, ?, ?, ?)",
+         VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT (run_id, from_url_key, ordinal) DO UPDATE SET
+             to_url = excluded.to_url,
+             status = excluded.status,
+             created_at = excluded.created_at",
     )
     .bind(run_id)
     .bind(from_url_key)
@@ -1098,11 +1110,11 @@ pub async fn insert_redirect(
 }
 
 pub async fn list_redirects(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     run_id: &str,
     limit: i64,
 ) -> CoreResult<Vec<(String, String, i64, i64)>> {
-    let rows: Vec<(String, String, i64, i64)> = sqlx::query_as(
+    let rows: Vec<(String, String, i64, i64)> = localwayback_core::db::query_as(
         "SELECT from_url_key, to_url, status, ordinal FROM crawl_redirects
          WHERE run_id = ? ORDER BY from_url_key ASC, ordinal ASC LIMIT ?",
     )
@@ -1119,7 +1131,7 @@ mod tests {
     use localwayback_core::config::DatabaseConfig;
     use localwayback_core::db;
 
-    async fn pool() -> (tempfile::TempDir, SqlitePool) {
+    async fn pool() -> (tempfile::TempDir, AnyPool) {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("crawl.db");
         let pool = db::connect(&DatabaseConfig {

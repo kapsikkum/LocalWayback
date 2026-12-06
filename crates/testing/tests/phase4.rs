@@ -100,7 +100,7 @@ struct Boot {
     runner: Option<(CancellationToken, tokio::task::JoinHandle<()>)>,
     previews: Arc<PreviewService>,
     derived: std::path::PathBuf,
-    pool: sqlx::SqlitePool,
+    pool: sqlx::AnyPool,
     queue: Arc<localwayback_core::jobs::JobQueue>,
     registry: Arc<JobRegistry>,
     _dir: tempfile::TempDir,
@@ -407,7 +407,7 @@ async fn missing_preview_returns_202_and_the_job_fills_it() {
     let body: Value = serde_json::from_slice(&pending.body).expect("json");
     assert_eq!(body["status"], "pending");
 
-    let pending_jobs: i64 = sqlx::query_scalar(
+    let pending_jobs: i64 = localwayback_core::db::query_scalar(
         "SELECT COUNT(*) FROM jobs WHERE kind = 'preview_render' AND status IN ('queued', 'running')",
     )
     .fetch_one(&boot.pool)
@@ -451,11 +451,12 @@ async fn blob_gc_purges_derivative_files() {
     }
     let item_id = upload(boot.addr, "gc.png", "image/png", &bytes).await;
 
-    let blob_hash: String = sqlx::query_scalar("SELECT primary_blob_hash FROM items WHERE id = ?")
-        .bind(&item_id)
-        .fetch_one(&boot.pool)
-        .await
-        .expect("blob hash");
+    let blob_hash: String =
+        localwayback_core::db::query_scalar("SELECT primary_blob_hash FROM items WHERE id = ?")
+            .bind(&item_id)
+            .fetch_one(&boot.pool)
+            .await
+            .expect("blob hash");
     let handler = boot.registry.get("preview_render").expect("handler");
     let job = boot
         .queue
@@ -478,22 +479,22 @@ async fn blob_gc_purges_derivative_files() {
             .exists()
     );
 
-    sqlx::query("DELETE FROM item_collections WHERE item_id = ?")
+    localwayback_core::db::query("DELETE FROM item_collections WHERE item_id = ?")
         .bind(&item_id)
         .execute(&boot.pool)
         .await
         .expect("unlink collections");
-    sqlx::query("DELETE FROM item_tags WHERE item_id = ?")
+    localwayback_core::db::query("DELETE FROM item_tags WHERE item_id = ?")
         .bind(&item_id)
         .execute(&boot.pool)
         .await
         .expect("unlink tags");
-    sqlx::query("DELETE FROM items WHERE id = ?")
+    localwayback_core::db::query("DELETE FROM items WHERE id = ?")
         .bind(&item_id)
         .execute(&boot.pool)
         .await
         .expect("delete item");
-    sqlx::query("DELETE FROM blob_replicas WHERE blob_hash = ?")
+    localwayback_core::db::query("DELETE FROM blob_replicas WHERE blob_hash = ?")
         .bind(&blob_hash)
         .execute(&boot.pool)
         .await

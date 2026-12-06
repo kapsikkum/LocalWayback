@@ -304,7 +304,7 @@ async fn uploader_edits_only_their_own_items() {
 async fn direct_upload_is_bound_to_the_user_quota() {
     let fixture = fixture(true).await;
     let (user_id, token) = user_with_token(&fixture.state, "small", "uploader", "write").await;
-    sqlx::query("UPDATE users SET quota_bytes = 12 WHERE id = ?")
+    localwayback_core::db::query("UPDATE users SET quota_bytes = 12 WHERE id = ?")
         .bind(&user_id)
         .execute(&fixture.state.pool)
         .await

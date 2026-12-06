@@ -11,11 +11,12 @@ use localwayback_core::domain::{UserRole, Visibility};
 use localwayback_core::ids::now_ms;
 use localwayback_core::repos::{collections, users};
 use serde::{Deserialize, Serialize};
-use sqlx::SqlitePool;
+use sqlx::AnyPool;
 
 use crate::commands::audit_change_as;
 use crate::error::{AdminError, Result};
 use crate::state::AdminState;
+use localwayback_core::db::DbBool;
 
 /// Audit actor when no authenticated principal is present (auth disabled).
 pub const ACTOR: &str = "admin";
@@ -40,7 +41,7 @@ pub struct UserSummary {
     pub role: String,
     pub quota_bytes: Option<i64>,
     pub used_bytes: i64,
-    pub disabled: bool,
+    pub disabled: DbBool,
     pub created_at: i64,
     pub last_login_at: Option<i64>,
     pub open_sessions: i64,
@@ -230,8 +231,8 @@ fn now_seconds() -> i64 {
 }
 
 /// List every account, newest additions included, with live session counts.
-pub async fn list_users(pool: &SqlitePool) -> Result<Vec<UserSummary>> {
-    let rows = sqlx::query_as::<_, UserSummary>(
+pub async fn list_users(pool: &AnyPool) -> Result<Vec<UserSummary>> {
+    let rows = localwayback_core::db::query_as::<UserSummary>(
         "SELECT u.id, u.username, u.role, u.quota_bytes, u.used_bytes, u.disabled,
                 u.created_at, u.last_login_at,
                 (SELECT COUNT(*) FROM sessions s
@@ -246,8 +247,8 @@ pub async fn list_users(pool: &SqlitePool) -> Result<Vec<UserSummary>> {
 }
 
 /// Fetch one account.
-pub async fn get_user(pool: &SqlitePool, id: &str) -> Result<UserSummary> {
-    let row = sqlx::query_as::<_, UserSummary>(
+pub async fn get_user(pool: &AnyPool, id: &str) -> Result<UserSummary> {
+    let row = localwayback_core::db::query_as::<UserSummary>(
         "SELECT u.id, u.username, u.role, u.quota_bytes, u.used_bytes, u.disabled,
                 u.created_at, u.last_login_at,
                 (SELECT COUNT(*) FROM sessions s
@@ -274,7 +275,7 @@ pub async fn create_user(state: &AdminState, actor: &str, request: NewUser) -> R
         .map_err(core_error)?;
 
     if quota.is_some() {
-        sqlx::query("UPDATE users SET quota_bytes = ? WHERE id = ?")
+        localwayback_core::db::query("UPDATE users SET quota_bytes = ? WHERE id = ?")
             .bind(quota)
             .bind(&id)
             .execute(&state.pool)
@@ -314,28 +315,30 @@ pub async fn update_user(
         Some(value) => role_of(value.trim())?,
         None => current_role,
     };
-    let disabled = patch.disabled.unwrap_or(current.disabled);
+    let disabled = patch.disabled.unwrap_or(*current.disabled);
     let quota = match patch.quota_bytes {
         Some(value) => validate_quota(value)?,
         None => current.quota_bytes,
     };
 
     let loses_admin = current_role == UserRole::Admin
-        && !current.disabled
+        && !*current.disabled
         && (role != UserRole::Admin || disabled);
     if loses_admin {
         ensure_other_admin(&state.pool, id).await?;
     }
 
-    sqlx::query("UPDATE users SET role = ?, quota_bytes = ?, disabled = ? WHERE id = ?")
-        .bind(role.as_str())
-        .bind(quota)
-        .bind(disabled)
-        .bind(id)
-        .execute(&state.pool)
-        .await?;
+    localwayback_core::db::query(
+        "UPDATE users SET role = ?, quota_bytes = ?, disabled = ? WHERE id = ?",
+    )
+    .bind(role.as_str())
+    .bind(quota)
+    .bind(disabled)
+    .bind(id)
+    .execute(&state.pool)
+    .await?;
 
-    let revoked = patch.force_logout || (disabled && !current.disabled);
+    let revoked = patch.force_logout || (disabled && !*current.disabled);
     if revoked {
         auth::session::delete_sessions_for_user(&state.pool, id)
             .await
@@ -360,7 +363,7 @@ pub async fn update_user(
             "from": {
                 "role": current.role,
                 "quota_bytes": current.quota_bytes,
-                "disabled": current.disabled,
+                "disabled": *current.disabled,
             },
             "to": {
                 "role": role.as_str(),
@@ -399,13 +402,13 @@ pub async fn force_logout(state: &AdminState, actor: &str, id: &str) -> Result<(
 pub async fn delete_user(state: &AdminState, actor: &str, id: &str) -> Result<UserSummary> {
     state.ensure_enabled()?;
     let current = get_user(&state.pool, id).await?;
-    if current.disabled {
+    if *current.disabled {
         return Ok(current);
     }
     if current.role == UserRole::Admin.as_str() {
         ensure_other_admin(&state.pool, id).await?;
     }
-    sqlx::query("UPDATE users SET disabled = 1 WHERE id = ?")
+    localwayback_core::db::query("UPDATE users SET disabled = 1 WHERE id = ?")
         .bind(id)
         .execute(&state.pool)
         .await?;
@@ -427,8 +430,8 @@ pub async fn delete_user(state: &AdminState, actor: &str, id: &str) -> Result<Us
     get_user(&state.pool, id).await
 }
 
-async fn ensure_other_admin(pool: &SqlitePool, id: &str) -> Result<()> {
-    let others: i64 = sqlx::query_scalar(
+async fn ensure_other_admin(pool: &AnyPool, id: &str) -> Result<()> {
+    let others: i64 = localwayback_core::db::query_scalar(
         "SELECT COUNT(*) FROM users
          WHERE role = 'admin' AND disabled = 0 AND id <> ?",
     )
@@ -444,9 +447,9 @@ async fn ensure_other_admin(pool: &SqlitePool, id: &str) -> Result<()> {
 }
 
 /// List stored tokens for one user without secrets.
-pub async fn list_tokens(pool: &SqlitePool, user_id: &str) -> Result<Vec<TokenSummary>> {
+pub async fn list_tokens(pool: &AnyPool, user_id: &str) -> Result<Vec<TokenSummary>> {
     ensure_user(pool, user_id).await?;
-    let rows = sqlx::query_as::<_, TokenRow>(
+    let rows = localwayback_core::db::query_as::<TokenRow>(
         "SELECT id, name, scopes, expires_at, last_used_at, created_at
          FROM api_tokens WHERE user_id = ?
          ORDER BY created_at DESC, id DESC",
@@ -522,12 +525,13 @@ pub async fn revoke_user_token(
 ) -> Result<bool> {
     state.ensure_enabled()?;
     let user = ensure_user(&state.pool, user_id).await?;
-    let owned: Option<String> =
-        sqlx::query_scalar("SELECT id FROM api_tokens WHERE id = ? AND user_id = ?")
-            .bind(token_id)
-            .bind(user_id)
-            .fetch_optional(&state.pool)
-            .await?;
+    let owned: Option<String> = localwayback_core::db::query_scalar(
+        "SELECT id FROM api_tokens WHERE id = ? AND user_id = ?",
+    )
+    .bind(token_id)
+    .bind(user_id)
+    .fetch_optional(&state.pool)
+    .await?;
     if owned.is_none() {
         return Err(AdminError::NotFound(format!(
             "token {token_id} for user {user_id}"
@@ -551,7 +555,7 @@ pub async fn revoke_user_token(
 }
 
 /// Collections and their visibility.
-pub async fn list_collection_visibility(pool: &SqlitePool) -> Result<Vec<CollectionVisibility>> {
+pub async fn list_collection_visibility(pool: &AnyPool) -> Result<Vec<CollectionVisibility>> {
     let rows = collections::list(pool).await.map_err(core_error)?;
     Ok(rows
         .into_iter()
@@ -578,12 +582,14 @@ pub async fn set_collection_visibility(
         .map_err(core_error)?
         .ok_or_else(|| AdminError::NotFound(format!("collection {slug}")))?;
     if collection.visibility != visibility.as_str() {
-        sqlx::query("UPDATE collections SET visibility = ?, updated_at = ? WHERE slug = ?")
-            .bind(visibility.as_str())
-            .bind(now_ms())
-            .bind(slug)
-            .execute(&state.pool)
-            .await?;
+        localwayback_core::db::query(
+            "UPDATE collections SET visibility = ?, updated_at = ? WHERE slug = ?",
+        )
+        .bind(visibility.as_str())
+        .bind(now_ms())
+        .bind(slug)
+        .execute(&state.pool)
+        .await?;
         audit_change_as(
             state,
             actor,
@@ -606,7 +612,7 @@ pub async fn set_collection_visibility(
     })
 }
 
-async fn ensure_user(pool: &SqlitePool, user_id: &str) -> Result<users::UserRecord> {
+async fn ensure_user(pool: &AnyPool, user_id: &str) -> Result<users::UserRecord> {
     users::get(pool, user_id)
         .await
         .map_err(core_error)?

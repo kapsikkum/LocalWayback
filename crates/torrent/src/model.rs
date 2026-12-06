@@ -6,6 +6,7 @@ use std::str::FromStr;
 use serde::{Deserialize, Serialize};
 
 use crate::error::TorrentError;
+use localwayback_core::db::DbBool;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -189,8 +190,8 @@ pub struct TorrentRecord {
     pub comment: Option<String>,
     pub created_by: Option<String>,
     pub creation_date: Option<i64>,
-    pub private: bool,
-    pub is_hybrid: bool,
+    pub private: DbBool,
+    pub is_hybrid: DbBool,
     pub state: String,
     pub download_policy: String,
     pub source: String,
@@ -242,7 +243,7 @@ pub struct TorrentSourceRecord {
     pub value: String,
     pub policy: String,
     pub include_json: Option<String>,
-    pub enabled: bool,
+    pub enabled: DbBool,
     pub created_at: i64,
     pub last_run_at: Option<i64>,
 }

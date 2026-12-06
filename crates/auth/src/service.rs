@@ -8,7 +8,7 @@ use localwayback_core::config::AuthConfig;
 use localwayback_core::domain::UserRole;
 use localwayback_core::error::CoreError;
 use localwayback_core::repos::users;
-use sqlx::SqlitePool;
+use sqlx::AnyPool;
 use tokio::task::spawn_blocking;
 
 use crate::limiter::LoginLimiter;
@@ -55,7 +55,7 @@ pub struct CreatedLogin {
 
 /// Shared authentication service. Cheap to clone (`Arc` inside `AppState`).
 pub struct AuthService {
-    pool: SqlitePool,
+    pool: AnyPool,
     config: AuthConfig,
     base_url: String,
     public_read: bool,
@@ -64,7 +64,7 @@ pub struct AuthService {
 
 impl AuthService {
     pub fn new(
-        pool: SqlitePool,
+        pool: AnyPool,
         config: AuthConfig,
         base_url: String,
         public_read: bool,
@@ -110,7 +110,7 @@ impl AuthService {
         )
     }
 
-    pub fn pool(&self) -> &SqlitePool {
+    pub fn pool(&self) -> &AnyPool {
         &self.pool
     }
 
@@ -178,7 +178,7 @@ impl AuthService {
         let Some(user) = user else {
             return Err(AuthError::InvalidCredentials);
         };
-        if !valid || user.disabled {
+        if !valid || *user.disabled {
             return Err(AuthError::InvalidCredentials);
         }
 

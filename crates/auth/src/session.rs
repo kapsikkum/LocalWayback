@@ -9,9 +9,10 @@ use std::time::Duration;
 use localwayback_core::domain::UserRole;
 use localwayback_core::ids::{new_id, now_ms};
 use sha2::{Digest, Sha256};
-use sqlx::SqlitePool;
+use sqlx::AnyPool;
 
 use crate::AuthError;
+use localwayback_core::db::DbBool;
 
 /// Cookie carrying the session secret.
 pub const SESSION_COOKIE: &str = "lw_session";
@@ -27,7 +28,7 @@ struct SessionRow {
     last_seen_at: i64,
     username: String,
     role: String,
-    disabled: bool,
+    disabled: DbBool,
 }
 
 /// A freshly created session. The raw token and CSRF value are only available
@@ -81,7 +82,7 @@ pub fn new_csrf_token() -> String {
 /// Persist a new session. `absolute` is the hard lifetime; `idle` is the
 /// inactivity window refreshed on every authenticated request.
 pub async fn create_session(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     user_id: &str,
     idle: Duration,
     absolute: Duration,
@@ -97,7 +98,7 @@ pub async fn create_session(
     let expires_at = now.saturating_add(absolute_ms);
     let idle_expires_at = now.saturating_add(idle_ms);
 
-    sqlx::query(
+    localwayback_core::db::query(
         "INSERT INTO sessions
             (id, user_id, token_hash, csrf, user_agent, ip, expires_at, created_at, last_seen_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -126,12 +127,12 @@ pub async fn create_session(
 /// Resolve a raw session token. Expired sessions are deleted. `last_seen_at`
 /// is refreshed on success.
 pub async fn authenticate_session(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     raw: &str,
     idle: Duration,
     now: i64,
 ) -> Result<Option<SessionUser>, AuthError> {
-    let row = sqlx::query_as::<_, SessionRow>(
+    let row = localwayback_core::db::query_as::<SessionRow>(
         "SELECT s.id, s.user_id, s.csrf, s.expires_at, s.last_seen_at,
                 u.username, u.role, u.disabled
          FROM sessions s
@@ -148,15 +149,15 @@ pub async fn authenticate_session(
 
     let idle_ms = i64::try_from(idle.as_millis()).unwrap_or(i64::MAX);
     let expired = row.expires_at <= now || row.last_seen_at.saturating_add(idle_ms) <= now;
-    if expired || row.disabled {
-        let _ = sqlx::query("DELETE FROM sessions WHERE id = ?")
+    if expired || *row.disabled {
+        let _ = localwayback_core::db::query("DELETE FROM sessions WHERE id = ?")
             .bind(&row.id)
             .execute(pool)
             .await;
         return Ok(None);
     }
 
-    sqlx::query("UPDATE sessions SET last_seen_at = ? WHERE id = ?")
+    localwayback_core::db::query("UPDATE sessions SET last_seen_at = ? WHERE id = ?")
         .bind(now)
         .bind(&row.id)
         .execute(pool)
@@ -174,8 +175,8 @@ pub async fn authenticate_session(
 }
 
 /// Delete a session by raw token. Used by logout.
-pub async fn delete_session(pool: &SqlitePool, raw: &str) -> Result<(), AuthError> {
-    sqlx::query("DELETE FROM sessions WHERE token_hash = ?")
+pub async fn delete_session(pool: &AnyPool, raw: &str) -> Result<(), AuthError> {
+    localwayback_core::db::query("DELETE FROM sessions WHERE token_hash = ?")
         .bind(token_hash(raw))
         .execute(pool)
         .await?;
@@ -183,8 +184,8 @@ pub async fn delete_session(pool: &SqlitePool, raw: &str) -> Result<(), AuthErro
 }
 
 /// Delete one session row by id (force logout from the admin console).
-pub async fn delete_session_by_id(pool: &SqlitePool, id: &str) -> Result<(), AuthError> {
-    sqlx::query("DELETE FROM sessions WHERE id = ?")
+pub async fn delete_session_by_id(pool: &AnyPool, id: &str) -> Result<(), AuthError> {
+    localwayback_core::db::query("DELETE FROM sessions WHERE id = ?")
         .bind(id)
         .execute(pool)
         .await?;
@@ -192,8 +193,8 @@ pub async fn delete_session_by_id(pool: &SqlitePool, id: &str) -> Result<(), Aut
 }
 
 /// Force logout everywhere for one user.
-pub async fn delete_sessions_for_user(pool: &SqlitePool, user_id: &str) -> Result<(), AuthError> {
-    sqlx::query("DELETE FROM sessions WHERE user_id = ?")
+pub async fn delete_sessions_for_user(pool: &AnyPool, user_id: &str) -> Result<(), AuthError> {
+    localwayback_core::db::query("DELETE FROM sessions WHERE user_id = ?")
         .bind(user_id)
         .execute(pool)
         .await?;

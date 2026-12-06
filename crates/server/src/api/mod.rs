@@ -30,7 +30,7 @@ use localwayback_ingest::IngestError;
 use localwayback_storage::StorageError;
 use localwayback_torrent::TorrentError;
 use serde_json::json;
-use sqlx::SqlitePool;
+use sqlx::AnyPool;
 
 use crate::AppState;
 
@@ -270,7 +270,7 @@ pub fn router() -> Router<Arc<AppState>> {
 }
 
 /// Resolve a collection slug (preferred) or ULID.
-pub async fn resolve_collection(pool: &SqlitePool, value: &str) -> ApiResult<String> {
+pub async fn resolve_collection(pool: &AnyPool, value: &str) -> ApiResult<String> {
     if let Some(found) = collections_repo::get_by_slug(pool, value).await? {
         return Ok(found.id);
     }

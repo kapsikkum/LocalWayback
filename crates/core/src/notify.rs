@@ -457,7 +457,7 @@ mod tests {
             code: "job_failed".to_string(),
             message: "job failed".to_string(),
             detail_json: Some(r#"{"job_id":"abc"}"#.to_string()),
-            acknowledged: false,
+            acknowledged: crate::db::DbBool(false),
             created_at: 1_700_000_000_000,
         };
         let payload = WebhookPayload::from_record(&record);
@@ -481,7 +481,7 @@ mod tests {
                 r#"{"error":"exec /nix/store/abc-ffmpeg/bin/ffmpeg failed","path":"/home/lw/data"}"#
                     .to_string(),
             ),
-            acknowledged: false,
+            acknowledged: crate::db::DbBool(false),
             created_at: 1_700_000_000_000,
         };
         let payload = WebhookPayload::from_record(&record);

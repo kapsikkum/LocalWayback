@@ -5,7 +5,7 @@
 //! `reset_on_startup` is called once when the process boots: an `inflight` row
 //! belongs to a request that no longer exists.
 
-use sqlx::SqlitePool;
+use sqlx::AnyPool;
 
 use localwayback_core::Result as CoreResult;
 use localwayback_core::ids::now_ms;
@@ -15,11 +15,11 @@ use crate::repo::{self, EnqueueUrl};
 
 #[derive(Clone)]
 pub struct Frontier {
-    pool: SqlitePool,
+    pool: AnyPool,
 }
 
 impl Frontier {
-    pub fn new(pool: SqlitePool) -> Self {
+    pub fn new(pool: AnyPool) -> Self {
         Self { pool }
     }
 

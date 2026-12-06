@@ -431,10 +431,10 @@ fn read_error(err: StorageError) -> ApiError {
 
 /// RFC 3339 UTC capture time for a payload blob, when exactly one is known.
 async fn captured_at_header(
-    pool: &sqlx::SqlitePool,
+    pool: &sqlx::AnyPool,
     blob_hash: &str,
 ) -> Result<Option<String>, sqlx::Error> {
-    let (min, max): (Option<i64>, Option<i64>) = sqlx::query_as(
+    let (min, max): (Option<i64>, Option<i64>) = localwayback_core::db::query_as(
         "SELECT MIN(captured_at), MAX(captured_at) FROM web_captures
          WHERE payload_blob_hash = ? AND captured_at IS NOT NULL",
     )

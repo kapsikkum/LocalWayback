@@ -55,13 +55,14 @@ impl JobHandler for DoctorHandler {
         };
         let run_id = new_id();
         let started = now_ms();
-        if let Err(err) =
-            sqlx::query("INSERT INTO doctor_runs (id, started_at, fix) VALUES (?, ?, ?)")
-                .bind(&run_id)
-                .bind(started)
-                .bind(payload.fix)
-                .execute(ctx.pool())
-                .await
+        if let Err(err) = localwayback_core::db::query(
+            "INSERT INTO doctor_runs (id, started_at, fix) VALUES (?, ?, ?)",
+        )
+        .bind(&run_id)
+        .bind(started)
+        .bind(payload.fix)
+        .execute(ctx.pool())
+        .await
         {
             return JobOutcome::Retry {
                 error: format!("could not record doctor run: {err}"),
@@ -77,7 +78,7 @@ impl JobHandler for DoctorHandler {
 
         for name in &names {
             if ctx.is_cancelled() {
-                let _ = sqlx::query("DELETE FROM doctor_runs WHERE id = ?")
+                let _ = localwayback_core::db::query("DELETE FROM doctor_runs WHERE id = ?")
                     .bind(&run_id)
                     .execute(ctx.pool())
                     .await;
@@ -128,7 +129,7 @@ impl JobHandler for DoctorHandler {
 
         let finished = now_ms();
         let details_json = Value::Array(details).to_string();
-        let update = sqlx::query(
+        let update = localwayback_core::db::query(
             "UPDATE doctor_runs
              SET finished_at = ?, tier_count = ?, db_replicas = ?, storage_files = ?,
                  missing_in_storage = ?, adopted = ?, mismatched = ?, orphans = ?,

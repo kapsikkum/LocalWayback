@@ -380,16 +380,17 @@ async fn warc_upload_creates_an_item_and_indexes_records() {
     assert!(html.contains("/items/"), "result should link the item");
     assert!(html.contains("project:test"));
 
-    let items: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM items")
+    let items: i64 = localwayback_core::db::query_scalar("SELECT COUNT(*) FROM items")
         .fetch_one(&state.pool)
         .await
         .expect("count items");
     assert!(items >= 1, "the WARC should create an item");
-    let captures: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM web_captures WHERE source_type = 'local_warc'")
-            .fetch_one(&state.pool)
-            .await
-            .expect("count captures");
+    let captures: i64 = localwayback_core::db::query_scalar(
+        "SELECT COUNT(*) FROM web_captures WHERE source_type = 'local_warc'",
+    )
+    .fetch_one(&state.pool)
+    .await
+    .expect("count captures");
     assert_eq!(captures, 2, "both response records should be indexed");
 }
 

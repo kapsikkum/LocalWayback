@@ -1,7 +1,7 @@
 //! SQLite persistence for git sources, repositories, snapshots and threads.
 
 use localwayback_core::ids::{new_id, now_ms};
-use sqlx::SqlitePool;
+use sqlx::AnyPool;
 
 use crate::error::{GitError, Result};
 use crate::model::{
@@ -15,17 +15,13 @@ const REPO_COLUMNS: &str = "r.id, r.source_id, s.name AS source_name, s.kind AS 
     r.description, r.archived, r.visibility, r.deleted_upstream,
     r.consecutive_failures, r.last_error, r.created_at, r.updated_at";
 
-pub async fn create_source(
-    pool: &SqlitePool,
-    name: &str,
-    base_url: Option<&str>,
-) -> Result<String> {
+pub async fn create_source(pool: &AnyPool, name: &str, base_url: Option<&str>) -> Result<String> {
     if let Some(existing) = source_by_name(pool, name).await? {
         return Ok(existing.id);
     }
     let id = new_id();
     let now = now_ms();
-    sqlx::query(
+    localwayback_core::db::query(
         "INSERT INTO git_sources
              (id, name, kind, base_url, include_json, options_json, enabled, created_at, updated_at)
          VALUES (?, ?, 'generic_git', ?, '{}', ?, 1, ?, ?)",
@@ -45,8 +41,8 @@ fn default_options_json() -> &'static str {
     r#"{"include_issues":true,"include_prs":true,"include_wiki":false,"include_releases":false,"include_discussions":false,"mirror_refs":true}"#
 }
 
-pub async fn source_by_name(pool: &SqlitePool, name: &str) -> Result<Option<GitSourceRecord>> {
-    let row = sqlx::query_as::<_, GitSourceRecord>(
+pub async fn source_by_name(pool: &AnyPool, name: &str) -> Result<Option<GitSourceRecord>> {
+    let row = localwayback_core::db::query_as::<GitSourceRecord>(
         "SELECT id, name, kind, base_url, token_secret_ref, include_json, options_json,
                 enabled, created_at, updated_at
          FROM git_sources WHERE name = ?",
@@ -57,8 +53,8 @@ pub async fn source_by_name(pool: &SqlitePool, name: &str) -> Result<Option<GitS
     Ok(row)
 }
 
-pub async fn get_source(pool: &SqlitePool, id: &str) -> Result<Option<GitSourceRecord>> {
-    let row = sqlx::query_as::<_, GitSourceRecord>(
+pub async fn get_source(pool: &AnyPool, id: &str) -> Result<Option<GitSourceRecord>> {
+    let row = localwayback_core::db::query_as::<GitSourceRecord>(
         "SELECT id, name, kind, base_url, token_secret_ref, include_json, options_json,
                 enabled, created_at, updated_at
          FROM git_sources WHERE id = ?",
@@ -70,7 +66,7 @@ pub async fn get_source(pool: &SqlitePool, id: &str) -> Result<Option<GitSourceR
 }
 
 pub async fn create_repo(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     source_id: &str,
     owner: &str,
     name: &str,
@@ -82,7 +78,7 @@ pub async fn create_repo(
     }
     let id = new_id();
     let now = now_ms();
-    sqlx::query(
+    localwayback_core::db::query(
         "INSERT INTO git_repos
              (id, source_id, owner, name, upstream_url, mirrored_bare_key,
               created_at, updated_at)
@@ -101,12 +97,12 @@ pub async fn create_repo(
     Ok(id)
 }
 
-pub async fn get_repo(pool: &SqlitePool, id: &str) -> Result<Option<GitRepoRecord>> {
+pub async fn get_repo(pool: &AnyPool, id: &str) -> Result<Option<GitRepoRecord>> {
     let sql = format!(
         "SELECT {REPO_COLUMNS} FROM git_repos r
          JOIN git_sources s ON s.id = r.source_id WHERE r.id = ?"
     );
-    let row = sqlx::query_as::<_, GitRepoRecord>(&sql)
+    let row = localwayback_core::db::query_as::<GitRepoRecord>(&sql)
         .bind(id)
         .fetch_optional(pool)
         .await?;
@@ -114,7 +110,7 @@ pub async fn get_repo(pool: &SqlitePool, id: &str) -> Result<Option<GitRepoRecor
 }
 
 pub async fn repo_by_path(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     source_id: &str,
     owner: &str,
     name: &str,
@@ -124,7 +120,7 @@ pub async fn repo_by_path(
          JOIN git_sources s ON s.id = r.source_id
          WHERE r.source_id = ? AND r.owner = ? AND r.name = ?"
     );
-    let row = sqlx::query_as::<_, GitRepoRecord>(&sql)
+    let row = localwayback_core::db::query_as::<GitRepoRecord>(&sql)
         .bind(source_id)
         .bind(owner)
         .bind(name)
@@ -135,7 +131,7 @@ pub async fn repo_by_path(
 
 /// Resolve a repo by source name plus owner/name, or by bare repo id.
 pub async fn resolve_repo(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     source: Option<&str>,
     owner: Option<&str>,
     name: Option<&str>,
@@ -153,23 +149,20 @@ pub async fn resolve_repo(
     repo_by_path(pool, &source.id, owner, name).await
 }
 
-pub async fn list_repos(pool: &SqlitePool) -> Result<Vec<GitRepoRecord>> {
+pub async fn list_repos(pool: &AnyPool) -> Result<Vec<GitRepoRecord>> {
     let sql = format!(
         "SELECT {REPO_COLUMNS} FROM git_repos r
          JOIN git_sources s ON s.id = r.source_id
          ORDER BY s.name, r.owner, r.name"
     );
-    let rows = sqlx::query_as::<_, GitRepoRecord>(&sql)
+    let rows = localwayback_core::db::query_as::<GitRepoRecord>(&sql)
         .fetch_all(pool)
         .await?;
     Ok(rows)
 }
 
-pub async fn latest_snapshot(
-    pool: &SqlitePool,
-    repo_id: &str,
-) -> Result<Option<GitSnapshotRecord>> {
-    let row = sqlx::query_as::<_, GitSnapshotRecord>(
+pub async fn latest_snapshot(pool: &AnyPool, repo_id: &str) -> Result<Option<GitSnapshotRecord>> {
+    let row = localwayback_core::db::query_as::<GitSnapshotRecord>(
         "SELECT id, repo_id, taken_at, head_sha, refs_json, pack_blob_hashes_json,
                 bundle_blob_hash, size_bytes, rewritten_history
          FROM git_repo_snapshots
@@ -181,8 +174,8 @@ pub async fn latest_snapshot(
     Ok(row)
 }
 
-pub async fn snapshots(pool: &SqlitePool, repo_id: &str) -> Result<Vec<GitSnapshotRecord>> {
-    let rows = sqlx::query_as::<_, GitSnapshotRecord>(
+pub async fn snapshots(pool: &AnyPool, repo_id: &str) -> Result<Vec<GitSnapshotRecord>> {
+    let rows = localwayback_core::db::query_as::<GitSnapshotRecord>(
         "SELECT id, repo_id, taken_at, head_sha, refs_json, pack_blob_hashes_json,
                 bundle_blob_hash, size_bytes, rewritten_history
          FROM git_repo_snapshots
@@ -195,11 +188,11 @@ pub async fn snapshots(pool: &SqlitePool, repo_id: &str) -> Result<Vec<GitSnapsh
 }
 
 pub async fn snapshot_at_head(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     repo_id: &str,
     head_sha: &str,
 ) -> Result<Option<GitSnapshotRecord>> {
-    let row = sqlx::query_as::<_, GitSnapshotRecord>(
+    let row = localwayback_core::db::query_as::<GitSnapshotRecord>(
         "SELECT id, repo_id, taken_at, head_sha, refs_json, pack_blob_hashes_json,
                 bundle_blob_hash, size_bytes, rewritten_history
          FROM git_repo_snapshots WHERE repo_id = ? AND head_sha = ?",
@@ -213,7 +206,7 @@ pub async fn snapshot_at_head(
 
 #[allow(clippy::too_many_arguments)]
 pub async fn insert_snapshot(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     repo_id: &str,
     head_sha: &str,
     refs_json: &str,
@@ -222,7 +215,7 @@ pub async fn insert_snapshot(
     rewritten_history: bool,
 ) -> Result<String> {
     let id = new_id();
-    sqlx::query(
+    localwayback_core::db::query(
         "INSERT INTO git_repo_snapshots
              (id, repo_id, taken_at, head_sha, refs_json, pack_blob_hashes_json,
               bundle_blob_hash, size_bytes, rewritten_history)
@@ -243,12 +236,12 @@ pub async fn insert_snapshot(
 }
 
 pub async fn update_repo_after_sync(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     repo_id: &str,
     head_sha: Option<&str>,
     default_branch: Option<&str>,
 ) -> Result<()> {
-    sqlx::query(
+    localwayback_core::db::query(
         "UPDATE git_repos SET
              last_fetch_at = ?, last_commit_sha = COALESCE(?, last_commit_sha),
              default_branch = COALESCE(?, default_branch),
@@ -265,8 +258,8 @@ pub async fn update_repo_after_sync(
     Ok(())
 }
 
-pub async fn record_failure(pool: &SqlitePool, repo_id: &str, error: &str) -> Result<()> {
-    sqlx::query(
+pub async fn record_failure(pool: &AnyPool, repo_id: &str, error: &str) -> Result<()> {
+    localwayback_core::db::query(
         "UPDATE git_repos SET consecutive_failures = consecutive_failures + 1,
              last_error = ?, updated_at = ? WHERE id = ?",
     )
@@ -278,8 +271,8 @@ pub async fn record_failure(pool: &SqlitePool, repo_id: &str, error: &str) -> Re
     Ok(())
 }
 
-pub async fn sync_state(pool: &SqlitePool, repo_id: &str, kind: &str) -> Result<GitSyncState> {
-    let row = sqlx::query_as::<_, GitSyncState>(
+pub async fn sync_state(pool: &AnyPool, repo_id: &str, kind: &str) -> Result<GitSyncState> {
+    let row = localwayback_core::db::query_as::<GitSyncState>(
         "SELECT etag, last_synced_at, cursor, last_status, last_error, rate_limit_json
          FROM git_sync_state WHERE repo_id = ? AND kind = ?",
     )
@@ -292,7 +285,7 @@ pub async fn sync_state(pool: &SqlitePool, repo_id: &str, kind: &str) -> Result<
 
 #[allow(clippy::too_many_arguments)]
 pub async fn put_sync_state(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     repo_id: &str,
     kind: &str,
     etag: Option<&str>,
@@ -302,7 +295,7 @@ pub async fn put_sync_state(
     error: Option<&str>,
     rate_limit_json: Option<&str>,
 ) -> Result<()> {
-    sqlx::query(
+    localwayback_core::db::query(
         "INSERT INTO git_sync_state
              (repo_id, kind, etag, last_synced_at, cursor, last_status, last_error, rate_limit_json)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?)
@@ -328,7 +321,7 @@ pub async fn put_sync_state(
 }
 
 pub async fn upsert_thread(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     repo_id: &str,
     parsed: &ParsedThread,
     body_md: Option<&str>,
@@ -337,7 +330,7 @@ pub async fn upsert_thread(
     let labels_json = serde_json::to_string(&parsed.labels)
         .map_err(|err| GitError::Provider(format!("labels: {err}")))?;
     let raw_json = parsed.raw.to_string();
-    let existing: Option<String> = sqlx::query_scalar(
+    let existing: Option<String> = localwayback_core::db::query_scalar(
         "SELECT id FROM git_threads WHERE repo_id = ? AND kind = ? AND number = ?",
     )
     .bind(repo_id)
@@ -347,7 +340,7 @@ pub async fn upsert_thread(
     .await?;
 
     if let Some(id) = existing {
-        sqlx::query(
+        localwayback_core::db::query(
             "UPDATE git_threads SET
                  external_id = ?, title = ?, body_md = ?, state = ?, author = ?,
                  labels_json = ?, milestone = ?, created_at_upstream = ?,
@@ -376,7 +369,7 @@ pub async fn upsert_thread(
         Ok((id, false))
     } else {
         let id = new_id();
-        sqlx::query(
+        localwayback_core::db::query(
             "INSERT INTO git_threads
                  (id, repo_id, kind, number, external_id, title, body_md, state, author,
                   labels_json, milestone, created_at_upstream, updated_at_upstream,
@@ -410,7 +403,7 @@ pub async fn upsert_thread(
 
 #[allow(clippy::too_many_arguments)]
 pub async fn upsert_event(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     thread_id: &str,
     kind: &str,
     source_key: &str,
@@ -421,7 +414,7 @@ pub async fn upsert_event(
     snapshot_at: i64,
     ordinal: i64,
 ) -> Result<String> {
-    let id: String = sqlx::query_scalar(
+    let id: String = localwayback_core::db::query_scalar(
         "INSERT INTO git_thread_events
              (id, thread_id, kind, source_key, author, body_md, meta_json,
               created_at_upstream, snapshot_at, ordinal)
@@ -453,7 +446,7 @@ pub async fn upsert_event(
 
 #[allow(clippy::too_many_arguments)]
 pub async fn upsert_attachment(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     thread_id: &str,
     event_id: Option<&str>,
     filename: &str,
@@ -463,7 +456,7 @@ pub async fn upsert_attachment(
     status: &str,
     skip_reason: Option<&str>,
 ) -> Result<String> {
-    let id: String = sqlx::query_scalar(
+    let id: String = localwayback_core::db::query_scalar(
         "INSERT INTO git_thread_attachments
              (id, thread_id, event_id, filename, blob_hash, original_url,
               size_bytes, status, skip_reason, created_at)
@@ -493,12 +486,12 @@ pub async fn upsert_attachment(
 }
 
 pub async fn thread_by_number(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     repo_id: &str,
     kind: &str,
     number: i64,
 ) -> Result<Option<GitThreadRecord>> {
-    let row = sqlx::query_as::<_, GitThreadRecord>(
+    let row = localwayback_core::db::query_as::<GitThreadRecord>(
         "SELECT id, repo_id, kind, number, external_id, title, body_md,
                 body_html_snapshot, state, author, labels_json, milestone,
                 created_at_upstream, updated_at_upstream, closed_at_upstream,
@@ -515,11 +508,11 @@ pub async fn thread_by_number(
 }
 
 pub async fn wiki_page_by_slug(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     repo_id: &str,
     slug: &str,
 ) -> Result<Option<GitThreadRecord>> {
-    let row = sqlx::query_as::<_, GitThreadRecord>(
+    let row = localwayback_core::db::query_as::<GitThreadRecord>(
         "SELECT id, repo_id, kind, number, external_id, title, body_md,
                 body_html_snapshot, state, author, labels_json, milestone,
                 created_at_upstream, updated_at_upstream, closed_at_upstream,
@@ -535,8 +528,8 @@ pub async fn wiki_page_by_slug(
     Ok(row)
 }
 
-pub async fn threads(pool: &SqlitePool, repo_id: &str, kind: &str) -> Result<Vec<GitThreadRecord>> {
-    let rows = sqlx::query_as::<_, GitThreadRecord>(
+pub async fn threads(pool: &AnyPool, repo_id: &str, kind: &str) -> Result<Vec<GitThreadRecord>> {
+    let rows = localwayback_core::db::query_as::<GitThreadRecord>(
         "SELECT id, repo_id, kind, number, external_id, title, body_md,
                 body_html_snapshot, state, author, labels_json, milestone,
                 created_at_upstream, updated_at_upstream, closed_at_upstream,
@@ -552,8 +545,8 @@ pub async fn threads(pool: &SqlitePool, repo_id: &str, kind: &str) -> Result<Vec
     Ok(rows)
 }
 
-pub async fn all_threads(pool: &SqlitePool, repo_id: &str) -> Result<Vec<GitThreadRecord>> {
-    let rows = sqlx::query_as::<_, GitThreadRecord>(
+pub async fn all_threads(pool: &AnyPool, repo_id: &str) -> Result<Vec<GitThreadRecord>> {
+    let rows = localwayback_core::db::query_as::<GitThreadRecord>(
         "SELECT id, repo_id, kind, number, external_id, title, body_md,
                 body_html_snapshot, state, author, labels_json, milestone,
                 created_at_upstream, updated_at_upstream, closed_at_upstream,
@@ -568,11 +561,8 @@ pub async fn all_threads(pool: &SqlitePool, repo_id: &str) -> Result<Vec<GitThre
     Ok(rows)
 }
 
-pub async fn thread_events(
-    pool: &SqlitePool,
-    thread_id: &str,
-) -> Result<Vec<GitThreadEventRecord>> {
-    let rows = sqlx::query_as::<_, GitThreadEventRecord>(
+pub async fn thread_events(pool: &AnyPool, thread_id: &str) -> Result<Vec<GitThreadEventRecord>> {
+    let rows = localwayback_core::db::query_as::<GitThreadEventRecord>(
         "SELECT id, thread_id, kind, source_key, author, body_md,
                 body_html_snapshot, meta_json, created_at_upstream, snapshot_at, ordinal
          FROM git_thread_events WHERE thread_id = ? ORDER BY ordinal, created_at_upstream",
@@ -584,10 +574,10 @@ pub async fn thread_events(
 }
 
 pub async fn thread_attachments(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     thread_id: &str,
 ) -> Result<Vec<GitAttachmentRecord>> {
-    let rows = sqlx::query_as::<_, GitAttachmentRecord>(
+    let rows = localwayback_core::db::query_as::<GitAttachmentRecord>(
         "SELECT id, thread_id, event_id, filename, blob_hash, original_url,
                 size_bytes, status, skip_reason, created_at
          FROM git_thread_attachments WHERE thread_id = ? ORDER BY created_at",
@@ -598,8 +588,8 @@ pub async fn thread_attachments(
     Ok(rows)
 }
 
-pub async fn attachment_by_id(pool: &SqlitePool, id: &str) -> Result<Option<GitAttachmentRecord>> {
-    let row = sqlx::query_as::<_, GitAttachmentRecord>(
+pub async fn attachment_by_id(pool: &AnyPool, id: &str) -> Result<Option<GitAttachmentRecord>> {
+    let row = localwayback_core::db::query_as::<GitAttachmentRecord>(
         "SELECT id, thread_id, event_id, filename, blob_hash, original_url,
                 size_bytes, status, skip_reason, created_at
          FROM git_thread_attachments WHERE id = ?",
@@ -611,11 +601,11 @@ pub async fn attachment_by_id(pool: &SqlitePool, id: &str) -> Result<Option<GitA
 }
 
 pub async fn attachment_for_url(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     thread_id: &str,
     original_url: &str,
 ) -> Result<Option<GitAttachmentRecord>> {
-    let row = sqlx::query_as::<_, GitAttachmentRecord>(
+    let row = localwayback_core::db::query_as::<GitAttachmentRecord>(
         "SELECT id, thread_id, event_id, filename, blob_hash, original_url,
                 size_bytes, status, skip_reason, created_at
          FROM git_thread_attachments WHERE thread_id = ? AND original_url = ?",
@@ -627,8 +617,8 @@ pub async fn attachment_for_url(
     Ok(row)
 }
 
-pub async fn attachment_in_repo(pool: &SqlitePool, id: &str, repo_id: &str) -> Result<bool> {
-    let found: Option<i64> = sqlx::query_scalar(
+pub async fn attachment_in_repo(pool: &AnyPool, id: &str, repo_id: &str) -> Result<bool> {
+    let found: Option<i64> = localwayback_core::db::query_scalar(
         "SELECT 1 FROM git_thread_attachments a
          JOIN git_threads t ON t.id = a.thread_id
          WHERE a.id = ? AND t.repo_id = ?",
@@ -640,26 +630,27 @@ pub async fn attachment_in_repo(pool: &SqlitePool, id: &str, repo_id: &str) -> R
     Ok(found.is_some())
 }
 
-pub async fn count_threads(pool: &SqlitePool, repo_id: &str, kind: &str) -> Result<i64> {
-    let count: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM git_threads WHERE repo_id = ? AND kind = ?")
-            .bind(repo_id)
-            .bind(kind)
-            .fetch_one(pool)
-            .await?;
+pub async fn count_threads(pool: &AnyPool, repo_id: &str, kind: &str) -> Result<i64> {
+    let count: i64 = localwayback_core::db::query_scalar(
+        "SELECT COUNT(*) FROM git_threads WHERE repo_id = ? AND kind = ?",
+    )
+    .bind(repo_id)
+    .bind(kind)
+    .fetch_one(pool)
+    .await?;
     Ok(count)
 }
 
-pub async fn mark_vanished(pool: &SqlitePool, thread_id: &str) -> Result<()> {
-    sqlx::query("UPDATE git_threads SET vanished_upstream = 1 WHERE id = ?")
+pub async fn mark_vanished(pool: &AnyPool, thread_id: &str) -> Result<()> {
+    localwayback_core::db::query("UPDATE git_threads SET vanished_upstream = 1 WHERE id = ?")
         .bind(thread_id)
         .execute(pool)
         .await?;
     Ok(())
 }
 
-pub async fn clear_vanished(pool: &SqlitePool, thread_id: &str) -> Result<()> {
-    sqlx::query("UPDATE git_threads SET vanished_upstream = 0 WHERE id = ?")
+pub async fn clear_vanished(pool: &AnyPool, thread_id: &str) -> Result<()> {
+    localwayback_core::db::query("UPDATE git_threads SET vanished_upstream = 0 WHERE id = ?")
         .bind(thread_id)
         .execute(pool)
         .await?;
@@ -671,11 +662,11 @@ pub async fn clear_vanished(pool: &SqlitePool, thread_id: &str) -> Result<()> {
 /// The UI needs to tell "never registered a mirror" apart from "the clone is
 /// still running". Rows whose payload cannot be parsed are ignored.
 pub async fn latest_sync_states(
-    pool: &SqlitePool,
+    pool: &AnyPool,
 ) -> Result<std::collections::HashMap<String, (String, Option<String>)>> {
     use sqlx::Row;
 
-    let rows = sqlx::query(
+    let rows = localwayback_core::db::query(
         "SELECT payload_json, status, last_error FROM jobs
          WHERE kind = ? ORDER BY created_at DESC",
     )

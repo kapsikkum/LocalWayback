@@ -8,7 +8,7 @@ use localwayback_ingest::IngestService;
 use localwayback_testing::test_env;
 use localwayback_torrent::dht::{filter, repo};
 use localwayback_torrent::{DhtService, TorrentService, gate};
-use sqlx::SqlitePool;
+use sqlx::AnyPool;
 
 async fn torrent_service(env: &localwayback_testing::TestEnv) -> Arc<TorrentService> {
     let ingest = IngestService::new(
@@ -21,8 +21,8 @@ async fn torrent_service(env: &localwayback_testing::TestEnv) -> Arc<TorrentServ
     Arc::new(TorrentService::new(env.pool.clone(), ingest))
 }
 
-async fn count(pool: &SqlitePool, sql: &str) -> i64 {
-    sqlx::query_scalar(sql)
+async fn count(pool: &AnyPool, sql: &str) -> i64 {
+    localwayback_core::db::query_scalar(sql)
         .fetch_one(pool)
         .await
         .expect("count")
@@ -119,7 +119,7 @@ async fn observations_roll_up_without_double_counting() {
         .await
         .expect("observation");
     repo::rollup_discoveries(&env.pool).await.expect("rollup");
-    let first = sqlx::query_as::<_, (i64, String)>(
+    let first = localwayback_core::db::query_as::<(i64, String)>(
         "SELECT observations, metadata_state FROM dht_discoveries WHERE info_hash = ?",
     )
     .bind(&hash)
@@ -131,12 +131,13 @@ async fn observations_roll_up_without_double_counting() {
     repo::rollup_discoveries(&env.pool)
         .await
         .expect("second rollup");
-    let second: i64 =
-        sqlx::query_scalar("SELECT observations FROM dht_discoveries WHERE info_hash = ?")
-            .bind(&hash)
-            .fetch_one(&env.pool)
-            .await
-            .expect("count");
+    let second: i64 = localwayback_core::db::query_scalar(
+        "SELECT observations FROM dht_discoveries WHERE info_hash = ?",
+    )
+    .bind(&hash)
+    .fetch_one(&env.pool)
+    .await
+    .expect("count");
     assert_eq!(second, 2, "rollup recomputes instead of adding");
 }
 
@@ -159,12 +160,13 @@ async fn metadata_state_machine_and_blocklist_never_store_names() {
         .expect("block");
     let report = service.metadata_batch(10).await.expect("metadata batch");
     assert_eq!(report.blocked, 1);
-    let state: String =
-        sqlx::query_scalar("SELECT metadata_state FROM dht_discoveries WHERE info_hash = ?")
-            .bind(&hash)
-            .fetch_one(&env.pool)
-            .await
-            .expect("state");
+    let state: String = localwayback_core::db::query_scalar(
+        "SELECT metadata_state FROM dht_discoveries WHERE info_hash = ?",
+    )
+    .bind(&hash)
+    .fetch_one(&env.pool)
+    .await
+    .expect("state");
     assert_eq!(state, "blocked");
     assert_eq!(count(&env.pool, "SELECT COUNT(*) FROM torrents").await, 0);
     assert_eq!(
@@ -198,7 +200,7 @@ async fn metadata_state_machine_and_blocklist_never_store_names() {
     .await
     .expect("new observation");
     repo::rollup_discoveries(&env.pool).await.expect("rollup");
-    let reset = sqlx::query_as::<_, (String, i64)>(
+    let reset = localwayback_core::db::query_as::<(String, i64)>(
         "SELECT metadata_state, attempts FROM dht_discoveries WHERE info_hash = ?",
     )
     .bind(&other)

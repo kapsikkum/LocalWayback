@@ -11,7 +11,7 @@ use localwayback_core::jobs::JobContext;
 use localwayback_core::repos::blobs;
 use localwayback_storage::StorageRouter;
 use sha2::{Digest, Sha256};
-use sqlx::SqlitePool;
+use sqlx::AnyPool;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use crate::error::{ExportError, Result};
@@ -25,7 +25,7 @@ const PROVENANCE_PATH: &str = "data/manifests/provenance.jsonl";
 
 /// Build one export artifact into `dir` (which must already exist).
 pub async fn build_into(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     router: &Arc<StorageRouter>,
     scope: &ExportScope,
     format: ExportFormat,
@@ -40,7 +40,7 @@ pub async fn build_into(
 }
 
 async fn build_bagit(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     router: &Arc<StorageRouter>,
     scope: &ExportScope,
     dir: &Path,
@@ -163,7 +163,7 @@ async fn build_bagit(
 }
 
 async fn build_jsonl(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     _router: &Arc<StorageRouter>,
     scope: &ExportScope,
     dir: &Path,
@@ -335,7 +335,7 @@ pub async fn verify_bagit(dir: &Path) -> Result<u64> {
 }
 
 /// Read a blob's row without touching replicas (used by estimates/tests).
-pub async fn blob_meta(pool: &SqlitePool, blob_hash: &str) -> Result<Option<blobs::BlobRecord>> {
+pub async fn blob_meta(pool: &AnyPool, blob_hash: &str) -> Result<Option<blobs::BlobRecord>> {
     Ok(blobs::get(pool, blob_hash).await?)
 }
 

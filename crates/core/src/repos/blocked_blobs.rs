@@ -5,7 +5,7 @@
 //! ingest fail for that BLAKE3 until an admin removes it.
 
 use serde::Serialize;
-use sqlx::{SqliteConnection, SqlitePool};
+use sqlx::{AnyConnection, AnyPool};
 
 use crate::error::Result;
 use crate::ids::now_ms;
@@ -22,16 +22,17 @@ pub struct BlockedBlob {
 /// Record a blocked hash inside the caller's transaction. Re-blocking keeps the
 /// original row so the first reason and actor survive.
 pub async fn block_tx(
-    conn: &mut SqliteConnection,
+    conn: &mut AnyConnection,
     blake3_hex: &str,
     reason: &str,
     takedown_id: Option<&str>,
     blocked_by: &str,
 ) -> Result<()> {
-    sqlx::query(
-        "INSERT OR IGNORE INTO blocked_blobs
+    crate::db::query(
+        "INSERT INTO blocked_blobs
              (blake3_hex, reason, takedown_id, blocked_by, blocked_at)
-         VALUES (?, ?, ?, ?, ?)",
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT DO NOTHING",
     )
     .bind(blake3_hex)
     .bind(reason)
@@ -43,16 +44,17 @@ pub async fn block_tx(
     Ok(())
 }
 
-pub async fn is_blocked(pool: &SqlitePool, blake3_hex: &str) -> Result<bool> {
-    let found: Option<i64> = sqlx::query_scalar("SELECT 1 FROM blocked_blobs WHERE blake3_hex = ?")
-        .bind(blake3_hex)
-        .fetch_optional(pool)
-        .await?;
+pub async fn is_blocked(pool: &AnyPool, blake3_hex: &str) -> Result<bool> {
+    let found: Option<i64> =
+        crate::db::query_scalar("SELECT 1 FROM blocked_blobs WHERE blake3_hex = ?")
+            .bind(blake3_hex)
+            .fetch_optional(pool)
+            .await?;
     Ok(found.is_some())
 }
 
-pub async fn list(pool: &SqlitePool, limit: i64) -> Result<Vec<BlockedBlob>> {
-    let rows = sqlx::query_as::<_, BlockedBlob>(
+pub async fn list(pool: &AnyPool, limit: i64) -> Result<Vec<BlockedBlob>> {
+    let rows = crate::db::query_as::<BlockedBlob>(
         "SELECT blake3_hex, reason, takedown_id, blocked_by, blocked_at
          FROM blocked_blobs
          ORDER BY blocked_at DESC, blake3_hex ASC
@@ -65,8 +67,8 @@ pub async fn list(pool: &SqlitePool, limit: i64) -> Result<Vec<BlockedBlob>> {
 }
 
 /// Remove a hash from the blocklist. Returns false when it was not blocked.
-pub async fn unblock(pool: &SqlitePool, blake3_hex: &str) -> Result<bool> {
-    let result = sqlx::query("DELETE FROM blocked_blobs WHERE blake3_hex = ?")
+pub async fn unblock(pool: &AnyPool, blake3_hex: &str) -> Result<bool> {
+    let result = crate::db::query("DELETE FROM blocked_blobs WHERE blake3_hex = ?")
         .bind(blake3_hex)
         .execute(pool)
         .await?;

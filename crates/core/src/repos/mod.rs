@@ -1,6 +1,6 @@
 //! Repository layer: typed queries over the SQL schema.
 //!
-//! Each module is a set of free functions taking a `SqlitePool`, so callers do
+//! Each module is a set of free functions taking a `AnyPool`, so callers do
 //! not have to thread a repository struct through every layer. Connections are
 //! pooled; transactions are used only where atomicity matters.
 

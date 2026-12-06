@@ -7,9 +7,10 @@
 use localwayback_core::domain::UserRole;
 use localwayback_core::ids::{new_id, now_ms};
 use sha2::{Digest, Sha256};
-use sqlx::SqlitePool;
+use sqlx::AnyPool;
 
 use crate::AuthError;
+use localwayback_core::db::DbBool;
 
 const TOKEN_PREFIX: &str = "lwb_";
 const VALID_SCOPES: &[&str] = &["read", "write", "admin"];
@@ -21,7 +22,7 @@ struct TokenRow {
     expires_at: Option<i64>,
     username: String,
     role: String,
-    disabled: bool,
+    disabled: DbBool,
 }
 
 /// A newly minted token. The value is returned once and never persisted.
@@ -82,7 +83,7 @@ pub fn normalize_scopes(scopes: &[String]) -> Result<Vec<String>, AuthError> {
 
 /// Mint a token for a user. Returns the raw secret exactly once.
 pub async fn create_token(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     user_id: &str,
     name: &str,
     scopes: &[String],
@@ -99,7 +100,7 @@ pub async fn create_token(
     let id = new_id();
     let now = now_ms();
 
-    sqlx::query(
+    localwayback_core::db::query(
         "INSERT INTO api_tokens
             (id, user_id, name, token_hash, scopes, expires_at, created_at)
          VALUES (?, ?, ?, ?, ?, ?, ?)",
@@ -123,11 +124,11 @@ pub async fn create_token(
 
 /// Resolve a raw bearer token.
 pub async fn authenticate_token(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     raw: &str,
     now: i64,
 ) -> Result<Option<TokenUser>, AuthError> {
-    let row = sqlx::query_as::<_, TokenRow>(
+    let row = localwayback_core::db::query_as::<TokenRow>(
         "SELECT t.user_id, t.scopes, t.expires_at, u.username, u.role, u.disabled
          FROM api_tokens t
          JOIN users u ON u.id = t.user_id
@@ -140,16 +141,17 @@ pub async fn authenticate_token(
     let Some(row) = row else {
         return Ok(None);
     };
-    if row.disabled || row.expires_at.is_some_and(|expires| expires <= now) {
+    if *row.disabled || row.expires_at.is_some_and(|expires| expires <= now) {
         return Ok(None);
     }
 
     let scopes = normalize_scopes(&[row.scopes.unwrap_or_default()])?;
-    let _ = sqlx::query("UPDATE api_tokens SET last_used_at = ? WHERE token_hash = ?")
-        .bind(now)
-        .bind(token_hash(raw))
-        .execute(pool)
-        .await;
+    let _ =
+        localwayback_core::db::query("UPDATE api_tokens SET last_used_at = ? WHERE token_hash = ?")
+            .bind(now)
+            .bind(token_hash(raw))
+            .execute(pool)
+            .await;
 
     Ok(Some(TokenUser {
         user_id: row.user_id,
@@ -160,8 +162,8 @@ pub async fn authenticate_token(
 }
 
 /// Revoke a token by row id. Returns false when no row matched.
-pub async fn revoke_token(pool: &SqlitePool, id: &str) -> Result<bool, AuthError> {
-    let result = sqlx::query("DELETE FROM api_tokens WHERE id = ?")
+pub async fn revoke_token(pool: &AnyPool, id: &str) -> Result<bool, AuthError> {
+    let result = localwayback_core::db::query("DELETE FROM api_tokens WHERE id = ?")
         .bind(id)
         .execute(pool)
         .await?;

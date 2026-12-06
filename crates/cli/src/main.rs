@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
-use clap::{Parser, Subcommand};
+use clap::{Parser, Subcommand, ValueEnum};
 use localwayback_admin::register_admin_jobs;
 use localwayback_app::jobs::{PreviewPurger, register_preview_jobs};
 use localwayback_app::preview::build_preview_service;
@@ -48,6 +48,16 @@ struct Cli {
     command: Command,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum Role {
+    /// HTTP server only. Run one or more behind a load balancer.
+    Web,
+    /// Job workers and the crawl scheduler, without HTTP.
+    Worker,
+    /// Both HTTP and workers in one process (default).
+    All,
+}
+
 #[derive(Debug, Subcommand)]
 enum Command {
     /// Run the HTTP server, job workers and scheduler.
@@ -55,6 +65,12 @@ enum Command {
         /// Override `server.bind` (e.g. 127.0.0.1:8420).
         #[arg(long)]
         bind: Option<String>,
+        /// Process role: web, worker or all.
+        #[arg(long, value_enum, default_value_t = Role::All)]
+        role: Role,
+        /// Use the local SQLite database instead of the default PostgreSQL URL.
+        #[arg(long)]
+        sqlite: bool,
     },
     /// Apply database migrations.
     Migrate,
@@ -526,7 +542,9 @@ async fn run() -> Result<()> {
     let cli = Cli::parse();
 
     match cli.command {
-        Command::Serve { bind } => serve(cli.config.as_deref(), bind).await,
+        Command::Serve { bind, role, sqlite } => {
+            serve(cli.config.as_deref(), bind, role, sqlite).await
+        }
         Command::Migrate => migrate(cli.config.as_deref()).await,
         Command::Doctor { fix } => doctor(cli.config.as_deref(), fix).await,
         Command::Import { command } => match command {
@@ -808,7 +826,7 @@ fn prepare_dirs(config: &Config) -> Result<()> {
     Ok(())
 }
 
-async fn open_pool(config: &Config) -> Result<sqlx::SqlitePool> {
+async fn open_pool(config: &Config) -> Result<sqlx::AnyPool> {
     let pool = db::connect(&config.database).await?;
     db::migrate(&pool).await?;
     db::ensure_instance_meta(&pool).await?;
@@ -817,7 +835,7 @@ async fn open_pool(config: &Config) -> Result<sqlx::SqlitePool> {
 
 async fn build_router(
     config: &Config,
-    pool: &sqlx::SqlitePool,
+    pool: &sqlx::AnyPool,
     queue: Option<Arc<JobQueue>>,
 ) -> Result<Arc<StorageRouter>> {
     let enqueuer = queue.map(|queue| queue as Arc<dyn localwayback_core::jobs::JobEnqueuer>);
@@ -827,8 +845,16 @@ async fn build_router(
     Ok(Arc::new(router))
 }
 
-async fn serve(config_path: Option<&Path>, bind_override: Option<String>) -> Result<()> {
+async fn serve(
+    config_path: Option<&Path>,
+    bind_override: Option<String>,
+    role: Role,
+    sqlite: bool,
+) -> Result<()> {
     let mut config = load_config(config_path)?;
+    if sqlite {
+        config.database.url = "sqlite://./data/localwayback.db".to_string();
+    }
     if let Some(bind) = bind_override {
         config.server.bind = bind;
         config
@@ -969,60 +995,134 @@ async fn serve(config_path: Option<&Path>, bind_override: Option<String>) -> Res
     per_kind.insert(localwayback_parity::PARITY_CREATE.to_string(), 1usize);
     per_kind.insert(localwayback_parity::PARITY_VERIFY.to_string(), 1usize);
     per_kind.insert(localwayback_parity::PARITY_REPAIR.to_string(), 1usize);
+    let run_http = role != Role::Worker;
+    let run_worker = role != Role::Web;
     let jobs = queue.clone();
-    let runner = Arc::new(JobRunner::new(
-        queue,
-        registry,
-        RunnerConfig {
-            global_concurrency: config.server.workers,
-            tick: Duration::from_millis(100),
-            per_kind,
-        },
-    ));
 
     let shutdown = CancellationToken::new();
-    let scheduler_task =
-        localwayback_crawl::spawn_scheduler(crawl, shutdown.clone(), Duration::from_secs(60));
-    if scheduler_task.is_some() {
-        info!("crawl scheduler running (checks due watch seeds every 60 s)");
-    }
-    let runner_shutdown = runner.shutdown_token();
-    let runner_task = tokio::spawn(async move {
-        if let Err(err) = Arc::clone(&runner).run().await {
-            warn!(error = %err, "job runner stopped with an error");
+    let scheduler_guard = if run_worker {
+        db::try_scheduler_guard(&pool).await?
+    } else {
+        None
+    };
+    let scheduler_task = if run_worker && scheduler_guard.is_some() {
+        let task =
+            localwayback_crawl::spawn_scheduler(crawl, shutdown.clone(), Duration::from_secs(60));
+        if task.is_some() {
+            info!("crawl scheduler running (checks due watch seeds every 60 s)");
         }
-    });
+        task
+    } else {
+        if run_worker {
+            info!("another process holds the crawl scheduler lock; not scheduling here");
+        }
+        None
+    };
+
+    let retention_task = if run_worker && scheduler_guard.is_some() {
+        let pool = pool.clone();
+        let retention = config.retention.clone();
+        let token = shutdown.clone();
+        Some(tokio::spawn(async move {
+            let every = Duration::from_secs(retention.sweep_interval_hours.max(1) * 3_600);
+            let mut tick = tokio::time::interval(every);
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                tokio::select! {
+                    _ = token.cancelled() => break,
+                    _ = tick.tick() => {
+                        match localwayback_core::retention::sweep(
+                            &pool,
+                            &retention,
+                            localwayback_core::ids::now_ms(),
+                        )
+                        .await
+                        {
+                            Ok(report) if report.jobs + report.audit > 0 => {
+                                info!(
+                                    jobs = report.jobs,
+                                    audit = report.audit,
+                                    "retention sweep removed rows"
+                                );
+                            }
+                            Ok(_) => {}
+                            Err(err) => warn!(error = %err, "retention sweep failed"),
+                        }
+                    }
+                }
+            }
+        }))
+    } else {
+        None
+    };
+
+    let (runner_shutdown, runner_task) = if run_worker {
+        let runner = Arc::new(JobRunner::new(
+            queue,
+            registry,
+            RunnerConfig {
+                global_concurrency: config.server.workers,
+                tick: Duration::from_millis(100),
+                per_kind,
+            },
+        ));
+        let token = runner.shutdown_token();
+        let task = tokio::spawn(async move {
+            if let Err(err) = Arc::clone(&runner).run().await {
+                warn!(error = %err, "job runner stopped with an error");
+            }
+        });
+        (Some(token), Some(task))
+    } else {
+        (None, None)
+    };
 
     let signal_task = spawn_signal_handler(shutdown.clone());
-    let data_dir = config.storage.data_dir.clone();
-    let settings = localwayback_server::ServeSettings::from_config(&config.server);
-    let auth_enabled = config.auth.enabled;
-    let state = localwayback_server::AppState::new(
-        pool,
-        router,
-        ingest,
-        Arc::new(config),
-        data_dir,
-        auth_enabled,
-        Some(jobs),
-        previews,
-    );
-
-    let result = localwayback_server::serve(state, addr, settings, shutdown.clone()).await;
+    let result = if run_http {
+        let data_dir = config.storage.data_dir.clone();
+        let settings = localwayback_server::ServeSettings::from_config(&config.server);
+        let auth_enabled = config.auth.enabled;
+        let state = localwayback_server::AppState::new(
+            pool,
+            router,
+            ingest,
+            Arc::new(config),
+            data_dir,
+            auth_enabled,
+            Some(jobs),
+            previews,
+        );
+        localwayback_server::serve(state, addr, settings, shutdown.clone())
+            .await
+            .map_err(|err| anyhow!("{err}"))
+    } else {
+        info!("worker role: HTTP listener disabled");
+        shutdown.cancelled().await;
+        Ok(())
+    };
 
     shutdown.cancel();
-    runner_shutdown.cancel();
+    if let Some(token) = &runner_shutdown {
+        token.cancel();
+    }
     signal_task.abort();
-    match tokio::time::timeout(Duration::from_secs(35), runner_task).await {
-        Ok(Ok(())) => {}
-        Ok(Err(err)) => warn!(error = %err, "job runner task failed"),
-        Err(_) => warn!("job runner did not stop within 35s"),
+    if let Some(task) = runner_task {
+        match tokio::time::timeout(Duration::from_secs(35), task).await {
+            Ok(Ok(())) => {}
+            Ok(Err(err)) => warn!(error = %err, "job runner task failed"),
+            Err(_) => warn!("job runner did not stop within 35s"),
+        }
     }
     if let Some(task) = scheduler_task {
         let _ = tokio::time::timeout(Duration::from_secs(5), task).await;
     }
+    if let Some(task) = retention_task {
+        let _ = tokio::time::timeout(Duration::from_secs(5), task).await;
+    }
+    // Keep the advisory-lock connection alive until the runner has stopped.
+    drop(scheduler_guard);
 
-    result.map_err(|err| anyhow!("{err}"))
+    result
 }
 
 async fn migrate(config_path: Option<&Path>) -> Result<()> {
@@ -1059,7 +1159,7 @@ async fn doctor(config_path: Option<&Path>, fix: bool) -> Result<()> {
     println!("database: ok");
 
     let applied = db::applied_migrations(&pool).await;
-    let total = db::MIGRATOR.iter().count();
+    let total = db::migrator().iter().count();
     match applied {
         Ok(applied) if applied as usize == total => {
             println!("migrations: {applied}/{total} applied");
@@ -1409,7 +1509,7 @@ async fn tier_probe(config_path: Option<&Path>, tier: Option<String>) -> Result<
     Ok(())
 }
 
-async fn open_git(config: &Config, pool: &sqlx::SqlitePool) -> Result<Arc<GitService>> {
+async fn open_git(config: &Config, pool: &sqlx::AnyPool) -> Result<Arc<GitService>> {
     let router = build_router(config, pool, None).await?;
     Ok(Arc::new(GitService::new(
         pool.clone(),
@@ -1793,7 +1893,7 @@ async fn user_list(config_path: Option<&Path>) -> Result<()> {
             user.id,
             user.username,
             user.role,
-            if user.disabled { "yes" } else { "no" },
+            if *user.disabled { "yes" } else { "no" },
             user.last_login_at
                 .map(|ms| ms.to_string())
                 .unwrap_or_else(|| "-".to_string())
@@ -1919,7 +2019,7 @@ fn spawn_signal_handler(shutdown: CancellationToken) -> tokio::task::JoinHandle<
 
 async fn open_ingest(
     config: &Config,
-    pool: &sqlx::SqlitePool,
+    pool: &sqlx::AnyPool,
     router: Arc<StorageRouter>,
 ) -> Result<Arc<IngestService>> {
     IngestService::new(
@@ -2564,7 +2664,7 @@ async fn tier_migrate(
     Ok(())
 }
 
-async fn open_ia(config: &Config, pool: &sqlx::SqlitePool) -> Result<Arc<IaService>> {
+async fn open_ia(config: &Config, pool: &sqlx::AnyPool) -> Result<Arc<IaService>> {
     let router = build_router(config, pool, None).await?;
     let ingest = open_ingest(config, pool, router).await?;
     IaService::from_ingest(ingest).map_err(|err| anyhow!("{err}"))

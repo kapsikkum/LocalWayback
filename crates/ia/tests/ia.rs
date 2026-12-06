@@ -275,7 +275,7 @@ fn fixture() -> Arc<Fixture> {
 struct Env {
     _dir: TempDir,
     service: Arc<IaService>,
-    pool: sqlx::SqlitePool,
+    pool: sqlx::AnyPool,
     fixture: Arc<Fixture>,
 }
 
@@ -355,14 +355,15 @@ async fn item_ingest_verifies_checksums_and_quarantines_mismatches() {
     assert_eq!(report.verified, 2);
     assert_eq!(report.quarantined, 1);
 
-    let items: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM items WHERE origin = 'ia_item'")
-        .fetch_one(&env.pool)
-        .await
-        .expect("count");
+    let items: i64 =
+        localwayback_core::db::query_scalar("SELECT COUNT(*) FROM items WHERE origin = 'ia_item'")
+            .fetch_one(&env.pool)
+            .await
+            .expect("count");
     // three files plus the raw metadata item
     assert_eq!(items, 4);
 
-    let mismatch: i64 = sqlx::query_scalar(
+    let mismatch: i64 = localwayback_core::db::query_scalar(
         "SELECT COUNT(*) FROM items WHERE origin_verified = 'mismatch' AND source_path = 'bad.txt'",
     )
     .fetch_one(&env.pool)
@@ -370,7 +371,7 @@ async fn item_ingest_verifies_checksums_and_quarantines_mismatches() {
     .expect("mismatch");
     assert_eq!(mismatch, 1);
 
-    let verified: i64 = sqlx::query_scalar(
+    let verified: i64 = localwayback_core::db::query_scalar(
         "SELECT COUNT(*) FROM items WHERE origin_verified = 'verified' AND source_path IN ('good.txt','resume.bin')",
     )
     .fetch_one(&env.pool)
@@ -378,13 +379,14 @@ async fn item_ingest_verifies_checksums_and_quarantines_mismatches() {
     .expect("verified");
     assert_eq!(verified, 2);
 
-    let quarantined: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM quarantine WHERE tier = 'ia'")
-        .fetch_one(&env.pool)
-        .await
-        .expect("quarantine");
+    let quarantined: i64 =
+        localwayback_core::db::query_scalar("SELECT COUNT(*) FROM quarantine WHERE tier = 'ia'")
+            .fetch_one(&env.pool)
+            .await
+            .expect("quarantine");
     assert_eq!(quarantined, 1);
 
-    let alerts: i64 = sqlx::query_scalar(
+    let alerts: i64 = localwayback_core::db::query_scalar(
         "SELECT COUNT(*) FROM notifications WHERE code = 'ia_checksum_mismatch'",
     )
     .fetch_one(&env.pool)
@@ -392,7 +394,7 @@ async fn item_ingest_verifies_checksums_and_quarantines_mismatches() {
     .expect("alerts");
     assert_eq!(alerts, 1);
 
-    let checks: i64 = sqlx::query_scalar(
+    let checks: i64 = localwayback_core::db::query_scalar(
         "SELECT COUNT(*) FROM origin_checks WHERE item_id IN (SELECT id FROM items WHERE source_path IN ('good.txt','bad.txt','resume.bin'))",
     )
     .fetch_one(&env.pool)
@@ -420,10 +422,11 @@ async fn item_ingest_is_idempotent_and_resumes_downloads() {
     assert_eq!(second.skipped, 3);
     assert_eq!(second.metadata_item_id, first.metadata_item_id);
 
-    let items: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM items WHERE origin = 'ia_item'")
-        .fetch_one(&env.pool)
-        .await
-        .expect("count");
+    let items: i64 =
+        localwayback_core::db::query_scalar("SELECT COUNT(*) FROM items WHERE origin = 'ia_item'")
+            .fetch_one(&env.pool)
+            .await
+            .expect("count");
     assert_eq!(items, 4, "a re-run must not create duplicate items");
 
     // The fixture drops the first response halfway through resume.bin.
@@ -431,7 +434,7 @@ async fn item_ingest_is_idempotent_and_resumes_downloads() {
         env.fixture.resume_hits.load(Ordering::SeqCst) >= 2,
         "the download should have been retried with Range"
     );
-    let stored: Vec<u8> = sqlx::query_scalar(
+    let stored: String = localwayback_core::db::query_scalar(
         "SELECT b.blake3_hex FROM blobs b JOIN items i ON i.primary_blob_hash = b.blake3_hex WHERE i.source_path = 'resume.bin'",
     )
     .fetch_one(&env.pool)
@@ -459,17 +462,18 @@ async fn cdx_import_stores_captures_and_resolves_nearest() {
     assert_eq!(report.payloads, 3);
     assert_eq!(report.missing_payloads, 2);
 
-    let captures: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM web_captures")
+    let captures: i64 = localwayback_core::db::query_scalar("SELECT COUNT(*) FROM web_captures")
         .fetch_one(&env.pool)
         .await
         .expect("count");
     assert_eq!(captures, 5);
 
-    let with_payload: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM web_captures WHERE payload_present = 1")
-            .fetch_one(&env.pool)
-            .await
-            .expect("payloads");
+    let with_payload: i64 = localwayback_core::db::query_scalar(
+        "SELECT COUNT(*) FROM web_captures WHERE payload_present = 1",
+    )
+    .fetch_one(&env.pool)
+    .await
+    .expect("payloads");
     assert_eq!(with_payload, 3);
 
     let keys = localwayback_ia::url_key_variants("http://example.com/three");
@@ -497,7 +501,7 @@ async fn cdx_import_is_idempotent() {
     env.service.ingest_cdx(&request).await.expect("first");
     let second = env.service.ingest_cdx(&request).await.expect("second");
     assert_eq!(second.inserted, 0);
-    let captures: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM web_captures")
+    let captures: i64 = localwayback_core::db::query_scalar("SELECT COUNT(*) FROM web_captures")
         .fetch_one(&env.pool)
         .await
         .expect("count");
@@ -547,7 +551,7 @@ async fn warc_import_indexes_responses_with_offsets() {
     assert_eq!(report.records, 3);
     assert_eq!(report.responses, 3);
 
-    let rows: Vec<(i64, i64)> = sqlx::query_as(
+    let rows: Vec<(i64, i64)> = localwayback_core::db::query_as(
         "SELECT warc_offset, warc_length FROM web_captures WHERE source_type = 'local_warc' ORDER BY warc_offset",
     )
     .fetch_all(&env.pool)
@@ -565,12 +569,12 @@ async fn warc_import_indexes_responses_with_offsets() {
         .await
         .expect("re-import");
     assert_eq!(again.item_id, report.item_id, "the WARC item is reused");
-    let captures: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM web_captures")
+    let captures: i64 = localwayback_core::db::query_scalar("SELECT COUNT(*) FROM web_captures")
         .fetch_one(&env.pool)
         .await
         .expect("count");
     assert_eq!(captures, 3, "re-indexing must be idempotent");
-    let imports: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM warc_imports")
+    let imports: i64 = localwayback_core::db::query_scalar("SELECT COUNT(*) FROM warc_imports")
         .fetch_one(&env.pool)
         .await
         .expect("imports");

@@ -150,7 +150,7 @@ async fn create_search(app: &Router, token: &str, name: &str, query: &str) -> (S
 }
 
 async fn seed_item(
-    pool: &sqlx::SqlitePool,
+    pool: &sqlx::AnyPool,
     title: &str,
     visibility: &str,
     embargo_until: Option<i64>,
@@ -159,7 +159,7 @@ async fn seed_item(
     item.visibility = visibility.to_string();
     let id = items::insert(pool, &item).await.expect("item");
     if let Some(until) = embargo_until {
-        sqlx::query("UPDATE items SET embargo_until = ? WHERE id = ?")
+        localwayback_core::db::query("UPDATE items SET embargo_until = ? WHERE id = ?")
             .bind(until)
             .bind(&id)
             .execute(pool)
@@ -278,12 +278,13 @@ async fn feed_tokens_are_hashed_and_revocable() {
     assert!(rss_url.ends_with(&format!("/feeds/search/{token}.xml")));
 
     // The database keeps only the digest.
-    let hash: Option<String> =
-        sqlx::query_scalar("SELECT feed_token_hash FROM saved_searches WHERE id = ?")
-            .bind(&id)
-            .fetch_one(&fixture.state.pool)
-            .await
-            .expect("hash");
+    let hash: Option<String> = localwayback_core::db::query_scalar(
+        "SELECT feed_token_hash FROM saved_searches WHERE id = ?",
+    )
+    .bind(&id)
+    .fetch_one(&fixture.state.pool)
+    .await
+    .expect("hash");
     let hash = hash.expect("hash present");
     assert_ne!(hash, token);
     let secret = token.split_once('_').expect("id_secret").1;

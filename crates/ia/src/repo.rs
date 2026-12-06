@@ -1,12 +1,14 @@
 //! Repository access for the capture index and IA idempotency ledgers.
 
+use localwayback_core::db::QueryBuilder;
 use serde::Serialize;
-use sqlx::{QueryBuilder, Sqlite, SqlitePool};
+use sqlx::AnyPool;
 
 use localwayback_core::error::Result;
 use localwayback_core::ids::{new_id, now_ms};
 
 use crate::canonical;
+use localwayback_core::db::DbBool;
 
 #[derive(Debug, Clone, Serialize, sqlx::FromRow)]
 pub struct CaptureRecord {
@@ -25,7 +27,7 @@ pub struct CaptureRecord {
     pub record_type: Option<String>,
     pub source_type: String,
     pub origin: String,
-    pub payload_present: bool,
+    pub payload_present: DbBool,
     pub payload_blob_hash: Option<String>,
     pub payload_size: Option<i64>,
     pub source_ref: Option<String>,
@@ -54,7 +56,7 @@ pub struct NewCapture {
     pub record_type: Option<String>,
     pub source_type: String,
     pub origin: String,
-    pub payload_present: bool,
+    pub payload_present: DbBool,
     pub payload_blob_hash: Option<String>,
     pub payload_size: Option<i64>,
     pub source_ref: Option<String>,
@@ -83,7 +85,7 @@ impl NewCapture {
             record_type: None,
             source_type: source_type.into(),
             origin: origin.into(),
-            payload_present: false,
+            payload_present: localwayback_core::db::DbBool(false),
             payload_blob_hash: None,
             payload_size: None,
             source_ref: None,
@@ -108,7 +110,7 @@ impl CaptureRecord {
 
 /// Insert a capture row. Returns `(id, inserted)`, where `inserted` is false for
 /// an idempotent replay of the same `(url_key, timestamp_14, digest)`.
-pub async fn insert_capture(pool: &SqlitePool, capture: &NewCapture) -> Result<(String, bool)> {
+pub async fn insert_capture(pool: &AnyPool, capture: &NewCapture) -> Result<(String, bool)> {
     let Some(url_key) = canonical::url_key(&capture.original_url) else {
         return Err(localwayback_core::CoreError::InvalidInput(format!(
             "cannot canonicalise URL {}",
@@ -118,7 +120,7 @@ pub async fn insert_capture(pool: &SqlitePool, capture: &NewCapture) -> Result<(
     let id = new_id();
     let now = now_ms();
     let digest = capture.digest.clone().unwrap_or_default();
-    let result = sqlx::query(
+    let result = localwayback_core::db::query(
         "INSERT INTO web_captures
              (id, original_url, url_key, timestamp_14, captured_at, status, mime, digest,
               warc_item_id, warc_blob_hash, warc_offset, warc_length, record_type, source_type,
@@ -155,7 +157,7 @@ pub async fn insert_capture(pool: &SqlitePool, capture: &NewCapture) -> Result<(
     if inserted {
         return Ok((id, true));
     }
-    let existing: String = sqlx::query_scalar(
+    let existing: String = localwayback_core::db::query_scalar(
         "SELECT id FROM web_captures
          WHERE url_key = ? AND timestamp_14 = ? AND digest = ?",
     )
@@ -167,22 +169,22 @@ pub async fn insert_capture(pool: &SqlitePool, capture: &NewCapture) -> Result<(
     Ok((existing, false))
 }
 
-pub async fn get(pool: &SqlitePool, id: &str) -> Result<Option<CaptureRecord>> {
+pub async fn get(pool: &AnyPool, id: &str) -> Result<Option<CaptureRecord>> {
     let sql = format!("SELECT {CAPTURE_COLUMNS} FROM web_captures WHERE id = ?");
-    Ok(sqlx::query_as::<_, CaptureRecord>(&sql)
+    Ok(localwayback_core::db::query_as::<CaptureRecord>(&sql)
         .bind(id)
         .fetch_optional(pool)
         .await?)
 }
 
 pub async fn set_payload(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     id: &str,
     payload_blob_hash: &str,
     payload_size: u64,
     mime: Option<&str>,
 ) -> Result<()> {
-    sqlx::query(
+    localwayback_core::db::query(
         "UPDATE web_captures
          SET payload_present = 1, payload_blob_hash = ?, payload_size = ?,
              mime = COALESCE(?, mime), updated_at = ?
@@ -198,9 +200,9 @@ pub async fn set_payload(
     Ok(())
 }
 
-pub async fn mark_payload_missing(pool: &SqlitePool, id: &str, reason: &str) -> Result<()> {
+pub async fn mark_payload_missing(pool: &AnyPool, id: &str, reason: &str) -> Result<()> {
     let provenance = serde_json::json!({ "payload_error": reason }).to_string();
-    sqlx::query(
+    localwayback_core::db::query(
         "UPDATE web_captures SET payload_present = 0, provenance_json = ?, updated_at = ?
          WHERE id = ?",
     )
@@ -214,14 +216,14 @@ pub async fn mark_payload_missing(pool: &SqlitePool, id: &str, reason: &str) -> 
 
 /// Captures for any of the lookup key variants, oldest first.
 pub async fn list_for_keys(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     keys: &[String],
     limit: i64,
 ) -> Result<Vec<CaptureRecord>> {
     if keys.is_empty() {
         return Ok(Vec::new());
     }
-    let mut builder: QueryBuilder<'_, Sqlite> = QueryBuilder::new(format!(
+    let mut builder: QueryBuilder<'_> = QueryBuilder::new(format!(
         "SELECT {CAPTURE_COLUMNS} FROM web_captures WHERE url_key IN ("
     ));
     {
@@ -238,11 +240,11 @@ pub async fn list_for_keys(
         .await?)
 }
 
-pub async fn count_for_keys(pool: &SqlitePool, keys: &[String]) -> Result<i64> {
+pub async fn count_for_keys(pool: &AnyPool, keys: &[String]) -> Result<i64> {
     if keys.is_empty() {
         return Ok(0);
     }
-    let mut builder: QueryBuilder<'_, Sqlite> =
+    let mut builder: QueryBuilder<'_> =
         QueryBuilder::new("SELECT COUNT(*) FROM web_captures WHERE url_key IN (");
     {
         let mut separated = builder.separated(", ");
@@ -254,11 +256,11 @@ pub async fn count_for_keys(pool: &SqlitePool, keys: &[String]) -> Result<i64> {
     Ok(builder.build_query_scalar::<i64>().fetch_one(pool).await?)
 }
 
-pub async fn counts_by_year(pool: &SqlitePool, keys: &[String]) -> Result<Vec<(String, i64)>> {
+pub async fn counts_by_year(pool: &AnyPool, keys: &[String]) -> Result<Vec<(String, i64)>> {
     if keys.is_empty() {
         return Ok(Vec::new());
     }
-    let mut builder: QueryBuilder<'_, Sqlite> = QueryBuilder::new(
+    let mut builder: QueryBuilder<'_> = QueryBuilder::new(
         "SELECT substr(timestamp_14, 1, 4) AS year, COUNT(*) AS count
          FROM web_captures WHERE url_key IN (",
     );
@@ -276,7 +278,7 @@ pub async fn counts_by_year(pool: &SqlitePool, keys: &[String]) -> Result<Vec<(S
 /// Nearest capture at or before `timestamp_14`, falling back to the first
 /// capture after it. This is the Memento-style resolution rule.
 pub async fn nearest(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     keys: &[String],
     timestamp_14: &str,
 ) -> Result<Option<CaptureRecord>> {
@@ -291,13 +293,13 @@ pub async fn nearest(
 }
 
 async fn list_direction(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     keys: &[String],
     timestamp_14: &str,
     direction: &str,
     comparison: &str,
 ) -> Result<Option<CaptureRecord>> {
-    let mut builder: QueryBuilder<'_, Sqlite> = QueryBuilder::new(format!(
+    let mut builder: QueryBuilder<'_> = QueryBuilder::new(format!(
         "SELECT {CAPTURE_COLUMNS} FROM web_captures WHERE url_key IN ("
     ));
     {
@@ -315,11 +317,11 @@ async fn list_direction(
         .await?)
 }
 
-pub async fn count_with_payload_for_keys(pool: &SqlitePool, keys: &[String]) -> Result<i64> {
+pub async fn count_with_payload_for_keys(pool: &AnyPool, keys: &[String]) -> Result<i64> {
     if keys.is_empty() {
         return Ok(0);
     }
-    let mut builder: QueryBuilder<'_, Sqlite> = QueryBuilder::new(
+    let mut builder: QueryBuilder<'_> = QueryBuilder::new(
         "SELECT COUNT(*) FROM web_captures WHERE (payload_present = 1 OR warc_blob_hash IS NOT NULL) AND url_key IN (",
     );
     {
@@ -332,26 +334,26 @@ pub async fn count_with_payload_for_keys(pool: &SqlitePool, keys: &[String]) -> 
     Ok(builder.build_query_scalar::<i64>().fetch_one(pool).await?)
 }
 
-pub async fn count(pool: &SqlitePool) -> Result<i64> {
+pub async fn count(pool: &AnyPool) -> Result<i64> {
     Ok(
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM web_captures")
+        localwayback_core::db::query_scalar::<i64>("SELECT COUNT(*) FROM web_captures")
             .fetch_one(pool)
             .await?,
     )
 }
 
-pub async fn count_with_payload(pool: &SqlitePool) -> Result<i64> {
-    Ok(sqlx::query_scalar::<_, i64>(
+pub async fn count_with_payload(pool: &AnyPool) -> Result<i64> {
+    Ok(localwayback_core::db::query_scalar::<i64>(
         "SELECT COUNT(*) FROM web_captures WHERE payload_present = 1 OR warc_blob_hash IS NOT NULL",
     )
     .fetch_one(pool)
     .await?)
 }
 
-pub async fn list_recent(pool: &SqlitePool, limit: i64) -> Result<Vec<CaptureRecord>> {
+pub async fn list_recent(pool: &AnyPool, limit: i64) -> Result<Vec<CaptureRecord>> {
     let sql =
         format!("SELECT {CAPTURE_COLUMNS} FROM web_captures ORDER BY created_at DESC LIMIT ?");
-    Ok(sqlx::query_as::<_, CaptureRecord>(&sql)
+    Ok(localwayback_core::db::query_as::<CaptureRecord>(&sql)
         .bind(limit.max(1))
         .fetch_all(pool)
         .await?)
@@ -372,12 +374,12 @@ pub struct IaFileRecord {
 }
 
 pub async fn ia_file_get(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     identifier: &str,
     filename: &str,
     checksum: &str,
 ) -> Result<Option<IaFileRecord>> {
-    Ok(sqlx::query_as::<_, IaFileRecord>(
+    Ok(localwayback_core::db::query_as::<IaFileRecord>(
         "SELECT id, identifier, filename, checksum, item_id, status, size_bytes, error,
                 created_at, updated_at
          FROM ia_item_files WHERE identifier = ? AND filename = ? AND checksum = ?",
@@ -391,7 +393,7 @@ pub async fn ia_file_get(
 
 #[allow(clippy::too_many_arguments)]
 pub async fn ia_file_upsert(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     identifier: &str,
     filename: &str,
     checksum: &str,
@@ -402,7 +404,7 @@ pub async fn ia_file_upsert(
 ) -> Result<String> {
     let id = new_id();
     let now = now_ms();
-    sqlx::query(
+    localwayback_core::db::query(
         "INSERT INTO ia_item_files
              (id, identifier, filename, checksum, item_id, status, size_bytes, error,
               created_at, updated_at)
@@ -426,7 +428,7 @@ pub async fn ia_file_upsert(
     .bind(now)
     .execute(pool)
     .await?;
-    let id: String = sqlx::query_scalar(
+    let id: String = localwayback_core::db::query_scalar(
         "SELECT id FROM ia_item_files
          WHERE identifier = ? AND filename = ? AND checksum = ?",
     )
@@ -452,11 +454,11 @@ pub struct WarcImportRecord {
 }
 
 pub async fn warc_import_get(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     filename: &str,
     sha256: &str,
 ) -> Result<Option<WarcImportRecord>> {
-    Ok(sqlx::query_as::<_, WarcImportRecord>(
+    Ok(localwayback_core::db::query_as::<WarcImportRecord>(
         "SELECT id, filename, sha256, blob_hash, item_id, records, responses,
                 created_at, updated_at
          FROM warc_imports WHERE filename = ? AND sha256 = ?",
@@ -468,7 +470,7 @@ pub async fn warc_import_get(
 }
 
 pub async fn warc_import_upsert(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     filename: &str,
     sha256: &str,
     blob_hash: &str,
@@ -477,7 +479,7 @@ pub async fn warc_import_upsert(
     responses: i64,
 ) -> Result<()> {
     let now = now_ms();
-    sqlx::query(
+    localwayback_core::db::query(
         "INSERT INTO warc_imports
              (id, filename, sha256, blob_hash, item_id, records, responses,
               created_at, updated_at)
@@ -505,7 +507,7 @@ pub async fn warc_import_upsert(
 
 /// Raise an operator alert (used for checksum mismatches).
 pub async fn alert(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     code: &str,
     message: &str,
     detail: serde_json::Value,

@@ -72,7 +72,7 @@ async fn sixty_four_mib_stream_to_two_tiers_concurrently() {
             .expect("replica query")
             .expect("replica exists");
         assert_eq!(replica.state, "present");
-        assert_eq!(replica.checksum_ok, Some(true));
+        assert_eq!(replica.checksum_ok.map(|v| v.0), Some(true));
         assert_eq!(replica.bytes_on_disk, Some(size as i64));
     }
 

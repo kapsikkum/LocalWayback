@@ -17,7 +17,7 @@ use localwayback_parity::{
 };
 use localwayback_storage::StorageRouter;
 use localwayback_storage::key::blob_key;
-use sqlx::SqlitePool;
+use sqlx::AnyPool;
 use tempfile::TempDir;
 use tokio::io::AsyncReadExt;
 use tokio_util::sync::CancellationToken;
@@ -31,7 +31,7 @@ struct Env {
     #[allow(dead_code)]
     _dir: TempDir,
     config: Config,
-    pool: SqlitePool,
+    pool: AnyPool,
     queue: Arc<JobQueue>,
     router: Arc<StorageRouter>,
 }
@@ -195,7 +195,7 @@ async fn create_reports_geometry_and_is_idempotent() {
         .expect("rows");
     assert_eq!(rows.len(), DATA_SHARDS + PARITY_SHARDS);
     assert_eq!(
-        rows.iter().filter(|row| row.is_parity).count(),
+        rows.iter().filter(|row| *row.is_parity).count(),
         PARITY_SHARDS
     );
 
@@ -451,7 +451,7 @@ async fn delete_keeps_a_shard_blob_that_a_web_capture_still_uses() {
         .into_iter()
         .find(|hash| hash != &outcome.set.blob_hash)
         .expect("a shard blob");
-    sqlx::query(
+    localwayback_core::db::query(
         "INSERT INTO web_captures
              (id, original_url, url_key, timestamp_14, source_type, origin,
               payload_present, payload_blob_hash, created_at, updated_at)
@@ -479,11 +479,12 @@ async fn delete_keeps_a_shard_blob_that_a_web_capture_still_uses() {
         env.router.get(&shared, None).await.is_ok(),
         "its bytes are still readable"
     );
-    let capture_blob: Option<String> =
-        sqlx::query_scalar("SELECT payload_blob_hash FROM web_captures WHERE id = 'cap-1'")
-            .fetch_one(&env.pool)
-            .await
-            .expect("capture");
+    let capture_blob: Option<String> = localwayback_core::db::query_scalar(
+        "SELECT payload_blob_hash FROM web_captures WHERE id = 'cap-1'",
+    )
+    .fetch_one(&env.pool)
+    .await
+    .expect("capture");
     assert_eq!(capture_blob.as_deref(), Some(shared.as_str()));
 }
 

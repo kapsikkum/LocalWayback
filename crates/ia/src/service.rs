@@ -11,7 +11,7 @@ use localwayback_ingest::{IngestRequest, IngestService};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha1::Digest as _;
-use sqlx::SqlitePool;
+use sqlx::AnyPool;
 use tracing::{info, warn};
 
 use crate::checksums::{self, FileDigests};
@@ -96,7 +96,7 @@ pub struct WarcReport {
 pub struct IaService {
     client: Arc<IaClient>,
     ingest: Arc<IngestService>,
-    pool: SqlitePool,
+    pool: AnyPool,
     download_dir: PathBuf,
 }
 
@@ -131,7 +131,7 @@ impl IaService {
         &self.client
     }
 
-    pub fn pool(&self) -> &SqlitePool {
+    pub fn pool(&self) -> &AnyPool {
         &self.pool
     }
 
@@ -276,7 +276,7 @@ impl IaService {
             .await?
             .is_some()
         {
-            let existing: Option<String> = sqlx::query_scalar(
+            let existing: Option<String> = localwayback_core::db::query_scalar(
                 "SELECT item_id FROM ia_item_files
                  WHERE identifier = ? AND filename = ? AND checksum = ?",
             )
@@ -378,12 +378,14 @@ impl IaService {
         };
         let outcome = self.ingest.ingest_path(&dest, ingest_request).await?;
         if let Some(description) = mapping.description {
-            sqlx::query("UPDATE items SET description = ?, updated_at = ? WHERE id = ?")
-                .bind(description)
-                .bind(now_ms())
-                .bind(&outcome.item_id)
-                .execute(&self.pool)
-                .await?;
+            localwayback_core::db::query(
+                "UPDATE items SET description = ?, updated_at = ? WHERE id = ?",
+            )
+            .bind(description)
+            .bind(now_ms())
+            .bind(&outcome.item_id)
+            .execute(&self.pool)
+            .await?;
         }
 
         for verdict in &verification.verdicts {
@@ -638,7 +640,7 @@ impl IaService {
         let (id, inserted) = repo::insert_capture(&self.pool, &capture).await?;
         if !inserted {
             let existing = repo::get(&self.pool, &id).await?;
-            if existing.as_ref().is_some_and(|row| row.payload_present) {
+            if existing.as_ref().is_some_and(|row| *row.payload_present) {
                 return Ok(CdxOutcome {
                     inserted,
                     payload: true,
@@ -792,7 +794,7 @@ impl IaService {
             capture.warc_offset = Some(i64::try_from(record.offset).unwrap_or(i64::MAX));
             capture.warc_length = Some(i64::try_from(record.length).unwrap_or(i64::MAX));
             capture.record_type = Some(record.record_type.clone());
-            capture.payload_present = true;
+            capture.payload_present = localwayback_core::db::DbBool(true);
             capture.payload_size = Some(i64::try_from(record.content.len()).unwrap_or(i64::MAX));
             capture.source_ref = Some(filename.to_string());
             capture.provenance_json = Some(

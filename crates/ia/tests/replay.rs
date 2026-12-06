@@ -5,7 +5,7 @@ use localwayback_core::db;
 use localwayback_ia::replay;
 use localwayback_ia::repo::{self, NewCapture};
 
-async fn pool() -> sqlx::SqlitePool {
+async fn pool() -> sqlx::AnyPool {
     let dir = tempfile::tempdir().expect("tempdir");
     let mut config = Config {
         database: DatabaseConfig {
@@ -23,7 +23,7 @@ async fn pool() -> sqlx::SqlitePool {
     pool
 }
 
-async fn capture(pool: &sqlx::SqlitePool, timestamp: &str) {
+async fn capture(pool: &sqlx::AnyPool, timestamp: &str) {
     let mut capture = NewCapture::new(
         "http://example.com/page".to_string(),
         timestamp.to_string(),

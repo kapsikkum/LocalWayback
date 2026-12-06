@@ -23,7 +23,7 @@ const PAYLOAD: &[u8] = b"0123456789abcdefghijklmnopqrstuvwxyz";
 
 struct Env {
     _dir: TempDir,
-    pool: sqlx::SqlitePool,
+    pool: sqlx::AnyPool,
     app: Router,
     hot: PathBuf,
     warm: PathBuf,

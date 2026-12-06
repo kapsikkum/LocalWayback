@@ -1,7 +1,7 @@
 //! Resumable upload sessions.
 
 use serde::Serialize;
-use sqlx::SqlitePool;
+use sqlx::AnyPool;
 
 use crate::error::{CoreError, Result};
 use crate::ids::now_ms;
@@ -52,9 +52,9 @@ pub struct NewUpload {
     pub expires_at: i64,
 }
 
-pub async fn create(pool: &SqlitePool, upload: &NewUpload) -> Result<String> {
+pub async fn create(pool: &AnyPool, upload: &NewUpload) -> Result<String> {
     let now = now_ms();
-    sqlx::query(
+    crate::db::query(
         "INSERT INTO uploads
              (id, user_id, filename, filename_raw, claimed_mime, size_hint, received_bytes,
               chunk_size, temp_path, collection_id, tags_json, state, created_at,
@@ -79,9 +79,9 @@ pub async fn create(pool: &SqlitePool, upload: &NewUpload) -> Result<String> {
     Ok(upload.id.clone())
 }
 
-pub async fn get(pool: &SqlitePool, id: &str) -> Result<Option<UploadRecord>> {
+pub async fn get(pool: &AnyPool, id: &str) -> Result<Option<UploadRecord>> {
     let sql = format!("SELECT {UPLOAD_COLUMNS} FROM uploads WHERE id = ?");
-    let row = sqlx::query_as::<_, UploadRecord>(&sql)
+    let row = crate::db::query_as::<UploadRecord>(&sql)
         .bind(id)
         .fetch_optional(pool)
         .await?;
@@ -91,12 +91,12 @@ pub async fn get(pool: &SqlitePool, id: &str) -> Result<Option<UploadRecord>> {
 /// Compare-and-set the received byte offset. Returns false when another writer
 /// already advanced it (or the session is no longer open).
 pub async fn advance_received(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     id: &str,
     expected: i64,
     new_received: i64,
 ) -> Result<bool> {
-    let result = sqlx::query(
+    let result = crate::db::query(
         "UPDATE uploads SET received_bytes = ?, updated_at = ?
          WHERE id = ? AND state = 'open' AND received_bytes = ?",
     )
@@ -109,8 +109,8 @@ pub async fn advance_received(
     Ok(result.rows_affected() == 1)
 }
 
-pub async fn set_size_hint(pool: &SqlitePool, id: &str, size_hint: u64) -> Result<()> {
-    sqlx::query(
+pub async fn set_size_hint(pool: &AnyPool, id: &str, size_hint: u64) -> Result<()> {
+    crate::db::query(
         "UPDATE uploads SET size_hint = ?, updated_at = ?
          WHERE id = ? AND size_hint IS NULL AND state = 'open'",
     )
@@ -125,8 +125,8 @@ pub async fn set_size_hint(pool: &SqlitePool, id: &str, size_hint: u64) -> Resul
 /// Attach an already-created upload to the authenticated caller. The bind is
 /// deliberately separate so the existing upload tests and CLI paths keep their
 /// current shape; quota enforcement reads this column at completion.
-pub async fn set_user_id(pool: &SqlitePool, id: &str, user_id: &str) -> Result<()> {
-    sqlx::query("UPDATE uploads SET user_id = ?, updated_at = ? WHERE id = ?")
+pub async fn set_user_id(pool: &AnyPool, id: &str, user_id: &str) -> Result<()> {
+    crate::db::query("UPDATE uploads SET user_id = ?, updated_at = ? WHERE id = ?")
         .bind(user_id)
         .bind(now_ms())
         .bind(id)
@@ -136,9 +136,9 @@ pub async fn set_user_id(pool: &SqlitePool, id: &str, user_id: &str) -> Result<(
 }
 
 /// Atomically move a session from one state to another.
-pub async fn transition(pool: &SqlitePool, id: &str, from: &str, to: &str) -> Result<bool> {
+pub async fn transition(pool: &AnyPool, id: &str, from: &str, to: &str) -> Result<bool> {
     let result =
-        sqlx::query("UPDATE uploads SET state = ?, updated_at = ? WHERE id = ? AND state = ?")
+        crate::db::query("UPDATE uploads SET state = ?, updated_at = ? WHERE id = ? AND state = ?")
             .bind(to)
             .bind(now_ms())
             .bind(id)
@@ -148,8 +148,8 @@ pub async fn transition(pool: &SqlitePool, id: &str, from: &str, to: &str) -> Re
     Ok(result.rows_affected() == 1)
 }
 
-pub async fn mark_complete(pool: &SqlitePool, id: &str, item_id: &str) -> Result<()> {
-    sqlx::query(
+pub async fn mark_complete(pool: &AnyPool, id: &str, item_id: &str) -> Result<()> {
+    crate::db::query(
         "UPDATE uploads SET state = 'complete', item_id = ?, error = NULL, updated_at = ?
          WHERE id = ? AND state = 'completing'",
     )
@@ -162,8 +162,8 @@ pub async fn mark_complete(pool: &SqlitePool, id: &str, item_id: &str) -> Result
 }
 
 /// Put a failed completion back into `open` so the client can retry.
-pub async fn release_completing(pool: &SqlitePool, id: &str, error: &str) -> Result<()> {
-    sqlx::query(
+pub async fn release_completing(pool: &AnyPool, id: &str, error: &str) -> Result<()> {
+    crate::db::query(
         "UPDATE uploads SET state = 'open', error = ?, updated_at = ?
          WHERE id = ? AND state = 'completing'",
     )
@@ -175,12 +175,12 @@ pub async fn release_completing(pool: &SqlitePool, id: &str, error: &str) -> Res
     Ok(())
 }
 
-pub async fn mark_aborted(pool: &SqlitePool, id: &str) -> Result<bool> {
+pub async fn mark_aborted(pool: &AnyPool, id: &str) -> Result<bool> {
     transition(pool, id, "open", "aborted").await
 }
 
-pub async fn mark_expired(pool: &SqlitePool, id: &str) -> Result<bool> {
-    let result = sqlx::query(
+pub async fn mark_expired(pool: &AnyPool, id: &str) -> Result<bool> {
+    let result = crate::db::query(
         "UPDATE uploads SET state = 'expired', updated_at = ?
          WHERE id = ? AND state = 'open'",
     )
@@ -192,13 +192,13 @@ pub async fn mark_expired(pool: &SqlitePool, id: &str) -> Result<bool> {
 }
 
 /// Sessions whose expiry has passed and which are still open.
-pub async fn stale(pool: &SqlitePool, now: i64, limit: i64) -> Result<Vec<UploadRecord>> {
+pub async fn stale(pool: &AnyPool, now: i64, limit: i64) -> Result<Vec<UploadRecord>> {
     let sql = format!(
         "SELECT {UPLOAD_COLUMNS} FROM uploads
          WHERE state = 'open' AND expires_at < ?
          ORDER BY expires_at ASC LIMIT ?"
     );
-    let rows = sqlx::query_as::<_, UploadRecord>(&sql)
+    let rows = crate::db::query_as::<UploadRecord>(&sql)
         .bind(now)
         .bind(limit)
         .fetch_all(pool)
@@ -207,8 +207,8 @@ pub async fn stale(pool: &SqlitePool, now: i64, limit: i64) -> Result<Vec<Upload
 }
 
 /// Unfinished, unexpired sessions a user currently holds.
-pub async fn count_open_for_user(pool: &SqlitePool, user_id: &str, now: i64) -> Result<i64> {
-    let count: i64 = sqlx::query_scalar(
+pub async fn count_open_for_user(pool: &AnyPool, user_id: &str, now: i64) -> Result<i64> {
+    let count: i64 = crate::db::query_scalar(
         "SELECT COUNT(*) FROM uploads
          WHERE user_id = ? AND state IN ('open', 'completing') AND expires_at >= ?",
     )
@@ -223,16 +223,16 @@ pub async fn count_open_for_user(pool: &SqlitePool, user_id: &str, now: i64) -> 
 /// sessions plus the final size of completed ones. `exclude` skips one session
 /// so completion can re-check without counting itself twice.
 pub async fn quota_bytes_for_user(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     user_id: &str,
     now: i64,
     exclude: Option<&str>,
 ) -> Result<i64> {
-    let sum: i64 = sqlx::query_scalar(
-        "SELECT COALESCE(SUM(
+    let sum: i64 = crate::db::query_scalar(
+        "SELECT CAST(COALESCE(SUM(
              CASE WHEN state = 'complete' THEN received_bytes
                   ELSE MAX(COALESCE(size_hint, 0), received_bytes) END
-         ), 0)
+         ), 0) AS BIGINT)
          FROM uploads
          WHERE user_id = ?
            AND id <> ?
@@ -247,9 +247,9 @@ pub async fn quota_bytes_for_user(
     Ok(sum)
 }
 
-pub async fn count_by_state(pool: &SqlitePool) -> Result<Vec<(String, i64)>> {
+pub async fn count_by_state(pool: &AnyPool) -> Result<Vec<(String, i64)>> {
     let rows: Vec<(String, i64)> =
-        sqlx::query_as("SELECT state, COUNT(*) FROM uploads GROUP BY state ORDER BY state")
+        crate::db::query_as("SELECT state, COUNT(*) FROM uploads GROUP BY state ORDER BY state")
             .fetch_all(pool)
             .await?;
     Ok(rows)

@@ -160,18 +160,18 @@ async fn seed_items(state: &AppState) -> Items {
         unlisted: ingest(state, "needle unlisted", b"unlisted bytes").await,
     };
     let future = localwayback_core::ids::now_ms() + 3_600_000;
-    sqlx::query("UPDATE items SET visibility = 'private' WHERE id = ?")
+    localwayback_core::db::query("UPDATE items SET visibility = 'private' WHERE id = ?")
         .bind(&items.private)
         .execute(&state.pool)
         .await
         .expect("private");
-    sqlx::query("UPDATE items SET embargo_until = ? WHERE id = ?")
+    localwayback_core::db::query("UPDATE items SET embargo_until = ? WHERE id = ?")
         .bind(future)
         .bind(&items.embargoed)
         .execute(&state.pool)
         .await
         .expect("embargo");
-    sqlx::query("UPDATE items SET visibility = 'unlisted' WHERE id = ?")
+    localwayback_core::db::query("UPDATE items SET visibility = 'unlisted' WHERE id = ?")
         .bind(&items.unlisted)
         .execute(&state.pool)
         .await
@@ -442,11 +442,12 @@ async fn uploads_belong_to_the_creating_user() {
     .await;
     assert_eq!(status, StatusCode::CREATED, "{created}");
     let id = created["upload_id"].as_str().expect("id").to_string();
-    let owner: Option<String> = sqlx::query_scalar("SELECT user_id FROM uploads WHERE id = ?")
-        .bind(&id)
-        .fetch_one(&fixture.state.pool)
-        .await
-        .expect("owner");
+    let owner: Option<String> =
+        localwayback_core::db::query_scalar("SELECT user_id FROM uploads WHERE id = ?")
+            .bind(&id)
+            .fetch_one(&fixture.state.pool)
+            .await
+            .expect("owner");
     assert!(owner.is_some(), "uploads.user_id is set");
 
     let path = format!("/api/v1/uploads/{id}");
@@ -614,7 +615,7 @@ async fn takedown_audit_rows_name_the_signed_in_admin_and_cover_shared_blobs() {
         "audit actor is the signed-in user: {rows:?}"
     );
     let decided: Option<String> =
-        sqlx::query_scalar("SELECT decided_by FROM takedowns WHERE id = ?")
+        localwayback_core::db::query_scalar("SELECT decided_by FROM takedowns WHERE id = ?")
             .bind(&id)
             .fetch_one(&fixture.state.pool)
             .await
@@ -647,7 +648,7 @@ async fn single_operator_mode_is_audited_as_the_explicit_operator() {
     );
     // Private items stay reachable for the operator, so the demo keeps working.
     let other = ingest(&fixture.state, "solo two", b"solo two").await;
-    sqlx::query("UPDATE items SET visibility = 'private' WHERE id = ?")
+    localwayback_core::db::query("UPDATE items SET visibility = 'private' WHERE id = ?")
         .bind(&other)
         .execute(&fixture.state.pool)
         .await

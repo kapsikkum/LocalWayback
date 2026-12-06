@@ -1,6 +1,6 @@
 # LocalWayback
 
-A self-hosted archive and Wayback Machine. Keep the files you care about, replay the web pages you save, mirror git repositories, and search it all from one SQLite-backed service.
+A self-hosted archive and Wayback Machine. Keep the files you care about, replay the web pages you save, mirror git repositories, and search it all from one PostgreSQL-backed service. SQLite remains available for a single-node local install.
 
 [![CI](https://github.com/kapsikkum/LocalWayback/actions/workflows/ci.yml/badge.svg)](https://github.com/kapsikkum/LocalWayback/actions/workflows/ci.yml)
 [![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-blue.svg)](LICENSE)
@@ -15,7 +15,7 @@ A self-hosted archive and Wayback Machine. Keep the files you care about, replay
 - **Crawl politely** with a durable frontier, robots.txt, per-host limits, redirects, conditional GET and scheduled re-crawls. Off by default.
 - **Mirror git repositories** by pasting a URL. Browse folders and files from the bare mirror, and archive issues, pull requests, releases, wiki pages and discussions.
 - **Ingest from the Internet Archive** by item identifier or CDX range.
-- **Search** titles, descriptions, tags and collections with SQLite FTS5; save searches and subscribe with RSS or Atom.
+- **Search** titles, descriptions, tags and collections with PostgreSQL full-text search (`tsvector`/GIN), or SQLite FTS5 in local mode; save searches and subscribe with RSS or Atom.
 - **Export** BagIt bags and JSONL metadata; serve OAI-PMH.
 - **Operate it** with tiered storage, integrity checks, PAR2-style parity, backups, webhooks, an audit log and a real admin console.
 
@@ -37,7 +37,7 @@ Torrent metadata, the DHT crawler and the live web crawler are **off by default*
 
 ## Quick start with Docker
 
-The fastest path is Docker Compose. It starts the server with auth enabled, a named data volume, and the health check wired up.
+The fastest path is Docker Compose. It starts PostgreSQL and the server with auth enabled, named volumes, and health checks wired up.
 
 ```sh
 git clone https://github.com/kapsikkum/LocalWayback.git
@@ -53,7 +53,7 @@ docker compose exec localwayback localwayback user add admin --role admin
 
 Open <http://localhost:8420> and sign in.
 
-The data lives in the `localwayback-data` volume. To use a host directory instead, edit `compose.yaml`:
+Blobs and previews live in the `localwayback-data` volume; the metadata database lives in `localwayback-postgres`. To use a host directory for blobs instead, edit `compose.yaml`:
 
 ```yaml
 volumes:
@@ -80,10 +80,10 @@ The repository pins its Rust toolchain and build tools in a flake.
 
 ```sh
 nix develop -c cargo build -p localwayback-cli
-nix develop -c cargo run -p localwayback-cli -- serve
+nix develop -c cargo run -p localwayback-cli -- serve --sqlite
 ```
 
-That listens on `127.0.0.1:8420`, uses SQLite and a single `hot` tier under `./data`, and creates the database on first start. Check it with:
+That listens on `127.0.0.1:8420`, uses SQLite and a single `hot` tier under `./data`, and creates the database on first start. Drop `--sqlite` to use the default PostgreSQL URL. The NixOS module below provisions PostgreSQL automatically. Check it with:
 
 ```sh
 curl -fsS http://127.0.0.1:8420/healthz
@@ -107,7 +107,7 @@ nix develop -c cargo run -p localwayback-cli -- serve --config config.toml
 | `LW_CONFIG` | Config file path |
 | `LW_BIND` | Listen address, e.g. `0.0.0.0:8420` |
 | `LW_BASE_URL` | Public origin used in links and cookies |
-| `LW_DB_URL` | SQLite URL, e.g. `sqlite:///data/localwayback.db` |
+| `LW_DB_URL` | Database URL: `postgres://…` (default) or `sqlite://…` |
 | `LW_DATA` | Data directory |
 | `LW_AUTH_ENABLED` | `true` or `false`; `false` is only allowed on a loopback bind |
 | `LW_LOG` | Tracing filter, e.g. `info` or `localwayback=debug` |
@@ -167,7 +167,10 @@ The flake exports a package, an overlay and a NixOS module with typed options:
 
 The module creates a `localwayback` system user and group, a hardened
 `localwayback.service`, and — unless `configFile` is set — a generated
-configuration at `/etc/localwayback/config.toml`. Every key in
+configuration at `/etc/localwayback/config.toml`. It also enables local
+PostgreSQL and creates the database and role by default; set
+`databaseUrl` and `createDatabase = false` to use an external server, or set a
+`sqlite://` URL for a single-node install. Every key in
 `config.example.toml` works under `settings`; it is plain TOML mapped onto the
 option tree. Setting `configFile` skips generation and uses your own file
 instead. Point `environmentFile` at a secrets file for `GIT_TOKEN` and S3
@@ -180,9 +183,9 @@ Create the first administrator after the service is up:
 sudo -u localwayback env LW_CONFIG=/etc/localwayback/config.toml localwayback user add admin --role admin
 ```
 
-`dataDir` defaults to `/var/lib/localwayback`, holds the database, blobs and
-previews, and is the only path the systemd sandbox allows writes to — any local
-tier `root` you configure must stay under it.
+`dataDir` defaults to `/var/lib/localwayback`, holds blobs and previews, and is
+the only path the systemd sandbox allows writes to — any local tier `root` you
+configure must stay under it. The metadata database lives in PostgreSQL.
 
 ## First things to try
 
@@ -217,7 +220,7 @@ localwayback ia cdx 'example.com/*' --from 2024 --max-captures 500
 
 ## Replay and archive guarantees
 
-- Web captures are stored in **WARC 1.1** and indexed in SQLite. Replay serves stored bytes only; missing payloads follow the configured policy and do not silently hit the live web.
+- Web captures are stored in **WARC 1.1** and indexed in the metadata database. Replay serves stored bytes only; missing payloads follow the configured policy and do not silently hit the live web.
 - Archived pages render in a sandboxed iframe with **HTML and CSS**, but archived **JavaScript is blocked**. Running untrusted archived scripts with the admin UI's origin would let a captured page act as the logged-in operator.
 - Git folders and files are read from the **mirrored head**, not from GitHub.
 - A 304 revisit is not indexed as a separate capture: it has no body, and the previous capture still holds the bytes.
@@ -227,7 +230,7 @@ localwayback ia cdx 'example.com/*' --from 2024 --max-captures 500
 
 | Command | Purpose |
 |---|---|
-| `localwayback serve` | HTTP server, job worker and crawl scheduler |
+| `localwayback serve [--role web\|worker\|all] [--sqlite]` | HTTP server, job workers and scheduler; split roles for multiple nodes |
 | `localwayback doctor [--fix]` | Config, database, migration and tier health; adopt orphans and repair |
 | `localwayback migrate` | Apply embedded migrations |
 | `localwayback import dir <path>` | Walk a directory and ingest every file |
@@ -250,6 +253,7 @@ localwayback ia cdx 'example.com/*' --from 2024 --max-captures 500
 
 - `[server]` bind address, public `base_url`, body limits, timeouts, worker count.
 - `[storage]` data directory, tiers (`hot`, `warm`, S3), watermarks and placement.
+- `[database]` PostgreSQL URL (default) or a SQLite URL; connection pool size.
 - `[auth]` cookie sessions and roles. `auth.enabled = false` is accepted only on a loopback bind.
 - `[crawl]` crawler opt-in, contact address, concurrency, delays, page and byte budgets.
 - `[git]` allowed transports, local-path policy, GitHub API root.
@@ -257,12 +261,13 @@ localwayback ia cdx 'example.com/*' --from 2024 --max-captures 500
 - `[preview]` tool paths for `ffmpeg` and `pdftoppm`/`pdftotext`.
 - `[notifications]` webhook delivery.
 - `[oai]` `admin_email` and optional `base_url`.
+- `[retention]` terminal-job and audit-log retention; the worker role sweeps it on the scheduler leader.
 
 ## Docker details
 
 The image is a multi-stage build: Rust builds `localwayback`, then a slim Debian runtime carries the binary plus `git`, `ffmpeg`, `poppler-utils`, `curl` and `tzdata`. The app runs as UID/GID `10001`. Compose starts the service as that user, so `docker compose exec` writes with the same owner; a plain `docker run` starts the entrypoint as root, hands `/app/data` to the user, then drops privileges.
 
-Build and run manually:
+Build and run manually. The image defaults to PostgreSQL, so pass a `postgres://` URL or use `--sqlite` for a self-contained container:
 
 ```sh
 docker build -t localwayback .
@@ -270,11 +275,14 @@ docker run --rm -p 8420:8420 \
   -e LW_BIND=0.0.0.0:8420 \
   -e LW_BASE_URL=http://localhost:8420 \
   -e LW_AUTH_ENABLED=true \
+  -e LW_DB_URL=postgres://localwayback:localwayback@db:5432/localwayback \
   -v localwayback-data:/app/data \
   localwayback
 ```
 
-The health check is `GET /healthz`. The compose file uses a named volume, publishes only `8420`, and restarts unless stopped. Tagged releases publish `ghcr.io/kapsikkum/localwayback:<tag>` and `:latest` from CI; CI also builds the image and smoke-tests its health endpoint on every push.
+For a single container without PostgreSQL, append `localwayback serve --sqlite` as the command and keep the data volume.
+
+The health check is `GET /healthz`. The compose file publishes only `8420`, waits for PostgreSQL health, and restarts unless stopped. Tagged releases publish `ghcr.io/kapsikkum/localwayback:<tag>` and `:latest` from CI; CI also builds the image and smoke-tests its health endpoint on every push.
 
 ## Development
 
@@ -313,9 +321,22 @@ crates/torrent    torrent metadata and opt-in DHT
 crates/export     BagIt and JSONL
 crates/parity     Reed-Solomon parity
 crates/cli        the localwayback binary
-migrations/       embedded SQLx migrations
+migrations/sqlite  SQLite schema and FTS5 triggers
+migrations/postgres PostgreSQL schema, tsvector and GIN indexes
 docs/             decisions, operations, preview notes and audits
 ```
+
+## Scaling out
+
+PostgreSQL is the default metadata store. It removes the SQLite single-writer ceiling and supports multiple application nodes:
+
+- **Web and worker roles.** `localwayback serve --role web` serves HTTP only; `--role worker` runs job workers, the crawl scheduler and retention without opening a listener. `--role all` is the single-process default.
+- **Job claims.** PostgreSQL workers claim with `FOR UPDATE SKIP LOCKED`; SQLite keeps its `BEGIN IMMEDIATE` claim. Concurrent workers cannot take the same job.
+- **Scheduler leadership.** The crawl scheduler and retention sweeper take a PostgreSQL advisory lock. Only one worker node schedules; the lock is released when that process exits.
+- **Full-text search.** PostgreSQL uses a `tsvector` column with a GIN index and `ts_rank_cd`; SQLite keeps FTS5. The search API and facets are the same on both.
+- **Retention.** Terminal jobs and audit rows are deleted in batches. Configure `[retention]`; the leader runs the sweep.
+
+SQLite mode is deliberately single-node. For more than one node, use PostgreSQL and shared blob storage (S3 or a shared tier). Local tiers and bare git mirrors are node-local: a web node cannot read a blob or mirror that only exists on a worker's disk.
 
 ## Security notes
 
@@ -327,6 +348,9 @@ docs/             decisions, operations, preview notes and audits
 - The crawler enforces scope, robots.txt, per-host concurrency and a private-address SSRF guard.
 
 ## Known limits
+
+- SQLite mode is single-node and serializes writes. Use PostgreSQL for web/worker splits or more than one application node.
+- PostgreSQL backups are made with `pg_dump`; the admin snapshot button is SQLite-only. Blob backups are separate.
 
 - Browser WARC uploads are capped by `server.request_body_limit_bytes` (16 MiB by default). Use `localwayback warc import` for larger files.
 - Git mirroring clones the full history. Large repositories can be several gigabytes and take minutes; the State column shows progress.

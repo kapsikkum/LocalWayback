@@ -1639,9 +1639,9 @@ fn user_row(user: &user_ops::UserSummary) -> UserRowView {
             .last_login_at
             .map(date_label)
             .unwrap_or_else(|| "never".to_string()),
-        disabled: user.disabled,
-        status_class: if user.disabled { "bad" } else { "ok" },
-        status_label: if user.disabled {
+        disabled: *user.disabled,
+        status_class: if *user.disabled { "bad" } else { "ok" },
+        status_label: if *user.disabled {
             "disabled".to_string()
         } else {
             "active".to_string()
@@ -1663,9 +1663,9 @@ fn user_detail_view(user: &user_ops::UserSummary) -> UserDetailView {
             .map(date_label)
             .unwrap_or_else(|| "never".to_string()),
         created: date_label(user.created_at),
-        disabled: user.disabled,
-        status_class: if user.disabled { "bad" } else { "ok" },
-        status_label: if user.disabled {
+        disabled: *user.disabled,
+        status_class: if *user.disabled { "bad" } else { "ok" },
+        status_label: if *user.disabled {
             "disabled".to_string()
         } else {
             "active".to_string()

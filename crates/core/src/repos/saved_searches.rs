@@ -5,10 +5,12 @@
 //! never logged or stored. Tokens embed the saved-search id so lookup can use
 //! the primary key and compare the digest in constant time.
 
+use crate::db::QueryBuilder;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use sqlx::{QueryBuilder, Sqlite, SqlitePool};
+use sqlx::AnyPool;
 
+use crate::db::DbBool;
 use crate::domain::{MediaKind, Origin};
 use crate::error::{CoreError, Result};
 use crate::ids::{new_id, now_ms};
@@ -79,7 +81,7 @@ pub struct SavedSearchRecord {
     pub created_at: i64,
     pub updated_at: i64,
     pub last_run_at: Option<i64>,
-    pub has_feed_token: bool,
+    pub has_feed_token: DbBool,
 }
 
 const SAVED_COLUMNS: &str = "id, user_id, name, query, filters_json, sort, feed_token_hash,
@@ -176,7 +178,7 @@ fn encode_filters(filters: &SavedSearchFilters) -> Result<(SavedSearchFilters, S
 }
 
 pub async fn create(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     user_id: Option<&str>,
     new: &NewSavedSearch,
 ) -> Result<SavedSearchRecord> {
@@ -187,7 +189,7 @@ pub async fn create(
     let id = new_id();
     let now = now_ms();
 
-    sqlx::query(
+    crate::db::query(
         "INSERT INTO saved_searches
              (id, user_id, name, query, filters_json, sort, created_at, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
@@ -210,11 +212,11 @@ pub async fn create(
 
 /// List saved searches owned by `user_id`, or every search when `all` is set.
 pub async fn list(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     user_id: Option<&str>,
     all: bool,
 ) -> Result<Vec<SavedSearchRecord>> {
-    let mut query = QueryBuilder::<Sqlite>::new("SELECT ");
+    let mut query = QueryBuilder::new("SELECT ");
     query.push(SAVED_COLUMNS);
     query.push(" FROM saved_searches");
     if !all {
@@ -227,16 +229,16 @@ pub async fn list(
         .await?)
 }
 
-pub async fn get(pool: &SqlitePool, id: &str) -> Result<Option<SavedSearchRecord>> {
+pub async fn get(pool: &AnyPool, id: &str) -> Result<Option<SavedSearchRecord>> {
     let sql = format!("SELECT {SAVED_COLUMNS} FROM saved_searches WHERE id = ?");
-    Ok(sqlx::query_as::<_, SavedSearchRecord>(&sql)
+    Ok(crate::db::query_as::<SavedSearchRecord>(&sql)
         .bind(id)
         .fetch_optional(pool)
         .await?)
 }
 
 pub async fn update(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     id: &str,
     patch: &SavedSearchPatch,
 ) -> Result<SavedSearchRecord> {
@@ -264,7 +266,7 @@ pub async fn update(
     };
     let (_, filters_json) = encode_filters(&filters)?;
 
-    sqlx::query(
+    crate::db::query(
         "UPDATE saved_searches
             SET name = ?, query = ?, filters_json = ?, sort = ?, updated_at = ?
           WHERE id = ?",
@@ -283,8 +285,8 @@ pub async fn update(
         .ok_or_else(|| CoreError::NotFound(format!("saved search {id}")))
 }
 
-pub async fn delete(pool: &SqlitePool, id: &str) -> Result<bool> {
-    let result = sqlx::query("DELETE FROM saved_searches WHERE id = ?")
+pub async fn delete(pool: &AnyPool, id: &str) -> Result<bool> {
+    let result = crate::db::query("DELETE FROM saved_searches WHERE id = ?")
         .bind(id)
         .execute(pool)
         .await?;
@@ -292,8 +294,8 @@ pub async fn delete(pool: &SqlitePool, id: &str) -> Result<bool> {
 }
 
 /// Record that the saved search was just run.
-pub async fn touch_run(pool: &SqlitePool, id: &str) -> Result<()> {
-    sqlx::query("UPDATE saved_searches SET last_run_at = ? WHERE id = ?")
+pub async fn touch_run(pool: &AnyPool, id: &str) -> Result<()> {
+    crate::db::query("UPDATE saved_searches SET last_run_at = ? WHERE id = ?")
         .bind(now_ms())
         .bind(id)
         .execute(pool)
@@ -313,14 +315,14 @@ fn sha256_hex(value: &str) -> String {
 
 /// Mint a new feed token. Returns the raw token exactly once; only the digest
 /// is stored. Minting again rotates the token, invalidating the previous one.
-pub async fn mint_feed_token(pool: &SqlitePool, id: &str) -> Result<String> {
+pub async fn mint_feed_token(pool: &AnyPool, id: &str) -> Result<String> {
     let exists = get(pool, id).await?;
     if exists.is_none() {
         return Err(CoreError::NotFound(format!("saved search {id}")));
     }
     let secret = hex_lower(&rand::random::<[u8; 32]>());
     let raw = format!("{id}_{secret}");
-    sqlx::query("UPDATE saved_searches SET feed_token_hash = ?, updated_at = ? WHERE id = ?")
+    crate::db::query("UPDATE saved_searches SET feed_token_hash = ?, updated_at = ? WHERE id = ?")
         .bind(sha256_hex(&secret))
         .bind(now_ms())
         .bind(id)
@@ -331,8 +333,8 @@ pub async fn mint_feed_token(pool: &SqlitePool, id: &str) -> Result<String> {
 
 /// Revoke the feed token. Returns false when the search did not exist or had no
 /// token.
-pub async fn revoke_feed_token(pool: &SqlitePool, id: &str) -> Result<bool> {
-    let result = sqlx::query(
+pub async fn revoke_feed_token(pool: &AnyPool, id: &str) -> Result<bool> {
+    let result = crate::db::query(
         "UPDATE saved_searches
             SET feed_token_hash = NULL, updated_at = ?
           WHERE id = ? AND feed_token_hash IS NOT NULL",
@@ -346,10 +348,7 @@ pub async fn revoke_feed_token(pool: &SqlitePool, id: &str) -> Result<bool> {
 
 /// Resolve a raw feed token. The id is looked up by primary key and the secret
 /// digest is compared in constant time.
-pub async fn resolve_feed_token(
-    pool: &SqlitePool,
-    token: &str,
-) -> Result<Option<SavedSearchRecord>> {
+pub async fn resolve_feed_token(pool: &AnyPool, token: &str) -> Result<Option<SavedSearchRecord>> {
     let Some((id, secret)) = split_feed_token(token) else {
         return Ok(None);
     };
@@ -400,7 +399,7 @@ pub fn constant_time_eq(left: &str, right: &str) -> bool {
 }
 
 /// Decode the stored filters and map them onto the live search types.
-pub async fn resolve(pool: &SqlitePool, record: &SavedSearchRecord) -> Result<ResolvedSavedSearch> {
+pub async fn resolve(pool: &AnyPool, record: &SavedSearchRecord) -> Result<ResolvedSavedSearch> {
     let filters: SavedSearchFilters =
         serde_json::from_str(&record.filters_json).map_err(|err| {
             CoreError::InvalidInput(format!("saved search filters are invalid: {err}"))

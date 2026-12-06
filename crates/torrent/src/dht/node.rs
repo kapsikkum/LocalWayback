@@ -9,7 +9,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use localwayback_core::config::TorrentsConfig;
 use localwayback_core::ids::now_ms;
 use rand::RngCore;
-use sqlx::SqlitePool;
+use sqlx::AnyPool;
 use tokio::net::UdpSocket;
 use tokio::sync::{Semaphore, oneshot};
 use tokio_util::sync::CancellationToken;
@@ -24,7 +24,7 @@ pub struct DhtNode {
     socket: Arc<UdpSocket>,
     node_id: [u8; 20],
     node_id_hex: String,
-    pool: SqlitePool,
+    pool: AnyPool,
     timeout: Duration,
     pending: Arc<Mutex<HashMap<Vec<u8>, oneshot::Sender<bencode::Value>>>>,
     outstanding: Arc<Semaphore>,
@@ -36,7 +36,7 @@ pub struct DhtNode {
 impl DhtNode {
     pub async fn bind(
         config: &TorrentsConfig,
-        pool: SqlitePool,
+        pool: AnyPool,
         node_id_hex: &str,
     ) -> Result<Arc<Self>> {
         let node_id = codec::id_from_hex(node_id_hex)

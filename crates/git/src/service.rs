@@ -8,7 +8,7 @@ use localwayback_core::ids::{new_id, now_ms};
 use localwayback_core::repos::audit;
 use localwayback_storage::StorageRouter;
 use localwayback_storage::router::BlobMeta;
-use sqlx::SqlitePool;
+use sqlx::AnyPool;
 use tracing::{info, warn};
 
 use crate::error::{GitError, Result};
@@ -101,7 +101,7 @@ fn check_tree_path(path: &str) -> Result<()> {
 
 #[derive(Clone)]
 pub struct GitService {
-    pool: SqlitePool,
+    pool: AnyPool,
     router: Arc<StorageRouter>,
     data_dir: PathBuf,
     settings: GitSettings,
@@ -110,7 +110,7 @@ pub struct GitService {
 
 impl GitService {
     pub fn new(
-        pool: SqlitePool,
+        pool: AnyPool,
         router: Arc<StorageRouter>,
         data_dir: impl Into<PathBuf>,
         settings: GitSettings,
@@ -125,7 +125,7 @@ impl GitService {
         }
     }
 
-    pub fn pool(&self) -> &SqlitePool {
+    pub fn pool(&self) -> &AnyPool {
         &self.pool
     }
 
@@ -1581,11 +1581,13 @@ impl GitService {
     }
 
     async fn mark_repo_gone(&self, repo_id: &str) -> Result<()> {
-        sqlx::query("UPDATE git_repos SET deleted_upstream = 1, updated_at = ? WHERE id = ?")
-            .bind(now_ms())
-            .bind(repo_id)
-            .execute(&self.pool)
-            .await?;
+        localwayback_core::db::query(
+            "UPDATE git_repos SET deleted_upstream = 1, updated_at = ? WHERE id = ?",
+        )
+        .bind(now_ms())
+        .bind(repo_id)
+        .execute(&self.pool)
+        .await?;
         let _ = audit::append(
             &self.pool,
             "git_sync",
@@ -1609,7 +1611,7 @@ impl GitService {
             return Ok(None);
         };
         let row: Option<(String, String)> =
-            sqlx::query_as("SELECT ciphertext, nonce FROM secrets WHERE name = ?")
+            localwayback_core::db::query_as("SELECT ciphertext, nonce FROM secrets WHERE name = ?")
                 .bind(reference)
                 .fetch_optional(&self.pool)
                 .await?;

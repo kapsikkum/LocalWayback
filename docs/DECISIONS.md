@@ -34,12 +34,14 @@ in `audit_log` (plus the replica row moves to `missing`). The
 `<root>/trash/<date>/` soft-delete area and GC job from §6.4/§6.1 are a
 `TODO(phase-2)`; `storage.trash_retention_days` is accepted but not yet acted on.
 
-## D005 — Postgres is not enabled
+## D005 — PostgreSQL is the default; SQLite is the local mode
 
-Only SQLite is wired up. A non-`sqlite:` URL fails validation with an explicit
-message. The schema deliberately avoids SQLite-only syntax (no `AUTOINCREMENT`,
-no `WITHOUT ROWID`, plain `TEXT`/`INTEGER`), so a Postgres feature can be added
-later without rewriting migrations.
+Both engines run through SQLx's `Any` driver. PostgreSQL is the default
+`database.url`; `serve --sqlite` keeps the zero-setup single-node path. The two
+schemas live in `migrations/postgres` and `migrations/sqlite`. PostgreSQL uses
+`BIGINT` instead of SQLite's integer affinity, `tsvector`/GIN instead of FTS5,
+and `FOR UPDATE SKIP LOCKED` instead of `BEGIN IMMEDIATE` for job claims.
+SQLite remains single-node by design.
 
 ## D006 — `blob_heal` is implemented, not a stub
 

@@ -21,9 +21,10 @@ request_timeout_secs = 300
 graceful_shutdown_secs = 30
 
 [database]
-# SQLite is the default. Postgres is a planned feature; a postgres:// URL is
-# rejected at startup with a clear message in this build.
-url = "sqlite://./data/localwayback.db"
+# PostgreSQL is the default for server deployments. Use a SQLite URL for a
+# single-node local archive, or run `localwayback serve --sqlite`.
+url = "postgres://localwayback:localwayback@127.0.0.1:5432/localwayback"
+# sqlite://./data/localwayback.db
 max_connections = 8
 
 [storage]
@@ -246,6 +247,15 @@ webhook_url = ""
 min_level = "warn"
 timeout_ms = 5000
 max_attempts = 3
+[retention]
+# Bounded cleanup of terminal jobs and audit history. The worker role runs it
+# on the node holding the scheduler lock.
+enabled = true
+job_days = 30
+audit_days = 180
+batch_size = 5000
+sweep_interval_hours = 6
+
 [oai]
 # OAI-PMH `Identify` details for /oai. Leave admin_email empty to omit the
 # adminEmail element; the server never invents an address. OAI-PMH requires one,

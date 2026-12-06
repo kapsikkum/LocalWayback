@@ -12,6 +12,7 @@ pub mod jobs;
 pub mod notify;
 pub mod policy;
 pub mod repos;
+pub mod retention;
 pub mod search;
 
 pub use access::Access;

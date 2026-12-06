@@ -1,7 +1,7 @@
 //! Trash retention for evicted replicas.
 
 use serde::Serialize;
-use sqlx::SqlitePool;
+use sqlx::AnyPool;
 
 use crate::error::Result;
 use crate::ids::new_id;
@@ -25,7 +25,7 @@ const TRASH_COLUMNS: &str = "id, blob_hash, tier, backend_key, trash_key, size_b
 
 #[allow(clippy::too_many_arguments)]
 pub async fn insert(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     blob_hash: &str,
     tier: &str,
     backend_key: &str,
@@ -35,7 +35,7 @@ pub async fn insert(
     expires_at: i64,
 ) -> Result<String> {
     let id = new_id();
-    sqlx::query(
+    crate::db::query(
         "INSERT INTO trash
              (id, blob_hash, tier, backend_key, trash_key, size_bytes, trashed_at, expires_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
@@ -53,13 +53,13 @@ pub async fn insert(
     Ok(id)
 }
 
-pub async fn expired(pool: &SqlitePool, now: i64, limit: i64) -> Result<Vec<TrashRecord>> {
+pub async fn expired(pool: &AnyPool, now: i64, limit: i64) -> Result<Vec<TrashRecord>> {
     let sql = format!(
         "SELECT {TRASH_COLUMNS} FROM trash
          WHERE purged_at IS NULL AND expires_at <= ?
          ORDER BY expires_at ASC LIMIT ?"
     );
-    let rows = sqlx::query_as::<_, TrashRecord>(&sql)
+    let rows = crate::db::query_as::<TrashRecord>(&sql)
         .bind(now)
         .bind(limit)
         .fetch_all(pool)
@@ -67,15 +67,15 @@ pub async fn expired(pool: &SqlitePool, now: i64, limit: i64) -> Result<Vec<Tras
     Ok(rows)
 }
 
-pub async fn mark_purged(pool: &SqlitePool, id: &str, now: i64, error: Option<&str>) -> Result<()> {
+pub async fn mark_purged(pool: &AnyPool, id: &str, now: i64, error: Option<&str>) -> Result<()> {
     if error.is_some() {
-        sqlx::query("UPDATE trash SET last_error = ? WHERE id = ?")
+        crate::db::query("UPDATE trash SET last_error = ? WHERE id = ?")
             .bind(error)
             .bind(id)
             .execute(pool)
             .await?;
     } else {
-        sqlx::query("UPDATE trash SET purged_at = ?, last_error = NULL WHERE id = ?")
+        crate::db::query("UPDATE trash SET purged_at = ?, last_error = NULL WHERE id = ?")
             .bind(now)
             .bind(id)
             .execute(pool)
@@ -84,17 +84,18 @@ pub async fn mark_purged(pool: &SqlitePool, id: &str, now: i64, error: Option<&s
     Ok(())
 }
 
-pub async fn pending_for_blob(pool: &SqlitePool, blob_hash: &str) -> Result<i64> {
-    let count: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM trash WHERE blob_hash = ? AND purged_at IS NULL")
-            .bind(blob_hash)
-            .fetch_one(pool)
-            .await?;
+pub async fn pending_for_blob(pool: &AnyPool, blob_hash: &str) -> Result<i64> {
+    let count: i64 = crate::db::query_scalar(
+        "SELECT COUNT(*) FROM trash WHERE blob_hash = ? AND purged_at IS NULL",
+    )
+    .bind(blob_hash)
+    .fetch_one(pool)
+    .await?;
     Ok(count)
 }
 
-pub async fn pending_count(pool: &SqlitePool) -> Result<i64> {
-    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM trash WHERE purged_at IS NULL")
+pub async fn pending_count(pool: &AnyPool) -> Result<i64> {
+    let count: i64 = crate::db::query_scalar("SELECT COUNT(*) FROM trash WHERE purged_at IS NULL")
         .fetch_one(pool)
         .await?;
     Ok(count)

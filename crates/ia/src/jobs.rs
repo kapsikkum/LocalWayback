@@ -246,7 +246,7 @@ async fn enqueue_followup(
     payload: &Value,
 ) -> Result<(), sqlx::Error> {
     let now = now_ms();
-    sqlx::query(
+    localwayback_core::db::query(
         "INSERT INTO jobs
              (id, kind, payload_json, status, priority, attempts, max_attempts,
               run_after, parent_job_id, created_at, updated_at)

@@ -6,8 +6,9 @@
 //! records the outcome here.
 
 use serde::Serialize;
-use sqlx::SqlitePool;
+use sqlx::AnyPool;
 
+use crate::db::DbBool;
 use crate::domain::ParityState;
 use crate::error::Result;
 
@@ -37,7 +38,7 @@ pub struct ParityShardRecord {
     pub id: String,
     pub set_id: String,
     pub shard_index: i64,
-    pub is_parity: bool,
+    pub is_parity: DbBool,
     pub size: i64,
     pub blob_hash: String,
     pub created_at: i64,
@@ -60,7 +61,7 @@ pub struct NewParitySet {
 pub struct NewParityShard {
     pub id: String,
     pub shard_index: usize,
-    pub is_parity: bool,
+    pub is_parity: DbBool,
     pub size: u64,
     pub blob_hash: String,
 }
@@ -74,8 +75,8 @@ fn to_i64(value: u64) -> i64 {
     i64::try_from(value).unwrap_or(i64::MAX)
 }
 
-pub async fn insert_set(pool: &SqlitePool, set: &NewParitySet, now: i64) -> Result<()> {
-    sqlx::query(
+pub async fn insert_set(pool: &AnyPool, set: &NewParitySet, now: i64) -> Result<()> {
+    crate::db::query(
         "INSERT INTO parity_sets
              (id, blob_hash, collection_id, data_shards, parity_shards,
               shard_bytes, total_bytes, state, created_at, updated_at)
@@ -95,8 +96,8 @@ pub async fn insert_set(pool: &SqlitePool, set: &NewParitySet, now: i64) -> Resu
     Ok(())
 }
 
-pub async fn get(pool: &SqlitePool, id: &str) -> Result<Option<ParitySetRecord>> {
-    let row = sqlx::query_as::<_, ParitySetRecord>(&format!(
+pub async fn get(pool: &AnyPool, id: &str) -> Result<Option<ParitySetRecord>> {
+    let row = crate::db::query_as::<ParitySetRecord>(&format!(
         "SELECT {SET_COLUMNS} FROM parity_sets WHERE id = ?"
     ))
     .bind(id)
@@ -105,8 +106,8 @@ pub async fn get(pool: &SqlitePool, id: &str) -> Result<Option<ParitySetRecord>>
     Ok(row)
 }
 
-pub async fn for_blob(pool: &SqlitePool, blob_hash: &str) -> Result<Option<ParitySetRecord>> {
-    let row = sqlx::query_as::<_, ParitySetRecord>(&format!(
+pub async fn for_blob(pool: &AnyPool, blob_hash: &str) -> Result<Option<ParitySetRecord>> {
+    let row = crate::db::query_as::<ParitySetRecord>(&format!(
         "SELECT {SET_COLUMNS} FROM parity_sets WHERE blob_hash = ?"
     ))
     .bind(blob_hash)
@@ -116,8 +117,8 @@ pub async fn for_blob(pool: &SqlitePool, blob_hash: &str) -> Result<Option<Parit
 }
 
 /// Newest first, capped by `limit`.
-pub async fn list(pool: &SqlitePool, limit: i64) -> Result<Vec<ParitySetRecord>> {
-    let rows = sqlx::query_as::<_, ParitySetRecord>(&format!(
+pub async fn list(pool: &AnyPool, limit: i64) -> Result<Vec<ParitySetRecord>> {
+    let rows = crate::db::query_as::<ParitySetRecord>(&format!(
         "SELECT {SET_COLUMNS} FROM parity_sets
          ORDER BY updated_at DESC, id DESC LIMIT ?"
     ))
@@ -127,8 +128,8 @@ pub async fn list(pool: &SqlitePool, limit: i64) -> Result<Vec<ParitySetRecord>>
     Ok(rows)
 }
 
-pub async fn shards(pool: &SqlitePool, set_id: &str) -> Result<Vec<ParityShardRecord>> {
-    let rows = sqlx::query_as::<_, ParityShardRecord>(&format!(
+pub async fn shards(pool: &AnyPool, set_id: &str) -> Result<Vec<ParityShardRecord>> {
+    let rows = crate::db::query_as::<ParityShardRecord>(&format!(
         "SELECT {SHARD_COLUMNS} FROM parity_shards
          WHERE set_id = ? ORDER BY shard_index ASC"
     ))
@@ -139,12 +140,12 @@ pub async fn shards(pool: &SqlitePool, set_id: &str) -> Result<Vec<ParityShardRe
 }
 
 pub async fn insert_shard(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     set_id: &str,
     shard: &NewParityShard,
     now: i64,
 ) -> Result<()> {
-    sqlx::query(
+    crate::db::query(
         "INSERT INTO parity_shards
              (id, set_id, shard_index, is_parity, size, blob_hash, created_at)
          VALUES (?, ?, ?, ?, ?, ?, ?)
@@ -167,13 +168,13 @@ pub async fn insert_shard(
 
 /// Replace the recorded content hash of one shard after a repair.
 pub async fn set_shard_hash(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     set_id: &str,
     shard_index: usize,
     blob_hash: &str,
     size: u64,
 ) -> Result<()> {
-    sqlx::query(
+    crate::db::query(
         "UPDATE parity_shards SET blob_hash = ?, size = ?
          WHERE set_id = ? AND shard_index = ?",
     )
@@ -186,8 +187,8 @@ pub async fn set_shard_hash(
     Ok(())
 }
 
-pub async fn set_state(pool: &SqlitePool, id: &str, state: ParityState, now: i64) -> Result<()> {
-    sqlx::query("UPDATE parity_sets SET state = ?, updated_at = ? WHERE id = ?")
+pub async fn set_state(pool: &AnyPool, id: &str, state: ParityState, now: i64) -> Result<()> {
+    crate::db::query("UPDATE parity_sets SET state = ?, updated_at = ? WHERE id = ?")
         .bind(state.as_str())
         .bind(now)
         .bind(id)
@@ -199,17 +200,17 @@ pub async fn set_state(pool: &SqlitePool, id: &str, state: ParityState, now: i64
 /// Delete a set and its shard rows. Returns the content hashes that were
 /// referenced by the deleted shards so the caller can release unreferenced
 /// shard blobs.
-pub async fn delete(pool: &SqlitePool, id: &str) -> Result<Vec<String>> {
+pub async fn delete(pool: &AnyPool, id: &str) -> Result<Vec<String>> {
     let hashes: Vec<String> =
-        sqlx::query_scalar("SELECT DISTINCT blob_hash FROM parity_shards WHERE set_id = ?")
+        crate::db::query_scalar("SELECT DISTINCT blob_hash FROM parity_shards WHERE set_id = ?")
             .bind(id)
             .fetch_all(pool)
             .await?;
-    sqlx::query("DELETE FROM parity_shards WHERE set_id = ?")
+    crate::db::query("DELETE FROM parity_shards WHERE set_id = ?")
         .bind(id)
         .execute(pool)
         .await?;
-    sqlx::query("DELETE FROM parity_sets WHERE id = ?")
+    crate::db::query("DELETE FROM parity_sets WHERE id = ?")
         .bind(id)
         .execute(pool)
         .await?;
@@ -219,11 +220,11 @@ pub async fn delete(pool: &SqlitePool, id: &str) -> Result<Vec<String>> {
 /// True when `blob_hash` is still claimed by anything other than shard rows of
 /// `exclude_set`: an item, trash, or another parity set.
 pub async fn hash_referenced_elsewhere(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     blob_hash: &str,
     exclude_set: &str,
 ) -> Result<bool> {
-    let referenced: i64 = sqlx::query_scalar(
+    let referenced: i64 = crate::db::query_scalar(
         "SELECT
              (SELECT COUNT(*) FROM items WHERE primary_blob_hash = ?1)
            + (SELECT COUNT(*) FROM trash WHERE blob_hash = ?1 AND purged_at IS NULL)
@@ -246,9 +247,9 @@ pub async fn hash_referenced_elsewhere(
 }
 
 /// Shard content hashes a set depends on.
-pub async fn shard_hashes(pool: &SqlitePool, set_id: &str) -> Result<Vec<String>> {
+pub async fn shard_hashes(pool: &AnyPool, set_id: &str) -> Result<Vec<String>> {
     let rows: Vec<String> =
-        sqlx::query_scalar("SELECT DISTINCT blob_hash FROM parity_shards WHERE set_id = ?")
+        crate::db::query_scalar("SELECT DISTINCT blob_hash FROM parity_shards WHERE set_id = ?")
             .bind(set_id)
             .fetch_all(pool)
             .await?;
@@ -272,8 +273,8 @@ pub struct ParitySetSummary {
     pub shard_rows: i64,
 }
 
-pub async fn list_with_counts(pool: &SqlitePool, limit: i64) -> Result<Vec<ParitySetSummary>> {
-    let rows = sqlx::query_as::<_, ParitySetSummary>(
+pub async fn list_with_counts(pool: &AnyPool, limit: i64) -> Result<Vec<ParitySetSummary>> {
+    let rows = crate::db::query_as::<ParitySetSummary>(
         "SELECT s.id, s.blob_hash, s.collection_id, s.data_shards, s.parity_shards,
                 s.shard_bytes, s.total_bytes, s.state, s.created_at, s.updated_at,
                 (SELECT COUNT(*) FROM parity_shards p WHERE p.set_id = s.id) AS shard_rows

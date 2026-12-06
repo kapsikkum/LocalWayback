@@ -541,8 +541,8 @@ fn detail_view(
             .piece_length
             .map(view::format_bytes)
             .unwrap_or_else(|| "unknown".to_string()),
-        private: record.private,
-        is_hybrid: record.is_hybrid,
+        private: *record.private,
+        is_hybrid: *record.is_hybrid,
         created_by: record
             .created_by
             .clone()

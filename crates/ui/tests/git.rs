@@ -99,7 +99,7 @@ async fn repos(state: &Arc<AppState>) -> Vec<localwayback_git::GitRepoRecord> {
 }
 
 async fn source_count(state: &Arc<AppState>) -> i64 {
-    sqlx::query_scalar("SELECT COUNT(*) FROM git_sources")
+    localwayback_core::db::query_scalar("SELECT COUNT(*) FROM git_sources")
         .fetch_one(&state.pool)
         .await
         .expect("sources")

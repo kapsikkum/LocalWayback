@@ -5,8 +5,9 @@
 //! narrower question "which format family does this name claim?" so the
 //! at-risk report can group items without inventing rows.
 
+use crate::db::QueryBuilder;
 use serde::Serialize;
-use sqlx::{QueryBuilder, Sqlite, SqlitePool};
+use sqlx::AnyPool;
 
 use crate::access::Access;
 use crate::error::Result;
@@ -254,7 +255,7 @@ pub struct AtRiskReport {
 /// `format` accepts a register id (`flash`) or an extension (`swf`). An empty
 /// or unknown filter still returns the honest zero when nothing matches.
 pub async fn at_risk_report(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     access: Access,
     format: Option<&str>,
     limit: i64,
@@ -361,8 +362,8 @@ pub async fn at_risk_report(
     })
 }
 
-async fn candidate_rows(pool: &SqlitePool, access: Access) -> Result<Vec<ItemRecord>> {
-    let mut query = QueryBuilder::<Sqlite>::new("SELECT ");
+async fn candidate_rows(pool: &AnyPool, access: Access) -> Result<Vec<ItemRecord>> {
+    let mut query = QueryBuilder::new("SELECT ");
     query.push(ITEM_COLUMNS_I);
     query.push(" FROM items i WHERE ");
     query.push(access.item_clause("i", true));

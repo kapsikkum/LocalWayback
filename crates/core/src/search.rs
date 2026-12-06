@@ -4,8 +4,9 @@
 //! item fields, and by `refresh_item` after tag/collection links change. It is
 //! rebuildable from canonical tables at any time (`reindex`).
 
+use crate::db::QueryBuilder;
 use serde::{Deserialize, Serialize};
-use sqlx::{QueryBuilder, Sqlite, SqlitePool};
+use sqlx::AnyPool;
 
 use crate::access::Access;
 use crate::error::{CoreError, Result};
@@ -81,6 +82,17 @@ impl SearchSort {
             Self::Size => " ORDER BY COALESCE(i.size_bytes, 0) DESC, i.id DESC",
         }
     }
+
+    fn order_by_postgres(self) -> &'static str {
+        match self {
+            Self::Relevance => {
+                " ORDER BY ts_rank_cd(i.search_vector, to_tsquery('simple', $1)) DESC, i.id DESC"
+            }
+            Self::Date => " ORDER BY i.created_at DESC, i.id DESC",
+            Self::Added => " ORDER BY i.updated_at DESC, i.id DESC",
+            Self::Size => " ORDER BY COALESCE(i.size_bytes, 0) DESC, i.id DESC",
+        }
+    }
 }
 
 /// Turn user input into a safe FTS5 query.
@@ -107,7 +119,28 @@ pub fn sanitize_query(input: &str) -> Option<String> {
     }
 }
 
-fn apply_filters(query: &mut QueryBuilder<'_, Sqlite>, filter: &SearchFilter) {
+/// PostgreSQL `to_tsquery` form. Terms are quoted and prefix-matched; the
+/// same character filter as the SQLite sanitizer keeps operators out.
+pub fn sanitize_query_postgres(input: &str) -> Option<String> {
+    let mut terms = Vec::new();
+    for raw in input.split_whitespace().take(16) {
+        let cleaned: String = raw
+            .chars()
+            .filter(|c| c.is_alphanumeric() || *c == '_' || *c == '-')
+            .take(64)
+            .collect();
+        if !cleaned.is_empty() {
+            terms.push(format!("'{cleaned}':*"));
+        }
+    }
+    if terms.is_empty() {
+        None
+    } else {
+        Some(terms.join(" & "))
+    }
+}
+
+fn apply_filters(query: &mut QueryBuilder<'_>, filter: &SearchFilter) {
     if let Some(origin) = &filter.origin {
         query.push(" AND i.origin = ").push_bind(origin.clone());
     }
@@ -137,7 +170,7 @@ fn apply_filters(query: &mut QueryBuilder<'_, Sqlite>, filter: &SearchFilter) {
 }
 
 pub async fn search(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     raw_query: &str,
     filter: &SearchFilter,
     limit: i64,
@@ -158,7 +191,7 @@ pub async fn search(
 
 /// Search with an explicit result ordering.
 pub async fn search_with_sort(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     raw_query: &str,
     filter: &SearchFilter,
     sort: SearchSort,
@@ -166,6 +199,9 @@ pub async fn search_with_sort(
     offset: i64,
     access: Access,
 ) -> Result<SearchPage> {
+    if crate::db::is_postgres() {
+        return search_postgres(pool, raw_query, filter, sort, limit, offset, access).await;
+    }
     let Some(query_text) = sanitize_query(raw_query) else {
         return Err(CoreError::InvalidInput(
             "search query has no searchable terms".to_string(),
@@ -174,7 +210,7 @@ pub async fn search_with_sort(
     let limit = limit.clamp(1, 200);
     let offset = offset.clamp(0, 100_000);
 
-    let mut query = QueryBuilder::<Sqlite>::new("SELECT ");
+    let mut query = QueryBuilder::new("SELECT ");
     query.push(ITEM_COLUMNS_I);
     query.push(
         " FROM items_fts JOIN items i ON i.id = items_fts.item_id
@@ -191,7 +227,7 @@ pub async fn search_with_sort(
         .push_bind(offset);
     let items = query.build_query_as::<ItemRecord>().fetch_all(pool).await?;
 
-    let mut count_query = QueryBuilder::<Sqlite>::new(
+    let mut count_query = QueryBuilder::new(
         "SELECT COUNT(*) FROM items_fts JOIN items i ON i.id = items_fts.item_id
          WHERE items_fts MATCH ",
     );
@@ -208,7 +244,7 @@ pub async fn search_with_sort(
 /// Search restricted to items a token-gated feed may expose. Feeds never have
 /// a signed-in principal, so this is always the public visibility rule.
 pub async fn visible_for_feed(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     raw_query: &str,
     filter: &SearchFilter,
     sort: SearchSort,
@@ -217,7 +253,10 @@ pub async fn visible_for_feed(
     search_with_sort(pool, raw_query, filter, sort, limit, 0, Access::PUBLIC).await
 }
 
-pub async fn facets(pool: &SqlitePool, raw_query: &str, access: Access) -> Result<Facets> {
+pub async fn facets(pool: &AnyPool, raw_query: &str, access: Access) -> Result<Facets> {
+    if crate::db::is_postgres() {
+        return facets_postgres(pool, raw_query, access).await;
+    }
     let Some(query_text) = sanitize_query(raw_query) else {
         return Err(CoreError::InvalidInput(
             "search query has no searchable terms".to_string(),
@@ -226,7 +265,7 @@ pub async fn facets(pool: &SqlitePool, raw_query: &str, access: Access) -> Resul
 
     let visible = access.item_clause("i", true);
 
-    let origins = sqlx::query_as::<_, FacetCount>(&format!(
+    let origins = crate::db::query_as::<FacetCount>(&format!(
         "WITH matched AS (SELECT item_id FROM items_fts WHERE items_fts MATCH ?)
          SELECT i.origin AS key, NULL AS label, COUNT(*) AS count
          FROM items i JOIN matched m ON m.item_id = i.id
@@ -237,7 +276,7 @@ pub async fn facets(pool: &SqlitePool, raw_query: &str, access: Access) -> Resul
     .fetch_all(pool)
     .await?;
 
-    let media_kinds = sqlx::query_as::<_, FacetCount>(&format!(
+    let media_kinds = crate::db::query_as::<FacetCount>(&format!(
         "WITH matched AS (SELECT item_id FROM items_fts WHERE items_fts MATCH ?)
          SELECT COALESCE(i.media_kind, 'other') AS key, NULL AS label, COUNT(*) AS count
          FROM items i JOIN matched m ON m.item_id = i.id
@@ -248,7 +287,7 @@ pub async fn facets(pool: &SqlitePool, raw_query: &str, access: Access) -> Resul
     .fetch_all(pool)
     .await?;
 
-    let tags = sqlx::query_as::<_, FacetCount>(&format!(
+    let tags = crate::db::query_as::<FacetCount>(&format!(
         "WITH matched AS (SELECT item_id FROM items_fts WHERE items_fts MATCH ?)
          SELECT t.namespace || CASE WHEN t.namespace = '' THEN t.value ELSE ':' || t.value END AS key,
                 t.value AS label,
@@ -264,7 +303,7 @@ pub async fn facets(pool: &SqlitePool, raw_query: &str, access: Access) -> Resul
     .fetch_all(pool)
     .await?;
 
-    let collections = sqlx::query_as::<_, FacetCount>(&format!(
+    let collections = crate::db::query_as::<FacetCount>(&format!(
         "WITH matched AS (SELECT item_id FROM items_fts WHERE items_fts MATCH ?)
          SELECT c.slug AS key, c.name AS label, COUNT(*) AS count
          FROM collections c
@@ -290,8 +329,8 @@ pub async fn facets(pool: &SqlitePool, raw_query: &str, access: Access) -> Resul
 ///
 /// Updating `items` fires the FTS update trigger, which re-reads both link
 /// tables. Call this after attaching or detaching tags/collections.
-pub async fn refresh_item(pool: &SqlitePool, item_id: &str) -> Result<()> {
-    sqlx::query("UPDATE items SET updated_at = updated_at WHERE id = ?")
+pub async fn refresh_item(pool: &AnyPool, item_id: &str) -> Result<()> {
+    crate::db::query("UPDATE items SET updated_at = updated_at WHERE id = ?")
         .bind(item_id)
         .execute(pool)
         .await?;
@@ -299,12 +338,18 @@ pub async fn refresh_item(pool: &SqlitePool, item_id: &str) -> Result<()> {
 }
 
 /// Rebuild `items_fts` from canonical tables. Returns indexed item count.
-pub async fn reindex(pool: &SqlitePool) -> Result<u64> {
+pub async fn reindex(pool: &AnyPool) -> Result<u64> {
+    if crate::db::is_postgres() {
+        let result = crate::db::query("UPDATE items SET updated_at = updated_at")
+            .execute(pool)
+            .await?;
+        return Ok(result.rows_affected());
+    }
     let mut tx = pool.begin().await?;
-    sqlx::query("DELETE FROM items_fts")
+    crate::db::query("DELETE FROM items_fts")
         .execute(&mut *tx)
         .await?;
-    let result = sqlx::query(
+    let result = crate::db::query(
         "INSERT INTO items_fts (rowid, item_id, title, description, filename, tags, collections)
          SELECT
              i.rowid,
@@ -332,6 +377,136 @@ pub async fn reindex(pool: &SqlitePool) -> Result<u64> {
     .await?;
     tx.commit().await?;
     Ok(result.rows_affected())
+}
+
+async fn search_postgres(
+    pool: &AnyPool,
+    raw_query: &str,
+    filter: &SearchFilter,
+    sort: SearchSort,
+    limit: i64,
+    offset: i64,
+    access: Access,
+) -> Result<SearchPage> {
+    let Some(query_text) = sanitize_query_postgres(raw_query) else {
+        return Err(CoreError::InvalidInput(
+            "search query has no searchable terms".to_string(),
+        ));
+    };
+    let limit = limit.clamp(1, 200);
+    let offset = offset.clamp(0, 100_000);
+
+    let mut query = QueryBuilder::new("SELECT ");
+    query.push(ITEM_COLUMNS_I);
+    query.push(
+        " FROM items i
+          WHERE i.search_vector @@ to_tsquery('simple', ",
+    );
+    query.push_bind(query_text.clone());
+    query.push(")");
+    query.push(" AND ").push(access.item_clause("i", true));
+    apply_filters(&mut query, filter);
+    query.push(sort.order_by_postgres());
+    query
+        .push(" LIMIT ")
+        .push_bind(limit)
+        .push(" OFFSET ")
+        .push_bind(offset);
+    let items = query.build_query_as::<ItemRecord>().fetch_all(pool).await?;
+
+    let mut count_query = QueryBuilder::new(
+        "SELECT COUNT(*) FROM items i
+         WHERE i.search_vector @@ to_tsquery('simple', ",
+    );
+    count_query.push_bind(query_text);
+    count_query.push(")");
+    count_query
+        .push(" AND ")
+        .push(access.item_clause("i", true));
+    apply_filters(&mut count_query, filter);
+    let total: i64 = count_query.build_query_scalar().fetch_one(pool).await?;
+
+    Ok(SearchPage { items, total })
+}
+
+async fn facets_postgres(pool: &AnyPool, raw_query: &str, access: Access) -> Result<Facets> {
+    let Some(query_text) = sanitize_query_postgres(raw_query) else {
+        return Err(CoreError::InvalidInput(
+            "search query has no searchable terms".to_string(),
+        ));
+    };
+    let visible = access.item_clause("i", true);
+
+    let origins = crate::db::query_as::<FacetCount>(&format!(
+        "WITH matched AS (
+             SELECT id FROM items
+             WHERE search_vector @@ to_tsquery('simple', ?) AND deleted_at IS NULL
+         )
+         SELECT i.origin AS key, NULL::text AS label, COUNT(*) AS count
+         FROM items i JOIN matched m ON m.id = i.id
+         WHERE {visible}
+         GROUP BY i.origin ORDER BY count DESC, key ASC"
+    ))
+    .bind(&query_text)
+    .fetch_all(pool)
+    .await?;
+
+    let media_kinds = crate::db::query_as::<FacetCount>(&format!(
+        "WITH matched AS (
+             SELECT id FROM items
+             WHERE search_vector @@ to_tsquery('simple', ?) AND deleted_at IS NULL
+         )
+         SELECT COALESCE(i.media_kind, 'other') AS key, NULL::text AS label, COUNT(*) AS count
+         FROM items i JOIN matched m ON m.id = i.id
+         WHERE {visible}
+         GROUP BY COALESCE(i.media_kind, 'other') ORDER BY count DESC, key ASC"
+    ))
+    .bind(&query_text)
+    .fetch_all(pool)
+    .await?;
+
+    let tags = crate::db::query_as::<FacetCount>(&format!(
+        "WITH matched AS (
+             SELECT id FROM items
+             WHERE search_vector @@ to_tsquery('simple', ?) AND deleted_at IS NULL
+         )
+         SELECT t.namespace || CASE WHEN t.namespace = '' THEN t.value ELSE ':' || t.value END AS key,
+                t.value AS label,
+                COUNT(*) AS count
+         FROM tags t
+         JOIN item_tags it ON it.tag_id = t.id
+         JOIN matched m ON m.id = it.item_id
+         JOIN items i ON i.id = it.item_id AND {visible}
+         GROUP BY t.id, t.namespace, t.value
+         ORDER BY count DESC, key ASC LIMIT 100"
+    ))
+    .bind(&query_text)
+    .fetch_all(pool)
+    .await?;
+
+    let collections = crate::db::query_as::<FacetCount>(&format!(
+        "WITH matched AS (
+             SELECT id FROM items
+             WHERE search_vector @@ to_tsquery('simple', ?) AND deleted_at IS NULL
+         )
+         SELECT c.slug AS key, c.name AS label, COUNT(*) AS count
+         FROM collections c
+         JOIN item_collections ic ON ic.collection_id = c.id
+         JOIN matched m ON m.id = ic.item_id
+         JOIN items i ON i.id = ic.item_id AND {visible}
+         GROUP BY c.id, c.slug, c.name
+         ORDER BY count DESC, key ASC LIMIT 100"
+    ))
+    .bind(&query_text)
+    .fetch_all(pool)
+    .await?;
+
+    Ok(Facets {
+        origins,
+        media_kinds,
+        tags,
+        collections,
+    })
 }
 
 #[cfg(test)]

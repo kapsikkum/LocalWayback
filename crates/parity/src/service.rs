@@ -32,7 +32,7 @@ use localwayback_core::repos::{blobs, collections, replicas};
 use localwayback_storage::StorageError;
 use localwayback_storage::router::StorageRouter;
 use serde::{Deserialize, Serialize};
-use sqlx::SqlitePool;
+use sqlx::AnyPool;
 use tokio::io::AsyncReadExt;
 use tracing::{info, warn};
 
@@ -154,7 +154,7 @@ impl ParityService {
         self.config.enabled
     }
 
-    fn pool(&self) -> &SqlitePool {
+    fn pool(&self) -> &AnyPool {
         self.router.pool()
     }
 
@@ -310,7 +310,7 @@ impl ParityService {
                     &NewParityShard {
                         id: new_id(),
                         shard_index: index,
-                        is_parity: index >= code.data_shards(),
+                        is_parity: localwayback_core::db::DbBool(index >= code.data_shards()),
                         size: chunk,
                         blob_hash: hash,
                     },
@@ -593,7 +593,7 @@ impl ParityService {
                 &NewParityShard {
                     id: new_id(),
                     shard_index: index,
-                    is_parity: index >= code.data_shards(),
+                    is_parity: localwayback_core::db::DbBool(index >= code.data_shards()),
                     size: u64::try_from(shard_bytes.len()).unwrap_or(0),
                     blob_hash: hash,
                 },
@@ -1006,7 +1006,7 @@ fn slot_from_row(
         ));
     }
     let is_parity = index >= code.data_shards();
-    if row.is_parity != is_parity {
+    if *row.is_parity != is_parity {
         return Err(ParityError::Inconsistent(
             set.id.clone(),
             format!("shard {index} has the wrong parity flag"),

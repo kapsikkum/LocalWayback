@@ -21,7 +21,7 @@ let
       base_url = cfg.baseUrl;
     };
 
-    database.url = "sqlite://${cfg.dataDir}/localwayback.db";
+    database.url = cfg.databaseUrl;
 
     storage = {
       data_dir = cfg.dataDir;
@@ -84,12 +84,54 @@ in
       type = lib.types.path;
       default = "/var/lib/localwayback";
       description = ''
-        Directory holding the SQLite database, blobs, previews and tier roots.
+        Directory holding blobs, previews and local tier roots. The database
+        lives in PostgreSQL unless you set a SQLite `databaseUrl`.
 
         The systemd unit runs with `ProtectSystem = "strict"`, so this path must
         stay writable by the service user. If you override `settings.storage.tiers`,
         keep every local tier `root` under this directory — the sandbox only
         grants write access to `dataDir`.
+      '';
+    };
+
+    databaseUrl = lib.mkOption {
+      type = lib.types.str;
+      default = "postgresql:///?host=/run/postgresql&user=${cfg.databaseUser}&dbname=${cfg.databaseName}";
+      example = "postgres://localwayback:secret@db.example.com/localwayback";
+      description = ''
+        Database URL. PostgreSQL is the default. Set a `sqlite://` URL only for
+        a single-node install, and set `createDatabase = false` when using an
+        external PostgreSQL server.
+      '';
+    };
+
+    databaseName = lib.mkOption {
+      type = lib.types.str;
+      default = "localwayback";
+      description = "Database created when `createDatabase` is true.";
+    };
+
+    databaseUser = lib.mkOption {
+      type = lib.types.str;
+      default = cfg.user;
+      description = "PostgreSQL role created when `createDatabase` is true.";
+    };
+
+    createDatabase = lib.mkOption {
+      type = lib.types.bool;
+      default = true;
+      description = ''
+        Enable the local PostgreSQL service and ensure the database and role
+        exist. Disable this when `databaseUrl` points at an external server.
+      '';
+    };
+
+    role = lib.mkOption {
+      type = lib.types.enum [ "web" "worker" "all" ];
+      default = "all";
+      description = ''
+        Process role. Use `web` on HTTP nodes and `worker` on job/scheduler
+        nodes when several machines share one PostgreSQL database.
       '';
     };
 
@@ -246,6 +288,17 @@ in
 
   config = lib.mkIf cfg.enable (lib.mkMerge [
     {
+      services.postgresql = lib.mkIf cfg.createDatabase {
+        enable = true;
+        ensureDatabases = [ cfg.databaseName ];
+        ensureUsers = [
+          {
+            name = cfg.databaseUser;
+            ensureDBOwnership = true;
+          }
+        ];
+      };
+
       assertions = [
         {
           assertion = cfg.configFile == null || cfg.settings == { };
@@ -284,7 +337,8 @@ in
       systemd.services.localwayback = {
         description = "LocalWayback archive and Wayback Machine";
         wantedBy = [ "multi-user.target" ];
-        after = [ "network-online.target" ];
+        after = [ "network-online.target" ]
+          ++ lib.optional cfg.createDatabase "postgresql.service";
         wants = [ "network-online.target" ];
 
         path = runtimePackages;
@@ -298,6 +352,8 @@ in
           ExecStart = utils.escapeSystemdExecArgs [
             "${cfg.package}/bin/localwayback"
             "serve"
+            "--role"
+            cfg.role
             "--config"
             configPath
           ];
@@ -319,7 +375,7 @@ in
           ProtectControlGroups = true;
           LockPersonality = true;
           RestrictSUIDSGID = true;
-          ReadWritePaths = [ cfg.dataDir ];
+          ReadWritePaths = [ cfg.dataDir ] ++ lib.optional cfg.createDatabase "/run/postgresql";
         }
         // cfg.extraServiceConfig;
       };

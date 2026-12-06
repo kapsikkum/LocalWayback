@@ -2,7 +2,7 @@
 
 use localwayback_core::ids::{new_id, now_ms};
 use serde::Serialize;
-use sqlx::SqlitePool;
+use sqlx::AnyPool;
 
 use crate::error::Result;
 use crate::scope::{ExportFormat, ExportScope, state};
@@ -33,14 +33,14 @@ const COLUMNS: &str = "id, scope_kind, scope_id, scope_label, format, state, pat
 
 /// Insert a queued export and return its id.
 pub async fn create(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     scope: &ExportScope,
     scope_label: &str,
     format: ExportFormat,
 ) -> Result<String> {
     let id = new_id();
     let now = now_ms();
-    sqlx::query(
+    localwayback_core::db::query(
         "INSERT INTO exports
              (id, scope_kind, scope_id, scope_label, format, state,
               bytes, item_count, created_at, updated_at)
@@ -59,26 +59,26 @@ pub async fn create(
     Ok(id)
 }
 
-pub async fn get(pool: &SqlitePool, id: &str) -> Result<Option<ExportRecord>> {
+pub async fn get(pool: &AnyPool, id: &str) -> Result<Option<ExportRecord>> {
     let sql = format!("SELECT {COLUMNS} FROM exports WHERE id = ?");
-    let row = sqlx::query_as::<_, ExportRecord>(&sql)
+    let row = localwayback_core::db::query_as::<ExportRecord>(&sql)
         .bind(id)
         .fetch_optional(pool)
         .await?;
     Ok(row)
 }
 
-pub async fn list_recent(pool: &SqlitePool, limit: i64) -> Result<Vec<ExportRecord>> {
+pub async fn list_recent(pool: &AnyPool, limit: i64) -> Result<Vec<ExportRecord>> {
     let sql = format!("SELECT {COLUMNS} FROM exports ORDER BY created_at DESC, id DESC LIMIT ?");
-    let rows = sqlx::query_as::<_, ExportRecord>(&sql)
+    let rows = localwayback_core::db::query_as::<ExportRecord>(&sql)
         .bind(limit.clamp(1, 200))
         .fetch_all(pool)
         .await?;
     Ok(rows)
 }
 
-pub async fn set_job(pool: &SqlitePool, id: &str, job_id: &str) -> Result<()> {
-    sqlx::query("UPDATE exports SET job_id = ?, updated_at = ? WHERE id = ?")
+pub async fn set_job(pool: &AnyPool, id: &str, job_id: &str) -> Result<()> {
+    localwayback_core::db::query("UPDATE exports SET job_id = ?, updated_at = ? WHERE id = ?")
         .bind(job_id)
         .bind(now_ms())
         .bind(id)
@@ -87,8 +87,8 @@ pub async fn set_job(pool: &SqlitePool, id: &str, job_id: &str) -> Result<()> {
     Ok(())
 }
 
-pub async fn mark_running(pool: &SqlitePool, id: &str) -> Result<()> {
-    sqlx::query(
+pub async fn mark_running(pool: &AnyPool, id: &str) -> Result<()> {
+    localwayback_core::db::query(
         "UPDATE exports SET state = ?, error = NULL, updated_at = ?
          WHERE id = ? AND state IN ('queued', 'running')",
     )
@@ -100,9 +100,9 @@ pub async fn mark_running(pool: &SqlitePool, id: &str) -> Result<()> {
     Ok(())
 }
 
-pub async fn set_progress(pool: &SqlitePool, id: &str, progress: &serde_json::Value) -> Result<()> {
+pub async fn set_progress(pool: &AnyPool, id: &str, progress: &serde_json::Value) -> Result<()> {
     let json = serde_json::to_string(progress)?;
-    sqlx::query(
+    localwayback_core::db::query(
         "UPDATE exports SET progress_json = ?, updated_at = ?
          WHERE id = ? AND state = 'running'",
     )
@@ -116,7 +116,7 @@ pub async fn set_progress(pool: &SqlitePool, id: &str, progress: &serde_json::Va
 
 #[allow(clippy::too_many_arguments)]
 pub async fn finish_success(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     id: &str,
     path: &str,
     bytes: u64,
@@ -126,7 +126,7 @@ pub async fn finish_success(
     let now = now_ms();
     let bytes = i64::try_from(bytes).unwrap_or(i64::MAX);
     let items = i64::try_from(items).unwrap_or(i64::MAX);
-    sqlx::query(
+    localwayback_core::db::query(
         "UPDATE exports SET
              state = 'succeeded', path = ?, bytes = ?, item_count = ?,
              artifact_sha256 = ?, error = NULL, finished_at = ?, updated_at = ?
@@ -144,19 +144,14 @@ pub async fn finish_success(
     Ok(())
 }
 
-pub async fn finish_failure(
-    pool: &SqlitePool,
-    id: &str,
-    error: &str,
-    cancelled: bool,
-) -> Result<()> {
+pub async fn finish_failure(pool: &AnyPool, id: &str, error: &str, cancelled: bool) -> Result<()> {
     let now = now_ms();
     let state = if cancelled {
         state::CANCELLED
     } else {
         state::FAILED
     };
-    sqlx::query(
+    localwayback_core::db::query(
         "UPDATE exports SET state = ?, path = NULL, error = ?, finished_at = ?, updated_at = ?
          WHERE id = ?",
     )
@@ -171,8 +166,8 @@ pub async fn finish_failure(
 }
 
 /// Delete bookkeeping for an export (used when enqueueing fails).
-pub async fn delete(pool: &SqlitePool, id: &str) -> Result<()> {
-    sqlx::query("DELETE FROM exports WHERE id = ?")
+pub async fn delete(pool: &AnyPool, id: &str) -> Result<()> {
+    localwayback_core::db::query("DELETE FROM exports WHERE id = ?")
         .bind(id)
         .execute(pool)
         .await?;

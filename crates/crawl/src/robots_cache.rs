@@ -12,7 +12,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use sqlx::SqlitePool;
+use sqlx::AnyPool;
 
 use localwayback_core::ids::now_ms;
 
@@ -65,13 +65,13 @@ pub struct RobotsCacheConfig {
 }
 
 pub struct RobotsCache {
-    pool: SqlitePool,
+    pool: AnyPool,
     fetcher: Arc<dyn HttpFetcher>,
     config: RobotsCacheConfig,
 }
 
 impl RobotsCache {
-    pub fn new(pool: SqlitePool, fetcher: Arc<dyn HttpFetcher>, config: RobotsCacheConfig) -> Self {
+    pub fn new(pool: AnyPool, fetcher: Arc<dyn HttpFetcher>, config: RobotsCacheConfig) -> Self {
         Self {
             pool,
             fetcher,
@@ -328,7 +328,7 @@ mod tests {
         }
     }
 
-    async fn pool() -> (tempfile::TempDir, SqlitePool) {
+    async fn pool() -> (tempfile::TempDir, AnyPool) {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("robots.db");
         let pool = localwayback_core::db::connect(&localwayback_core::config::DatabaseConfig {

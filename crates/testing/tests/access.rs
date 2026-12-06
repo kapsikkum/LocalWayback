@@ -57,11 +57,12 @@ async fn a_second_writer_cannot_touch_an_upload_session() {
         .await
         .expect("create");
     let id = created.upload_id;
-    let owner: Option<String> = sqlx::query_scalar("SELECT user_id FROM uploads WHERE id = ?")
-        .bind(&id)
-        .fetch_one(&env.pool)
-        .await
-        .expect("row");
+    let owner: Option<String> =
+        localwayback_core::db::query_scalar("SELECT user_id FROM uploads WHERE id = ?")
+            .bind(&id)
+            .fetch_one(&env.pool)
+            .await
+            .expect("row");
     assert_eq!(owner, alice.user_id, "user_id is recorded on create");
 
     let range = parse_content_range("bytes 0-9/10").expect("range");
@@ -187,12 +188,14 @@ async fn byte_quota_counts_open_and_completed_uploads_at_create_and_complete() {
         .expect("append");
     // Bob already declared 10 bytes elsewhere; shrink the quota under 20 to
     // make completion the failing step.
-    sqlx::query("UPDATE uploads SET size_hint = ? WHERE user_id = ? AND filename = 'bob.bin'")
-        .bind(i64::try_from(quota).unwrap_or(i64::MAX))
-        .bind(bob.user_id.clone())
-        .execute(&env.pool)
-        .await
-        .expect("inflate");
+    localwayback_core::db::query(
+        "UPDATE uploads SET size_hint = ? WHERE user_id = ? AND filename = 'bob.bin'",
+    )
+    .bind(i64::try_from(quota).unwrap_or(i64::MAX))
+    .bind(bob.user_id.clone())
+    .execute(&env.pool)
+    .await
+    .expect("inflate");
     assert!(matches!(
         ingest.complete_upload_for(&open.upload_id, &bob).await,
         Err(IngestError::QuotaExceeded(_))
@@ -253,11 +256,12 @@ async fn direct_ingest_records_owner_and_counts_usage() {
             .expect("owner"),
         alice.user_id
     );
-    let used: i64 = sqlx::query_scalar("SELECT used_bytes FROM users WHERE id = ?")
-        .bind(alice.user_id.clone())
-        .fetch_one(&env.pool)
-        .await
-        .expect("used");
+    let used: i64 =
+        localwayback_core::db::query_scalar("SELECT used_bytes FROM users WHERE id = ?")
+            .bind(alice.user_id.clone())
+            .fetch_one(&env.pool)
+            .await
+            .expect("used");
     assert_eq!(used, 12);
 }
 
@@ -290,11 +294,13 @@ async fn a_blocked_blob_cannot_be_ingested_again_until_unblocked() {
     let count = |hash: String| {
         let pool = env.pool.clone();
         async move {
-            sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM items WHERE primary_blob_hash = ?")
-                .bind(hash)
-                .fetch_one(&pool)
-                .await
-                .expect("count")
+            localwayback_core::db::query_scalar::<i64>(
+                "SELECT COUNT(*) FROM items WHERE primary_blob_hash = ?",
+            )
+            .bind(hash)
+            .fetch_one(&pool)
+            .await
+            .expect("count")
         }
     };
     assert_eq!(count(first.blob_hash.clone()).await, 1, "no second item");

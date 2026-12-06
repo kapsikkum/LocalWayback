@@ -11,7 +11,7 @@ use localwayback_core::jobs::{JobContext, JobEnqueuer, JobHandler, JobOutcome};
 use localwayback_core::repos::{collections, items as item_repo};
 use localwayback_storage::StorageRouter;
 use serde_json::{Value, json};
-use sqlx::SqlitePool;
+use sqlx::AnyPool;
 use tracing::{info, warn};
 
 use crate::build::{self, staging_dir};
@@ -24,14 +24,14 @@ pub const EXPORT_BUILD: &str = "export_build";
 
 /// Coordinates export requests with the database, storage and filesystem.
 pub struct ExportService {
-    pool: SqlitePool,
+    pool: AnyPool,
     router: Arc<StorageRouter>,
     data_dir: PathBuf,
 }
 
 impl ExportService {
     pub fn new(
-        pool: SqlitePool,
+        pool: AnyPool,
         router: Arc<StorageRouter>,
         data_dir: impl Into<PathBuf>,
     ) -> Arc<Self> {
@@ -42,7 +42,7 @@ impl ExportService {
         })
     }
 
-    pub fn pool(&self) -> &SqlitePool {
+    pub fn pool(&self) -> &AnyPool {
         &self.pool
     }
 

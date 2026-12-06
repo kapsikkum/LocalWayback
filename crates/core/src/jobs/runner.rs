@@ -35,7 +35,7 @@ pub enum JobOutcome {
 /// Context handed to a job handler.
 pub struct JobContext {
     pub job: JobRecord,
-    pool: sqlx::SqlitePool,
+    pool: sqlx::AnyPool,
     cancel: CancellationToken,
     throttle: ProgressThrottle,
 }
@@ -49,7 +49,7 @@ impl JobContext {
         self.cancel.clone()
     }
 
-    pub fn pool(&self) -> &sqlx::SqlitePool {
+    pub fn pool(&self) -> &sqlx::AnyPool {
         &self.pool
     }
 
@@ -69,7 +69,7 @@ impl JobContext {
         let sql = "UPDATE jobs SET progress_json = ?, updated_at = ?
                    WHERE id = ? AND status = 'running' AND locked_by = ?";
         let json = serde_json::to_string(progress)?;
-        sqlx::query(sql)
+        crate::db::query(sql)
             .bind(json)
             .bind(crate::ids::now_ms())
             .bind(&self.job.id)

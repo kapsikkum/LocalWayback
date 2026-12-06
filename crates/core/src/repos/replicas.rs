@@ -1,9 +1,10 @@
 //! Per-tier blob replicas and the read/eviction queries built on them.
 
-use sqlx::{SqliteConnection, SqlitePool};
+use sqlx::{AnyConnection, AnyPool};
 
 use serde::Serialize;
 
+use crate::db::DbBool;
 use crate::domain::ReplicaState;
 use crate::error::Result;
 
@@ -14,7 +15,7 @@ pub struct ReplicaRecord {
     pub backend_key: String,
     pub state: String,
     pub verified_at: Option<i64>,
-    pub checksum_ok: Option<bool>,
+    pub checksum_ok: Option<DbBool>,
     pub error_count: i64,
     pub last_error: Option<String>,
     pub bytes_on_disk: Option<i64>,
@@ -50,7 +51,7 @@ pub struct VerifyCandidate {
 }
 
 pub async fn upsert_present(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     blob_hash: &str,
     tier: &str,
     backend_key: &str,
@@ -62,14 +63,14 @@ pub async fn upsert_present(
 }
 
 pub async fn upsert_present_tx(
-    conn: &mut SqliteConnection,
+    conn: &mut AnyConnection,
     blob_hash: &str,
     tier: &str,
     backend_key: &str,
     bytes_on_disk: u64,
     now: i64,
 ) -> Result<()> {
-    sqlx::query(
+    crate::db::query(
         "INSERT INTO blob_replicas
              (blob_hash, tier, backend_key, state, verified_at, checksum_ok,
               error_count, last_error, bytes_on_disk, created_at, updated_at)
@@ -99,7 +100,7 @@ pub async fn upsert_present_tx(
 /// Move a replica to a new state. Corrupt/missing transitions increment the
 /// error counter; recovery to `present` clears it.
 pub async fn set_state(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     blob_hash: &str,
     tier: &str,
     state: ReplicaState,
@@ -108,7 +109,7 @@ pub async fn set_state(
 ) -> Result<()> {
     let counts_as_error = matches!(state, ReplicaState::Corrupt | ReplicaState::Missing);
     if state == ReplicaState::Present {
-        sqlx::query(
+        crate::db::query(
             "UPDATE blob_replicas
              SET state = ?, last_error = NULL, error_count = 0,
                  verified_at = ?, updated_at = ?
@@ -122,7 +123,7 @@ pub async fn set_state(
         .execute(pool)
         .await?;
     } else {
-        sqlx::query(
+        crate::db::query(
             "UPDATE blob_replicas
              SET state = ?, last_error = ?,
                  error_count = error_count + ?,
@@ -144,7 +145,7 @@ pub async fn set_state(
 }
 
 pub async fn mark_verified(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     blob_hash: &str,
     tier: &str,
     checksum_ok: bool,
@@ -155,7 +156,7 @@ pub async fn mark_verified(
     } else {
         ReplicaState::Corrupt
     };
-    sqlx::query(
+    crate::db::query(
         "UPDATE blob_replicas
          SET state = ?, checksum_ok = ?, verified_at = ?,
              error_count = CASE WHEN ? THEN 0 ELSE error_count + 1 END,
@@ -176,8 +177,8 @@ pub async fn mark_verified(
     Ok(())
 }
 
-pub async fn get(pool: &SqlitePool, blob_hash: &str, tier: &str) -> Result<Option<ReplicaRecord>> {
-    let row = sqlx::query_as::<_, ReplicaRecord>(
+pub async fn get(pool: &AnyPool, blob_hash: &str, tier: &str) -> Result<Option<ReplicaRecord>> {
+    let row = crate::db::query_as::<ReplicaRecord>(
         "SELECT blob_hash, tier, backend_key, state, verified_at, checksum_ok,
                 error_count, last_error, bytes_on_disk, created_at, updated_at
          FROM blob_replicas WHERE blob_hash = ? AND tier = ?",
@@ -190,8 +191,8 @@ pub async fn get(pool: &SqlitePool, blob_hash: &str, tier: &str) -> Result<Optio
 }
 
 /// Present, readable replicas ordered by tier priority then freshness.
-pub async fn read_candidates(pool: &SqlitePool, blob_hash: &str) -> Result<Vec<ReadCandidate>> {
-    let rows = sqlx::query_as::<_, ReadCandidate>(
+pub async fn read_candidates(pool: &AnyPool, blob_hash: &str) -> Result<Vec<ReadCandidate>> {
+    let rows = crate::db::query_as::<ReadCandidate>(
         "SELECT r.blob_hash, r.tier, r.backend_key, t.priority, r.verified_at
          FROM blob_replicas r
          JOIN storage_tiers t ON t.name = r.tier
@@ -207,8 +208,8 @@ pub async fn read_candidates(pool: &SqlitePool, blob_hash: &str) -> Result<Vec<R
 }
 
 /// Every replica row for a blob, ordered by tier priority.
-pub async fn list_for_blob(pool: &SqlitePool, blob_hash: &str) -> Result<Vec<ReplicaRecord>> {
-    let rows = sqlx::query_as::<_, ReplicaRecord>(
+pub async fn list_for_blob(pool: &AnyPool, blob_hash: &str) -> Result<Vec<ReplicaRecord>> {
+    let rows = crate::db::query_as::<ReplicaRecord>(
         "SELECT r.blob_hash, r.tier, r.backend_key, r.state, r.verified_at, r.checksum_ok,
                 r.error_count, r.last_error, r.bytes_on_disk, r.created_at, r.updated_at
          FROM blob_replicas r
@@ -223,8 +224,8 @@ pub async fn list_for_blob(pool: &SqlitePool, blob_hash: &str) -> Result<Vec<Rep
 }
 
 /// Present replica count on one tier.
-pub async fn tier_present_count(pool: &SqlitePool, tier: &str) -> Result<i64> {
-    let count: i64 = sqlx::query_scalar(
+pub async fn tier_present_count(pool: &AnyPool, tier: &str) -> Result<i64> {
+    let count: i64 = crate::db::query_scalar(
         "SELECT COUNT(*) FROM blob_replicas WHERE tier = ? AND state = 'present'",
     )
     .bind(tier)
@@ -233,8 +234,8 @@ pub async fn tier_present_count(pool: &SqlitePool, tier: &str) -> Result<i64> {
     Ok(count)
 }
 
-pub async fn present_count(pool: &SqlitePool, blob_hash: &str) -> Result<i64> {
-    let count: i64 = sqlx::query_scalar(
+pub async fn present_count(pool: &AnyPool, blob_hash: &str) -> Result<i64> {
+    let count: i64 = crate::db::query_scalar(
         "SELECT COUNT(*) FROM blob_replicas WHERE blob_hash = ? AND state = 'present'",
     )
     .bind(blob_hash)
@@ -244,9 +245,9 @@ pub async fn present_count(pool: &SqlitePool, blob_hash: &str) -> Result<i64> {
 }
 
 /// Bytes currently consumed by present replicas on a tier.
-pub async fn tier_used_bytes(pool: &SqlitePool, tier: &str) -> Result<i64> {
-    let total: Option<i64> = sqlx::query_scalar(
-        "SELECT SUM(COALESCE(bytes_on_disk, 0)) FROM blob_replicas
+pub async fn tier_used_bytes(pool: &AnyPool, tier: &str) -> Result<i64> {
+    let total: Option<i64> = crate::db::query_scalar(
+        "SELECT CAST(COALESCE(SUM(COALESCE(bytes_on_disk, 0)), 0) AS BIGINT) FROM blob_replicas
          WHERE tier = ? AND state = 'present'",
     )
     .bind(tier)
@@ -257,11 +258,11 @@ pub async fn tier_used_bytes(pool: &SqlitePool, tier: &str) -> Result<i64> {
 
 /// Unpinned blobs with at least one other present replica, oldest access first.
 pub async fn eviction_candidates(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     tier: &str,
     limit: i64,
 ) -> Result<Vec<EvictionCandidate>> {
-    let rows = sqlx::query_as::<_, EvictionCandidate>(
+    let rows = crate::db::query_as::<EvictionCandidate>(
         "SELECT r.blob_hash, r.backend_key,
                 COALESCE(r.bytes_on_disk, b.size_bytes) AS size_bytes
          FROM blob_replicas r
@@ -291,13 +292,13 @@ pub async fn eviction_candidates(
 }
 
 pub async fn list_for_tier(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     tier: &str,
     state: Option<ReplicaState>,
 ) -> Result<Vec<ReplicaRecord>> {
     let rows = match state {
         Some(state) => {
-            sqlx::query_as::<_, ReplicaRecord>(
+            crate::db::query_as::<ReplicaRecord>(
                 "SELECT blob_hash, tier, backend_key, state, verified_at, checksum_ok,
                         error_count, last_error, bytes_on_disk, created_at, updated_at
                  FROM blob_replicas WHERE tier = ? AND state = ? ORDER BY blob_hash",
@@ -308,7 +309,7 @@ pub async fn list_for_tier(
             .await?
         }
         None => {
-            sqlx::query_as::<_, ReplicaRecord>(
+            crate::db::query_as::<ReplicaRecord>(
                 "SELECT blob_hash, tier, backend_key, state, verified_at, checksum_ok,
                         error_count, last_error, bytes_on_disk, created_at, updated_at
                  FROM blob_replicas WHERE tier = ? ORDER BY blob_hash",
@@ -323,13 +324,13 @@ pub async fn list_for_tier(
 
 /// Verify candidates (present replicas) limited for a scrub/verify pass.
 pub async fn verify_candidates(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     tier: Option<&str>,
     limit: i64,
 ) -> Result<Vec<VerifyCandidate>> {
     let rows = match tier {
         Some(tier) => {
-            sqlx::query_as::<_, VerifyCandidate>(
+            crate::db::query_as::<VerifyCandidate>(
                 "SELECT r.blob_hash, r.tier, r.backend_key, b.size_bytes AS expected_size
                  FROM blob_replicas r JOIN blobs b ON b.blake3_hex = r.blob_hash
                  WHERE r.tier = ? AND r.state = 'present'
@@ -341,7 +342,7 @@ pub async fn verify_candidates(
             .await?
         }
         None => {
-            sqlx::query_as::<_, VerifyCandidate>(
+            crate::db::query_as::<VerifyCandidate>(
                 "SELECT r.blob_hash, r.tier, r.backend_key, b.size_bytes AS expected_size
                  FROM blob_replicas r JOIN blobs b ON b.blake3_hex = r.blob_hash
                  WHERE r.state = 'present'
@@ -355,8 +356,8 @@ pub async fn verify_candidates(
     Ok(rows)
 }
 
-pub async fn state_counts(pool: &SqlitePool) -> Result<Vec<(String, String, i64)>> {
-    let rows: Vec<(String, String, i64)> = sqlx::query_as(
+pub async fn state_counts(pool: &AnyPool) -> Result<Vec<(String, String, i64)>> {
+    let rows: Vec<(String, String, i64)> = crate::db::query_as(
         "SELECT tier, state, COUNT(*) FROM blob_replicas GROUP BY tier, state ORDER BY tier, state",
     )
     .fetch_all(pool)
@@ -374,12 +375,12 @@ pub struct AgeCandidate {
 
 /// Present replicas older than `cutoff_ms`, for age-based tier migration.
 pub async fn present_older_than(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     tier: &str,
     cutoff_ms: i64,
     limit: i64,
 ) -> Result<Vec<AgeCandidate>> {
-    let rows = sqlx::query_as::<_, AgeCandidate>(
+    let rows = crate::db::query_as::<AgeCandidate>(
         "SELECT r.blob_hash, r.backend_key, COALESCE(r.bytes_on_disk, b.size_bytes) AS size_bytes,
                 b.created_at
          FROM blob_replicas r JOIN blobs b ON b.blake3_hex = r.blob_hash

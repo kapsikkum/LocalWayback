@@ -1,6 +1,7 @@
 //! Typed queries for the torrent metadata tables.
 
-use sqlx::{QueryBuilder, Sqlite, SqlitePool};
+use localwayback_core::db::{DbBool, QueryBuilder};
+use sqlx::AnyPool;
 
 use crate::error::Result;
 use crate::model::{
@@ -34,9 +35,9 @@ pub struct NewTorrent<'a> {
     pub indexed: bool,
 }
 
-pub async fn insert(pool: &SqlitePool, new: &NewTorrent<'_>, now: i64) -> Result<()> {
+pub async fn insert(pool: &AnyPool, new: &NewTorrent<'_>, now: i64) -> Result<()> {
     let total_bytes = i64::try_from(new.total_bytes).unwrap_or(i64::MAX);
-    sqlx::query(
+    localwayback_core::db::query(
         "INSERT INTO torrents
              (info_hash, info_hash_v2, name, total_bytes, piece_length, file_count,
               torrent_blob_hash, magnet, comment, created_by, creation_date, private,
@@ -54,8 +55,8 @@ pub async fn insert(pool: &SqlitePool, new: &NewTorrent<'_>, now: i64) -> Result
     .bind(new.comment)
     .bind(new.created_by)
     .bind(new.creation_date)
-    .bind(new.private)
-    .bind(new.is_hybrid)
+    .bind(DbBool(new.private))
+    .bind(DbBool(new.is_hybrid))
     .bind(new.state)
     .bind(new.download_policy)
     .bind(new.source)
@@ -71,12 +72,12 @@ pub async fn insert(pool: &SqlitePool, new: &NewTorrent<'_>, now: i64) -> Result
     Ok(())
 }
 
-pub async fn get(pool: &SqlitePool, info_hash: &str) -> Result<Option<TorrentRecord>> {
+pub async fn get(pool: &AnyPool, info_hash: &str) -> Result<Option<TorrentRecord>> {
     let sql = format!(
         "SELECT {TORRENT_COLUMNS} FROM torrents
          WHERE info_hash = ? OR info_hash_v2 = ? LIMIT 1"
     );
-    let row = sqlx::query_as::<_, TorrentRecord>(&sql)
+    let row = localwayback_core::db::query_as::<TorrentRecord>(&sql)
         .bind(info_hash)
         .bind(info_hash)
         .fetch_optional(pool)
@@ -84,23 +85,25 @@ pub async fn get(pool: &SqlitePool, info_hash: &str) -> Result<Option<TorrentRec
     Ok(row)
 }
 
-pub async fn touch(pool: &SqlitePool, info_hash: &str, now: i64) -> Result<()> {
-    sqlx::query("UPDATE torrents SET last_seen_at = ?, updated_at = ? WHERE info_hash = ?")
-        .bind(now)
-        .bind(now)
-        .bind(info_hash)
-        .execute(pool)
-        .await?;
+pub async fn touch(pool: &AnyPool, info_hash: &str, now: i64) -> Result<()> {
+    localwayback_core::db::query(
+        "UPDATE torrents SET last_seen_at = ?, updated_at = ? WHERE info_hash = ?",
+    )
+    .bind(now)
+    .bind(now)
+    .bind(info_hash)
+    .execute(pool)
+    .await?;
     Ok(())
 }
 
 pub async fn set_magnet_if_null(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     info_hash: &str,
     magnet: &str,
     now: i64,
 ) -> Result<()> {
-    sqlx::query(
+    localwayback_core::db::query(
         "UPDATE torrents SET magnet = COALESCE(magnet, ?), updated_at = ? WHERE info_hash = ?",
     )
     .bind(magnet)
@@ -112,14 +115,14 @@ pub async fn set_magnet_if_null(
 }
 
 pub async fn insert_files(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     info_hash: &str,
     files: &[ParsedFile],
     now: i64,
 ) -> Result<()> {
     let mut tx = pool.begin().await?;
     for file in files {
-        sqlx::query(
+        localwayback_core::db::query(
             "INSERT INTO torrent_files
                  (info_hash, idx, path, size_bytes, blob_hash, state, created_at, updated_at)
              VALUES (?, ?, ?, ?, NULL, 'missing', ?, ?)",
@@ -133,26 +136,29 @@ pub async fn insert_files(
         .execute(&mut *tx)
         .await?;
     }
-    sqlx::query("UPDATE torrents SET file_count = ?, updated_at = ? WHERE info_hash = ?")
-        .bind(i64::try_from(files.len()).unwrap_or(i64::MAX))
-        .bind(now)
-        .bind(info_hash)
-        .execute(&mut *tx)
-        .await?;
+    localwayback_core::db::query(
+        "UPDATE torrents SET file_count = ?, updated_at = ? WHERE info_hash = ?",
+    )
+    .bind(i64::try_from(files.len()).unwrap_or(i64::MAX))
+    .bind(now)
+    .bind(info_hash)
+    .execute(&mut *tx)
+    .await?;
     tx.commit().await?;
     Ok(())
 }
 
 pub async fn insert_trackers(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     info_hash: &str,
     trackers: &[ParsedTracker],
     now: i64,
 ) -> Result<()> {
     for tracker in trackers {
-        sqlx::query(
-            "INSERT OR IGNORE INTO torrent_trackers (info_hash, url, tier, kind, created_at)
-             VALUES (?, ?, ?, ?, ?)",
+        localwayback_core::db::query(
+            "INSERT INTO torrent_trackers (info_hash, url, tier, kind, created_at)
+             VALUES (?, ?, ?, ?, ?)
+             ON CONFLICT DO NOTHING",
         )
         .bind(info_hash)
         .bind(&tracker.url)
@@ -166,15 +172,16 @@ pub async fn insert_trackers(
 }
 
 pub async fn insert_webseeds(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     info_hash: &str,
     webseeds: &[String],
     now: i64,
 ) -> Result<()> {
     for url in webseeds {
-        sqlx::query(
-            "INSERT OR IGNORE INTO torrent_webseeds (info_hash, url, created_at)
-             VALUES (?, ?, ?)",
+        localwayback_core::db::query(
+            "INSERT INTO torrent_webseeds (info_hash, url, created_at)
+             VALUES (?, ?, ?)
+             ON CONFLICT DO NOTHING",
         )
         .bind(info_hash)
         .bind(url)
@@ -186,14 +193,14 @@ pub async fn insert_webseeds(
 }
 
 pub async fn ensure_source(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     kind: &str,
     value: &str,
     include_json: &str,
     now: i64,
 ) -> Result<String> {
     let id = localwayback_core::ids::new_id();
-    sqlx::query(
+    localwayback_core::db::query(
         "INSERT INTO torrent_sources
              (id, kind, value, policy, include_json, enabled, created_at, last_run_at)
          VALUES (?, ?, ?, 'metadata', ?, 1, ?, ?)
@@ -209,22 +216,18 @@ pub async fn ensure_source(
     .bind(now)
     .execute(pool)
     .await?;
-    let source_id: String =
-        sqlx::query_scalar("SELECT id FROM torrent_sources WHERE kind = ? AND value = ?")
-            .bind(kind)
-            .bind(value)
-            .fetch_one(pool)
-            .await?;
+    let source_id: String = localwayback_core::db::query_scalar(
+        "SELECT id FROM torrent_sources WHERE kind = ? AND value = ?",
+    )
+    .bind(kind)
+    .bind(value)
+    .fetch_one(pool)
+    .await?;
     Ok(source_id)
 }
 
-pub async fn link_source(
-    pool: &SqlitePool,
-    info_hash: &str,
-    source_id: &str,
-    now: i64,
-) -> Result<()> {
-    sqlx::query(
+pub async fn link_source(pool: &AnyPool, info_hash: &str, source_id: &str, now: i64) -> Result<()> {
+    localwayback_core::db::query(
         "INSERT INTO torrent_source_links (info_hash, source_id, seen_at)
          VALUES (?, ?, ?)
          ON CONFLICT (info_hash, source_id) DO UPDATE SET seen_at = excluded.seen_at",
@@ -238,7 +241,7 @@ pub async fn link_source(
 }
 
 pub async fn add_source(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     info_hash: &str,
     source_kind: &str,
     value: &str,
@@ -249,8 +252,8 @@ pub async fn add_source(
     link_source(pool, info_hash, &source_id, now).await
 }
 
-pub async fn files(pool: &SqlitePool, info_hash: &str) -> Result<Vec<TorrentFileRecord>> {
-    let rows = sqlx::query_as::<_, TorrentFileRecord>(
+pub async fn files(pool: &AnyPool, info_hash: &str) -> Result<Vec<TorrentFileRecord>> {
+    let rows = localwayback_core::db::query_as::<TorrentFileRecord>(
         "SELECT info_hash, idx, path, size_bytes, blob_hash, state
          FROM torrent_files WHERE info_hash = ? ORDER BY idx",
     )
@@ -260,8 +263,8 @@ pub async fn files(pool: &SqlitePool, info_hash: &str) -> Result<Vec<TorrentFile
     Ok(rows)
 }
 
-pub async fn trackers(pool: &SqlitePool, info_hash: &str) -> Result<Vec<TorrentTrackerRecord>> {
-    let rows = sqlx::query_as::<_, TorrentTrackerRecord>(
+pub async fn trackers(pool: &AnyPool, info_hash: &str) -> Result<Vec<TorrentTrackerRecord>> {
+    let rows = localwayback_core::db::query_as::<TorrentTrackerRecord>(
         "SELECT info_hash, url, tier, kind FROM torrent_trackers
          WHERE info_hash = ? ORDER BY tier, url",
     )
@@ -271,8 +274,8 @@ pub async fn trackers(pool: &SqlitePool, info_hash: &str) -> Result<Vec<TorrentT
     Ok(rows)
 }
 
-pub async fn webseeds(pool: &SqlitePool, info_hash: &str) -> Result<Vec<TorrentWebseedRecord>> {
-    let rows = sqlx::query_as::<_, TorrentWebseedRecord>(
+pub async fn webseeds(pool: &AnyPool, info_hash: &str) -> Result<Vec<TorrentWebseedRecord>> {
+    let rows = localwayback_core::db::query_as::<TorrentWebseedRecord>(
         "SELECT info_hash, url FROM torrent_webseeds WHERE info_hash = ? ORDER BY url",
     )
     .bind(info_hash)
@@ -281,8 +284,8 @@ pub async fn webseeds(pool: &SqlitePool, info_hash: &str) -> Result<Vec<TorrentW
     Ok(rows)
 }
 
-pub async fn sources(pool: &SqlitePool, info_hash: &str) -> Result<Vec<TorrentSourceRecord>> {
-    let rows = sqlx::query_as::<_, TorrentSourceRecord>(
+pub async fn sources(pool: &AnyPool, info_hash: &str) -> Result<Vec<TorrentSourceRecord>> {
+    let rows = localwayback_core::db::query_as::<TorrentSourceRecord>(
         "SELECT s.id, s.kind, s.value, s.policy, s.include_json, s.enabled,
                 s.created_at, s.last_run_at
          FROM torrent_sources s
@@ -296,7 +299,7 @@ pub async fn sources(pool: &SqlitePool, info_hash: &str) -> Result<Vec<TorrentSo
     Ok(rows)
 }
 
-pub async fn detail(pool: &SqlitePool, info_hash: &str) -> Result<Option<TorrentDetail>> {
+pub async fn detail(pool: &AnyPool, info_hash: &str) -> Result<Option<TorrentDetail>> {
     let Some(torrent) = get(pool, info_hash).await? else {
         return Ok(None);
     };
@@ -313,33 +316,29 @@ pub async fn detail(pool: &SqlitePool, info_hash: &str) -> Result<Option<Torrent
     }))
 }
 
-pub async fn set_policy(
-    pool: &SqlitePool,
-    info_hash: &str,
-    policy: &str,
-    now: i64,
-) -> Result<bool> {
-    let result =
-        sqlx::query("UPDATE torrents SET download_policy = ?, updated_at = ? WHERE info_hash = ?")
-            .bind(policy)
-            .bind(now)
-            .bind(info_hash)
-            .execute(pool)
-            .await?;
+pub async fn set_policy(pool: &AnyPool, info_hash: &str, policy: &str, now: i64) -> Result<bool> {
+    let result = localwayback_core::db::query(
+        "UPDATE torrents SET download_policy = ?, updated_at = ? WHERE info_hash = ?",
+    )
+    .bind(policy)
+    .bind(now)
+    .bind(info_hash)
+    .execute(pool)
+    .await?;
     Ok(result.rows_affected() == 1)
 }
 
 /// Recompute held bytes and availability from verified file rows.
-pub async fn refresh_availability(pool: &SqlitePool, info_hash: &str, now: i64) -> Result<()> {
-    let held: Option<i64> = sqlx::query_scalar(
-        "SELECT COALESCE(SUM(size_bytes), 0) FROM torrent_files
+pub async fn refresh_availability(pool: &AnyPool, info_hash: &str, now: i64) -> Result<()> {
+    let held: Option<i64> = localwayback_core::db::query_scalar(
+        "SELECT CAST(COALESCE(SUM(size_bytes), 0) AS BIGINT) FROM torrent_files
          WHERE info_hash = ? AND state = 'present' AND blob_hash IS NOT NULL",
     )
     .bind(info_hash)
     .fetch_one(pool)
     .await?;
     let total: Option<i64> =
-        sqlx::query_scalar("SELECT total_bytes FROM torrents WHERE info_hash = ?")
+        localwayback_core::db::query_scalar("SELECT total_bytes FROM torrents WHERE info_hash = ?")
             .bind(info_hash)
             .fetch_one(pool)
             .await?;
@@ -350,7 +349,7 @@ pub async fn refresh_availability(pool: &SqlitePool, info_hash: &str, now: i64) 
     } else {
         0.0
     };
-    sqlx::query(
+    localwayback_core::db::query(
         "UPDATE torrents SET bytes_held = ?, availability_pct = ?, updated_at = ?
          WHERE info_hash = ?",
     )
@@ -363,7 +362,7 @@ pub async fn refresh_availability(pool: &SqlitePool, info_hash: &str, now: i64) 
     Ok(())
 }
 
-fn push_filter(query: &mut QueryBuilder<Sqlite>, filter: &TorrentFilter) {
+fn push_filter(query: &mut QueryBuilder, filter: &TorrentFilter) {
     if let Some(source) = &filter.source
         && !source.is_empty()
     {
@@ -409,14 +408,14 @@ fn push_filter(query: &mut QueryBuilder<Sqlite>, filter: &TorrentFilter) {
 }
 
 pub async fn list(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     filter: &TorrentFilter,
     limit: i64,
     offset: i64,
 ) -> Result<Vec<TorrentRecord>> {
     let limit = limit.clamp(1, 500);
     let offset = offset.max(0);
-    let mut query = QueryBuilder::<Sqlite>::new("SELECT ");
+    let mut query = QueryBuilder::new("SELECT ");
     query.push(TORRENT_COLUMNS);
     query.push(" FROM torrents t WHERE 1 = 1");
     push_filter(&mut query, filter);
@@ -432,20 +431,20 @@ pub async fn list(
     Ok(rows)
 }
 
-pub async fn count(pool: &SqlitePool, filter: &TorrentFilter) -> Result<i64> {
-    let mut query = QueryBuilder::<Sqlite>::new("SELECT COUNT(*) FROM torrents t WHERE 1 = 1");
+pub async fn count(pool: &AnyPool, filter: &TorrentFilter) -> Result<i64> {
+    let mut query = QueryBuilder::new("SELECT COUNT(*) FROM torrents t WHERE 1 = 1");
     push_filter(&mut query, filter);
     let count = query.build_query_scalar::<i64>().fetch_one(pool).await?;
     Ok(count)
 }
 
-pub async fn stats(pool: &SqlitePool) -> Result<TorrentCounts> {
-    let row = sqlx::query_as::<_, (i64, i64, i64, i64, i64)>(
+pub async fn stats(pool: &AnyPool) -> Result<TorrentCounts> {
+    let row = localwayback_core::db::query_as::<(i64, i64, i64, i64, i64)>(
         "SELECT COUNT(*),
-                COALESCE(SUM(CASE WHEN state = 'indexed' THEN 1 ELSE 0 END), 0),
-                COALESCE(SUM(total_bytes), 0),
-                COALESCE(SUM(bytes_held), 0),
-                COALESCE(SUM(CASE WHEN file_count > 0 THEN 1 ELSE 0 END), 0)
+                CAST(COALESCE(SUM(CASE WHEN state = 'indexed' THEN 1 ELSE 0 END), 0) AS BIGINT),
+                CAST(COALESCE(SUM(total_bytes), 0) AS BIGINT),
+                CAST(COALESCE(SUM(bytes_held), 0) AS BIGINT),
+                CAST(COALESCE(SUM(CASE WHEN file_count > 0 THEN 1 ELSE 0 END), 0) AS BIGINT)
          FROM torrents",
     )
     .fetch_one(pool)
@@ -459,18 +458,18 @@ pub async fn stats(pool: &SqlitePool) -> Result<TorrentCounts> {
     })
 }
 
-pub async fn facets(pool: &SqlitePool) -> Result<TorrentFacets> {
-    let sources = sqlx::query_as::<_, (String, i64)>(
+pub async fn facets(pool: &AnyPool) -> Result<TorrentFacets> {
+    let sources = localwayback_core::db::query_as::<(String, i64)>(
         "SELECT source, COUNT(*) FROM torrents GROUP BY source ORDER BY COUNT(*) DESC, source",
     )
     .fetch_all(pool)
     .await?;
-    let states = sqlx::query_as::<_, (String, i64)>(
+    let states = localwayback_core::db::query_as::<(String, i64)>(
         "SELECT state, COUNT(*) FROM torrents GROUP BY state ORDER BY COUNT(*) DESC, state",
     )
     .fetch_all(pool)
     .await?;
-    let kinds = sqlx::query_as::<_, (String, i64)>(
+    let kinds = localwayback_core::db::query_as::<(String, i64)>(
         "SELECT kind, COUNT(*) FROM torrents GROUP BY kind ORDER BY COUNT(*) DESC, kind",
     )
     .fetch_all(pool)

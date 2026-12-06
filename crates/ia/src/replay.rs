@@ -379,7 +379,7 @@ pub fn sanitize_headers(headers: &[(String, String)]) -> Vec<(String, String)> {
 /// headers and cookies that the replay path must sanitise.
 pub async fn load_payload(
     router: &StorageRouter,
-    pool: &sqlx::SqlitePool,
+    pool: &sqlx::AnyPool,
     capture: &CaptureRecord,
     max_bytes: u64,
 ) -> Result<ReplayPayload> {

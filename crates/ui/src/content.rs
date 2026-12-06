@@ -2573,7 +2573,7 @@ fn capture_view(record: &ia_repo::CaptureRecord) -> CaptureView {
         mime: record.mime.clone().unwrap_or_else(|| "—".to_string()),
         origin: capture_origin_label(&record.origin),
         origin_css: capture_origin_css(&record.origin),
-        payload: record.payload_present || record.warc_blob_hash.is_some(),
+        payload: *record.payload_present || record.warc_blob_hash.is_some(),
         digest: record
             .digest
             .clone()
@@ -3361,7 +3361,7 @@ fn replay_view_for(
         origin: capture_origin_label(&row.origin),
         origin_css: capture_origin_css(&row.origin),
         by_line: ia_replay::capture_by_line(&row.origin, &row.display_timestamp()),
-        payload: row.payload_present || row.warc_blob_hash.is_some(),
+        payload: *row.payload_present || row.warc_blob_hash.is_some(),
         live: false,
         nearest: relation == ia_replay::NearestRelation::After,
         frame_href: ia_replay::replay_frame_path(&row.timestamp_14, &original),
@@ -3508,7 +3508,7 @@ async fn web_replay(
         .await;
     }
 
-    if !capture.payload_present && capture.warc_blob_hash.is_none() {
+    if !*capture.payload_present && capture.warc_blob_hash.is_none() {
         return missing_asset_response(
             &app,
             theme,

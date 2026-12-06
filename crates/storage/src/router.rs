@@ -12,7 +12,7 @@ use localwayback_core::ids::now_ms;
 use localwayback_core::jobs::JobEnqueuer;
 use localwayback_core::repos::{audit, blobs, replicas, tiers, trash};
 use parking_lot::RwLock;
-use sqlx::SqlitePool;
+use sqlx::AnyPool;
 use tokio::io::AsyncReadExt;
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
@@ -157,7 +157,7 @@ pub struct ReadinessReport {
 pub struct StorageRouter {
     tiers: BTreeMap<String, Arc<TierRuntime>>,
     placement: PlacementConfig,
-    pool: SqlitePool,
+    pool: AnyPool,
     enqueuer: Option<Arc<dyn JobEnqueuer>>,
     health: Arc<RwLock<HashMap<String, HealthSnapshot>>>,
     trash_retention_days: u32,
@@ -167,7 +167,7 @@ impl StorageRouter {
     /// Build all backends and register tiers in the database.
     pub async fn new(
         storage: &StorageConfig,
-        pool: SqlitePool,
+        pool: AnyPool,
         enqueuer: Option<Arc<dyn JobEnqueuer>>,
     ) -> Result<Self> {
         let mut built = Vec::with_capacity(storage.tiers.len());
@@ -183,7 +183,7 @@ impl StorageRouter {
     #[doc(hidden)]
     pub async fn with_backends(
         storage: &StorageConfig,
-        pool: SqlitePool,
+        pool: AnyPool,
         enqueuer: Option<Arc<dyn JobEnqueuer>>,
         backends: Vec<(String, Arc<dyn StorageBackend>)>,
     ) -> Result<Self> {
@@ -225,7 +225,7 @@ impl StorageRouter {
         })
     }
 
-    pub fn pool(&self) -> &SqlitePool {
+    pub fn pool(&self) -> &AnyPool {
         &self.pool
     }
 
@@ -1315,7 +1315,7 @@ struct FailoverParams {
     start: u64,
     end: u64,
     blob_hash: String,
-    pool: SqlitePool,
+    pool: AnyPool,
     enqueuer: Option<Arc<dyn JobEnqueuer>>,
     health: Arc<RwLock<HashMap<String, HealthSnapshot>>>,
     tx: mpsc::Sender<io::Result<Bytes>>,
@@ -1437,7 +1437,7 @@ async fn failover_pump(params: FailoverParams) {
 }
 
 async fn mark_corrupt(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     enqueuer: &Option<Arc<dyn JobEnqueuer>>,
     health: &Arc<RwLock<HashMap<String, HealthSnapshot>>>,
     blob_hash: &str,

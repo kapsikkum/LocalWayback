@@ -15,7 +15,7 @@ use tower::ServiceExt;
 
 struct Env {
     _dir: TempDir,
-    pool: sqlx::SqlitePool,
+    pool: sqlx::AnyPool,
     state: Arc<AdminState>,
 }
 
@@ -218,7 +218,7 @@ async fn force_logout_and_disable_revoke_sessions() {
     let id = created["id"].as_str().expect("id").to_string();
     let now = localwayback_core::ids::now_ms();
     for index in 0..2 {
-        sqlx::query(
+        localwayback_core::db::query(
             "INSERT INTO sessions
                 (id, user_id, token_hash, csrf, user_agent, ip, expires_at, created_at, last_seen_at)
              VALUES (?, ?, ?, ?, NULL, NULL, ?, ?, ?)",
@@ -243,14 +243,15 @@ async fn force_logout_and_disable_revoke_sessions() {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    let remaining: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM sessions WHERE user_id = ?")
-        .bind(&id)
-        .fetch_one(&env.pool)
-        .await
-        .expect("count");
+    let remaining: i64 =
+        localwayback_core::db::query_scalar("SELECT COUNT(*) FROM sessions WHERE user_id = ?")
+            .bind(&id)
+            .fetch_one(&env.pool)
+            .await
+            .expect("count");
     assert_eq!(remaining, 0);
 
-    sqlx::query(
+    localwayback_core::db::query(
         "INSERT INTO sessions
             (id, user_id, token_hash, csrf, user_agent, ip, expires_at, created_at, last_seen_at)
          VALUES ('session-again', ?, 'hash-again', 'csrf-again', NULL, NULL, ?, ?, ?)",
@@ -270,11 +271,12 @@ async fn force_logout_and_disable_revoke_sessions() {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    let remaining: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM sessions WHERE user_id = ?")
-        .bind(&id)
-        .fetch_one(&env.pool)
-        .await
-        .expect("count");
+    let remaining: i64 =
+        localwayback_core::db::query_scalar("SELECT COUNT(*) FROM sessions WHERE user_id = ?")
+            .bind(&id)
+            .fetch_one(&env.pool)
+            .await
+            .expect("count");
     assert_eq!(remaining, 0);
 }
 

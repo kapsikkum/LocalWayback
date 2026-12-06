@@ -134,7 +134,7 @@ async fn add(
 }
 
 async fn scalar(env: &localwayback_testing::TestEnv, sql: &str) -> i64 {
-    sqlx::query_scalar(sql)
+    localwayback_core::db::query_scalar(sql)
         .fetch_one(&env.pool)
         .await
         .expect("scalar")

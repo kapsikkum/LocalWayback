@@ -20,7 +20,7 @@ use localwayback_core::repos::{
 use localwayback_storage::{BlobReader, StorageRouter};
 use serde::Serialize;
 use serde_json::json;
-use sqlx::SqlitePool;
+use sqlx::AnyPool;
 use tokio::io::{AsyncSeekExt, AsyncWriteExt, SeekFrom};
 use tracing::warn;
 
@@ -249,7 +249,7 @@ pub struct SweepReport {
 
 /// Ingest service shared by the HTTP API and CLI.
 pub struct IngestService {
-    pool: SqlitePool,
+    pool: AnyPool,
     router: Arc<StorageRouter>,
     temp_dir: PathBuf,
     uploads: UploadConfig,
@@ -258,7 +258,7 @@ pub struct IngestService {
 
 impl IngestService {
     pub fn new(
-        pool: SqlitePool,
+        pool: AnyPool,
         router: Arc<StorageRouter>,
         data_dir: &Path,
         uploads: UploadConfig,
@@ -275,7 +275,7 @@ impl IngestService {
         }))
     }
 
-    pub fn pool(&self) -> &SqlitePool {
+    pub fn pool(&self) -> &AnyPool {
         &self.pool
     }
 

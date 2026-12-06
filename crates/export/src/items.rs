@@ -2,8 +2,9 @@
 
 use std::collections::HashMap;
 
+use localwayback_core::db::QueryBuilder;
 use localwayback_core::ids::now_ms;
-use sqlx::{QueryBuilder, Sqlite, SqlitePool};
+use sqlx::AnyPool;
 
 use crate::error::Result;
 use crate::scope::{ExportEstimate, ExportFormat, ExportScope};
@@ -45,11 +46,7 @@ impl ExportItem {
     }
 }
 
-fn scope_clause<'a>(
-    query: &mut QueryBuilder<'a, Sqlite>,
-    scope: &'a ExportScope,
-    require_blob: bool,
-) {
+fn scope_clause<'a>(query: &mut QueryBuilder<'a>, scope: &'a ExportScope, require_blob: bool) {
     query
         .push(" FROM items i LEFT JOIN blobs b ON b.blake3_hex = i.primary_blob_hash")
         .push(" WHERE i.deleted_at IS NULL")
@@ -81,11 +78,11 @@ fn scope_clause<'a>(
 ///
 /// Bag payload loading skips blob-less items; JSONL keeps them.
 pub async fn load_items(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     scope: &ExportScope,
     format: ExportFormat,
 ) -> Result<Vec<ExportItem>> {
-    let mut query = QueryBuilder::<Sqlite>::new(
+    let mut query = QueryBuilder::new(
         "SELECT i.id, i.title, i.original_filename, i.primary_blob_hash, i.mime,
                 i.origin, i.origin_verified, i.source_ref, i.provenance_json,
                 i.size_bytes, i.created_at,
@@ -99,7 +96,7 @@ pub async fn load_items(
 
 /// Count and byte estimate for the scope picker.
 pub async fn estimate(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     scope: &ExportScope,
     format: ExportFormat,
 ) -> Result<ExportEstimate> {
@@ -108,9 +105,9 @@ pub async fn estimate(
         items: i64,
         bytes: i64,
     }
-    let mut query = QueryBuilder::<Sqlite>::new(
+    let mut query = QueryBuilder::new(
         "SELECT COUNT(*) AS items,
-                COALESCE(SUM(COALESCE(i.size_bytes, b.size_bytes, 0)), 0) AS bytes",
+                CAST(COALESCE(SUM(COALESCE(i.size_bytes, b.size_bytes, 0)), 0) AS BIGINT) AS bytes",
     );
     scope_clause(&mut query, scope, format == ExportFormat::Bagit);
     let row = query.build_query_as::<Row>().fetch_one(pool).await?;
@@ -121,10 +118,10 @@ pub async fn estimate(
 }
 
 /// `item_id -> ["year:1998", "zine"]`, sorted per item.
-pub async fn load_tags(pool: &SqlitePool, ids: &[String]) -> Result<HashMap<String, Vec<String>>> {
+pub async fn load_tags(pool: &AnyPool, ids: &[String]) -> Result<HashMap<String, Vec<String>>> {
     let mut out: HashMap<String, Vec<String>> = HashMap::new();
     for chunk in ids.chunks(400) {
-        let mut query = QueryBuilder::<Sqlite>::new(
+        let mut query = QueryBuilder::new(
             "SELECT it.item_id, t.namespace, t.value
              FROM item_tags it JOIN tags t ON t.id = it.tag_id
              WHERE it.item_id IN (",
@@ -157,12 +154,12 @@ pub async fn load_tags(pool: &SqlitePool, ids: &[String]) -> Result<HashMap<Stri
 
 /// `item_id -> [collection slugs]`, sorted per item.
 pub async fn load_collections(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     ids: &[String],
 ) -> Result<HashMap<String, Vec<String>>> {
     let mut out: HashMap<String, Vec<String>> = HashMap::new();
     for chunk in ids.chunks(400) {
-        let mut query = QueryBuilder::<Sqlite>::new(
+        let mut query = QueryBuilder::new(
             "SELECT ic.item_id, c.slug
              FROM item_collections ic JOIN collections c ON c.id = ic.collection_id
              WHERE ic.item_id IN (",

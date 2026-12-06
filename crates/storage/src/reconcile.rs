@@ -13,7 +13,7 @@ use localwayback_core::ids::now_ms;
 use localwayback_core::repos::blobs::NewBlob;
 use localwayback_core::repos::items::NewItem;
 use localwayback_core::repos::{audit, blobs, items, quarantine, replicas};
-use sqlx::SqlitePool;
+use sqlx::AnyPool;
 use tracing::warn;
 
 use crate::error::{Result, StorageError};
@@ -36,7 +36,7 @@ pub struct ReconcileReport {
 }
 
 pub async fn reconcile_tier(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     router: &StorageRouter,
     tier: &str,
     fix: bool,
@@ -244,7 +244,7 @@ pub async fn reconcile_tier(
 }
 
 async fn quarantine_object(
-    pool: &SqlitePool,
+    pool: &AnyPool,
     router: &StorageRouter,
     tier: &str,
     key: &str,

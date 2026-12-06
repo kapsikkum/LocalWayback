@@ -1,8 +1,28 @@
 services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: localwayback
+      POSTGRES_USER: localwayback
+      # Change this in production, or use an external PostgreSQL server.
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-localwayback}
+    volumes:
+      - localwayback-postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U localwayback -d localwayback"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
   localwayback:
     build: .
     image: localwayback:local
     restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
     # Keep the server and `docker compose exec` on the same unprivileged user,
     # so CLI commands never leave root-owned files in the data volume.
     user: "10001:10001"
@@ -12,6 +32,7 @@ services:
       LW_BIND: 0.0.0.0:8420
       LW_BASE_URL: ${LW_BASE_URL:-http://localhost:8420}
       LW_AUTH_ENABLED: "true"
+      LW_DB_URL: postgres://localwayback:${POSTGRES_PASSWORD:-localwayback}@postgres:5432/localwayback
       LW_LOG: ${LW_LOG:-info}
       # Optional: raises GitHub API limits for issues, pull requests and
       # discussions. Leave unset for public, unauthenticated reads.
@@ -27,3 +48,4 @@ services:
 
 volumes:
   localwayback-data:
+  localwayback-postgres:
