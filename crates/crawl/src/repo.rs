@@ -909,7 +909,7 @@ pub async fn set_host_blocklisted(pool: &AnyPool, host: &str, blocked: bool) -> 
          ON CONFLICT(host) DO UPDATE SET blocklisted = excluded.blocklisted",
     )
     .bind(host)
-    .bind(blocked)
+    .bind(DbBool(blocked))
     .execute(pool)
     .await?;
     Ok(())

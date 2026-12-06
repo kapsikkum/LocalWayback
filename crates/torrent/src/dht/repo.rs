@@ -242,7 +242,9 @@ pub async fn rollup_discoveries(pool: &AnyPool) -> Result<()> {
          SELECT info_hash, MIN(seen_at), MAX(seen_at), COUNT(*), 'pending', 0, NULL
          FROM dht_observations WHERE 1 = 1 GROUP BY info_hash
          ON CONFLICT (info_hash) DO UPDATE SET
-             last_seen_at = MAX(dht_discoveries.last_seen_at, excluded.last_seen_at),
+             last_seen_at = CASE
+                 WHEN excluded.last_seen_at > dht_discoveries.last_seen_at
+                 THEN excluded.last_seen_at ELSE dht_discoveries.last_seen_at END,
              observations = (
                  SELECT COUNT(*) FROM dht_observations o
                  WHERE o.info_hash = excluded.info_hash

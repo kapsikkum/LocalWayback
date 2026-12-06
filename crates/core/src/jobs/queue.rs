@@ -152,6 +152,12 @@ impl JobQueue {
         lease_until: i64,
     ) -> Result<Option<JobRecord>> {
         let mut tx = self.pool.begin().await?;
+        // Serialize claims of one kind so the running-count guard cannot be
+        // raced by two transactions that both see room for one more job.
+        crate::db::query("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))")
+            .bind(kind)
+            .execute(&mut *tx)
+            .await?;
         let sql = format!(
             "SELECT {JOB_COLUMNS} FROM jobs
              WHERE status = 'queued'

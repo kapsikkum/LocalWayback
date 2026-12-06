@@ -231,7 +231,8 @@ pub async fn quota_bytes_for_user(
     let sum: i64 = crate::db::query_scalar(
         "SELECT CAST(COALESCE(SUM(
              CASE WHEN state = 'complete' THEN received_bytes
-                  ELSE MAX(COALESCE(size_hint, 0), received_bytes) END
+                  WHEN COALESCE(size_hint, 0) > received_bytes
+                  THEN COALESCE(size_hint, 0) ELSE received_bytes END
          ), 0) AS BIGINT)
          FROM uploads
          WHERE user_id = ?

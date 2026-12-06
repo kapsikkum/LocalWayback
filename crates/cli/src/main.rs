@@ -1001,53 +1001,59 @@ async fn serve(
     let jobs = queue.clone();
 
     let shutdown = CancellationToken::new();
-    let scheduler_guard = if run_worker {
-        db::try_scheduler_guard(&pool).await?
-    } else {
-        None
-    };
-    let scheduler_task = if run_worker && scheduler_guard.is_some() {
-        let task =
-            localwayback_crawl::spawn_scheduler(crawl, shutdown.clone(), Duration::from_secs(60));
-        if task.is_some() {
-            info!("crawl scheduler running (checks due watch seeds every 60 s)");
-        }
-        task
-    } else {
-        if run_worker {
-            info!("another process holds the crawl scheduler lock; not scheduling here");
-        }
-        None
-    };
-
-    let retention_task = if run_worker && scheduler_guard.is_some() {
+    let leadership_task = if run_worker {
         let pool = pool.clone();
+        let crawl = crawl.clone();
         let retention = config.retention.clone();
         let token = shutdown.clone();
         Some(tokio::spawn(async move {
-            let every = Duration::from_secs(retention.sweep_interval_hours.max(1) * 3_600);
-            let mut tick = tokio::time::interval(every);
-            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            let mut waiting = false;
             loop {
-                tokio::select! {
-                    _ = token.cancelled() => break,
-                    _ = tick.tick() => {
-                        match localwayback_core::retention::sweep(
-                            &pool,
-                            &retention,
-                            localwayback_core::ids::now_ms(),
-                        )
-                        .await
-                        {
-                            Ok(report) if report.jobs + report.audit > 0 => {
-                                info!(
-                                    jobs = report.jobs,
-                                    audit = report.audit,
-                                    "retention sweep removed rows"
-                                );
-                            }
-                            Ok(_) => {}
-                            Err(err) => warn!(error = %err, "retention sweep failed"),
+                if token.is_cancelled() {
+                    break;
+                }
+                match db::try_scheduler_guard(&pool).await {
+                    Ok(Some(guard)) => {
+                        if waiting {
+                            info!("scheduler leadership acquired");
+                        }
+                        let scheduler = localwayback_crawl::spawn_scheduler(
+                            crawl.clone(),
+                            token.clone(),
+                            Duration::from_secs(60),
+                        );
+                        if scheduler.is_some() {
+                            info!("crawl scheduler running (checks due watch seeds every 60 s)");
+                        }
+                        let retention_task =
+                            spawn_retention(pool.clone(), retention.clone(), token.clone());
+                        token.cancelled().await;
+                        if let Some(task) = scheduler {
+                            let _ = task.await;
+                        }
+                        let _ = retention_task.await;
+                        if let Err(err) = guard.release().await {
+                            warn!(error = %err, "could not release scheduler lock");
+                        }
+                        break;
+                    }
+                    Ok(None) => {
+                        if !waiting {
+                            info!(
+                                "another process holds the crawl scheduler lock; retrying in 30 s"
+                            );
+                            waiting = true;
+                        }
+                        tokio::select! {
+                            _ = token.cancelled() => break,
+                            _ = tokio::time::sleep(Duration::from_secs(30)) => {}
+                        }
+                    }
+                    Err(err) => {
+                        warn!(error = %err, "scheduler leadership check failed; retrying in 30 s");
+                        tokio::select! {
+                            _ = token.cancelled() => break,
+                            _ = tokio::time::sleep(Duration::from_secs(30)) => {}
                         }
                     }
                 }
@@ -1114,15 +1120,8 @@ async fn serve(
             Err(_) => warn!("job runner did not stop within 35s"),
         }
     }
-    if let Some(task) = scheduler_task {
-        let _ = tokio::time::timeout(Duration::from_secs(5), task).await;
-    }
-    if let Some(task) = retention_task {
-        let _ = tokio::time::timeout(Duration::from_secs(5), task).await;
-    }
-    // Keep the advisory-lock connection alive until the runner has stopped.
-    if let Some(guard) = scheduler_guard {
-        guard.release().await?;
+    if let Some(task) = leadership_task {
+        let _ = tokio::time::timeout(Duration::from_secs(10), task).await;
     }
 
     result
@@ -1987,6 +1986,42 @@ fn prompt_password(label: &str) -> Result<String> {
     eprintln!();
     result?;
     Ok(line.trim_end_matches(['\r', '\n']).to_string())
+}
+
+fn spawn_retention(
+    pool: sqlx::AnyPool,
+    retention: localwayback_core::config::RetentionConfig,
+    token: CancellationToken,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let every = Duration::from_secs(retention.sweep_interval_hours.max(1) * 3_600);
+        let mut tick = tokio::time::interval(every);
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            tokio::select! {
+                _ = token.cancelled() => break,
+                _ = tick.tick() => {
+                    match localwayback_core::retention::sweep(
+                        &pool,
+                        &retention,
+                        localwayback_core::ids::now_ms(),
+                    )
+                    .await
+                    {
+                        Ok(report) if report.jobs + report.audit > 0 => {
+                            info!(
+                                jobs = report.jobs,
+                                audit = report.audit,
+                                "retention sweep removed rows"
+                            );
+                        }
+                        Ok(_) => {}
+                        Err(err) => warn!(error = %err, "retention sweep failed"),
+                    }
+                }
+            }
+        }
+    })
 }
 
 fn spawn_signal_handler(shutdown: CancellationToken) -> tokio::task::JoinHandle<()> {

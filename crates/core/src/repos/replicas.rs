@@ -165,10 +165,10 @@ pub async fn mark_verified(
          WHERE blob_hash = ? AND tier = ?",
     )
     .bind(state.as_str())
-    .bind(checksum_ok)
+    .bind(DbBool(checksum_ok))
     .bind(now)
-    .bind(checksum_ok)
-    .bind(checksum_ok)
+    .bind(DbBool(checksum_ok))
+    .bind(DbBool(checksum_ok))
     .bind(now)
     .bind(blob_hash)
     .bind(tier)

@@ -10,11 +10,13 @@ use localwayback_core::config::{Config, DatabaseConfig};
 use localwayback_core::db;
 use localwayback_core::jobs::JobQueue;
 use localwayback_core::repos::items::{self, NewItem};
+use localwayback_core::repos::uploads::{self, NewUpload};
+use localwayback_core::repos::users;
 use localwayback_core::retention;
 use localwayback_core::search::{self, SearchFilter};
 use serde_json::json;
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn postgres_migrations_search_jobs_and_retention() {
     let Ok(url) = std::env::var("LW_TEST_POSTGRES_URL") else {
         eprintln!("LW_TEST_POSTGRES_URL not set; skipping PostgreSQL smoke test");
@@ -95,6 +97,39 @@ async fn postgres_migrations_search_jobs_and_retention() {
     .expect("search after reindex");
     assert_eq!(page.total, 1);
 
+    let upload_user = users::create(&pool, "pg-uploader", None, "admin")
+        .await
+        .expect("upload user");
+    let upload_id = localwayback_core::ids::new_id();
+    uploads::create(
+        &pool,
+        &NewUpload {
+            id: upload_id.clone(),
+            user_id: Some(upload_user.clone()),
+            filename: "quota.bin".to_string(),
+            filename_raw: None,
+            claimed_mime: None,
+            size_hint: Some(100),
+            chunk_size: 10,
+            temp_path: "/tmp/quota.bin".to_string(),
+            collection_id: None,
+            tags_json: None,
+            expires_at: localwayback_core::ids::now_ms() + 60_000,
+        },
+    )
+    .await
+    .expect("upload");
+    assert!(
+        uploads::advance_received(&pool, &upload_id, 0, 40)
+            .await
+            .expect("advance upload")
+    );
+    let quota =
+        uploads::quota_bytes_for_user(&pool, &upload_user, localwayback_core::ids::now_ms(), None)
+            .await
+            .expect("quota");
+    assert_eq!(quota, 100);
+
     let guard = db::try_scheduler_guard(&pool)
         .await
         .expect("scheduler guard")
@@ -134,6 +169,27 @@ async fn postgres_migrations_search_jobs_and_retention() {
     assert_eq!(ids, expected);
     queue_a.succeed(&ids[0]).await.expect("succeed a");
     queue_a.succeed(&ids[1]).await.expect("succeed b");
+
+    for n in 0..3 {
+        queue_a
+            .enqueue("pg_limit", &json!({ "n": n }), 0)
+            .await
+            .expect("enqueue limit");
+    }
+    let queue_c = JobQueue::new(pool.clone(), "worker-c", Duration::from_secs(60));
+    let (ra, rb, rc) = tokio::join!(
+        queue_a.claim("pg_limit", 1),
+        queue_b.claim("pg_limit", 1),
+        queue_c.claim("pg_limit", 1)
+    );
+    let claimed = [ra, rb, rc]
+        .into_iter()
+        .filter_map(|result| result.expect("limit claim"))
+        .count();
+    assert_eq!(
+        claimed, 1,
+        "per-kind limit must hold under concurrent claims"
+    );
 
     let old = localwayback_core::ids::now_ms() - 400 * 24 * 60 * 60 * 1000;
     db::query(

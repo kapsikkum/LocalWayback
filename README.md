@@ -267,7 +267,7 @@ localwayback ia cdx 'example.com/*' --from 2024 --max-captures 500
 
 The image is a multi-stage build: Rust builds `localwayback`, then a slim Debian runtime carries the binary plus `git`, `ffmpeg`, `poppler-utils`, `curl` and `tzdata`. The app runs as UID/GID `10001`. Compose starts the service as that user, so `docker compose exec` writes with the same owner; a plain `docker run` starts the entrypoint as root, hands `/app/data` to the user, then drops privileges.
 
-Build and run manually. The image defaults to PostgreSQL, so pass a `postgres://` URL or use `--sqlite` for a self-contained container:
+Build and run a self-contained SQLite container with:
 
 ```sh
 docker build -t localwayback .
@@ -275,12 +275,12 @@ docker run --rm -p 8420:8420 \
   -e LW_BIND=0.0.0.0:8420 \
   -e LW_BASE_URL=http://localhost:8420 \
   -e LW_AUTH_ENABLED=true \
-  -e LW_DB_URL=postgres://localwayback:localwayback@db:5432/localwayback \
   -v localwayback-data:/app/data \
-  localwayback
+  localwayback \
+  localwayback serve --sqlite
 ```
 
-For a single container without PostgreSQL, append `localwayback serve --sqlite` as the command and keep the data volume.
+For PostgreSQL, use `docker compose up -d --build`, or pass `LW_DB_URL=postgres://…` pointing at a server the container can reach and leave off `--sqlite`.
 
 The health check is `GET /healthz`. The compose file publishes only `8420`, waits for PostgreSQL health, and restarts unless stopped. Tagged releases publish `ghcr.io/kapsikkum/localwayback:<tag>` and `:latest` from CI; CI also builds the image and smoke-tests its health endpoint on every push.
 
@@ -332,7 +332,7 @@ PostgreSQL is the default metadata store. It removes the SQLite single-writer ce
 
 - **Web and worker roles.** `localwayback serve --role web` serves HTTP only; `--role worker` runs job workers, the crawl scheduler and retention without opening a listener. `--role all` is the single-process default.
 - **Job claims.** PostgreSQL workers claim with `FOR UPDATE SKIP LOCKED`; SQLite keeps its `BEGIN IMMEDIATE` claim. Concurrent workers cannot take the same job.
-- **Scheduler leadership.** The crawl scheduler and retention sweeper take a PostgreSQL advisory lock. Only one worker node schedules; the lock is released when that process exits.
+- **Scheduler leadership.** The crawl scheduler and retention sweeper take a PostgreSQL advisory lock. Only one worker node schedules; the lock is released when that process exits, and other workers retry every 30 seconds so one takes over automatically.
 - **Full-text search.** PostgreSQL uses a `tsvector` column with a GIN index and `ts_rank_cd`; SQLite keeps FTS5. The search API and facets are the same on both.
 - **Retention.** Terminal jobs and audit rows are deleted in batches. Configure `[retention]`; the leader runs the sweep.
 

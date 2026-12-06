@@ -60,7 +60,7 @@ impl JobHandler for DoctorHandler {
         )
         .bind(&run_id)
         .bind(started)
-        .bind(payload.fix)
+        .bind(localwayback_core::db::DbBool(payload.fix))
         .execute(ctx.pool())
         .await
         {

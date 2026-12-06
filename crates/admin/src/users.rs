@@ -238,7 +238,7 @@ pub async fn list_users(pool: &AnyPool) -> Result<Vec<UserSummary>> {
                 (SELECT COUNT(*) FROM sessions s
                  WHERE s.user_id = u.id AND s.expires_at > ?) AS open_sessions
          FROM users u
-         ORDER BY u.username COLLATE NOCASE, u.id",
+         ORDER BY LOWER(u.username), u.id",
     )
     .bind(now_seconds())
     .fetch_all(pool)
@@ -333,7 +333,7 @@ pub async fn update_user(
     )
     .bind(role.as_str())
     .bind(quota)
-    .bind(disabled)
+    .bind(localwayback_core::db::DbBool(disabled))
     .bind(id)
     .execute(&state.pool)
     .await?;
