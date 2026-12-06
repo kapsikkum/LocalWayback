@@ -19,6 +19,7 @@ All notable changes to LocalWayback are recorded here. Phases follow `PLAN.md`
 - PostgreSQL boolean columns are stored as `BIGINT` and decoded through `DbBool`; shared SQL uses portable `ON CONFLICT`, `$n` placeholders, `CASE` instead of scalar `max()`, and `LOWER()` instead of `COLLATE NOCASE`.
 - PostgreSQL admin stats use `pg_database_size`; PostgreSQL snapshot button explains that `pg_dump` is required.
 - `serve --sqlite` puts the database under `storage.data_dir` instead of a hardcoded `./data` path.
+- A PostgreSQL configuration warns when an unused legacy SQLite database is present, so an upgrade does not silently look like data loss.
 
 ## Unreleased — repository browsing, Docker and release polish
 

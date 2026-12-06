@@ -343,6 +343,11 @@ PostgreSQL is the default metadata store. It removes the SQLite single-writer ce
 
 SQLite mode is deliberately single-node. For more than one node, use PostgreSQL and shared blob storage (S3 or a shared tier). Local tiers and bare git mirrors are node-local: a web node cannot read a blob or mirror that only exists on a worker's disk.
 
+Upgrading an existing SQLite install: PostgreSQL starts empty. Keep the old
+database by setting `database.url` to its `sqlite://` path or by running
+`serve --sqlite`. The server logs a warning when it sees an unused
+`localwayback.db` beside a PostgreSQL configuration.
+
 ## Security notes
 
 - Content-addressed keys are validated before filesystem or network use. Symlink escapes, traversal and paths outside a tier root are rejected.

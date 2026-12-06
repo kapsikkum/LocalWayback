@@ -805,6 +805,20 @@ fn load_config(path: Option<&Path>) -> Result<Config> {
     Config::load(path).map_err(|err| anyhow!("{err}"))
 }
 
+fn warn_legacy_sqlite(config: &Config) {
+    if !config.database.url.starts_with("postgres") {
+        return;
+    }
+    let legacy = config.storage.data_dir.join("localwayback.db");
+    if std::fs::metadata(&legacy).is_ok_and(|meta| meta.len() > 0) {
+        warn!(
+            path = %legacy.display(),
+            "found an existing SQLite database, but this process is using PostgreSQL. \
+             Set database.url to a sqlite:// URL or run `localwayback serve --sqlite` to keep it."
+        );
+    }
+}
+
 fn prepare_dirs(config: &Config) -> Result<()> {
     for sub in [
         "",
@@ -855,6 +869,8 @@ async fn serve(
     if sqlite {
         let db_path = config.storage.data_dir.join("localwayback.db");
         config.database.url = format!("sqlite://{}", db_path.display());
+    } else {
+        warn_legacy_sqlite(&config);
     }
     if let Some(bind) = bind_override {
         config.server.bind = bind;
