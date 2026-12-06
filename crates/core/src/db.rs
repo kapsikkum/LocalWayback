@@ -491,6 +491,16 @@ pub enum SchedulerGuard {
     Sqlite,
 }
 
+impl SchedulerGuard {
+    /// Release leadership, closing the advisory-lock connection.
+    pub async fn release(self) -> Result<()> {
+        match self {
+            SchedulerGuard::Postgres(conn) => conn.close().await.map_err(CoreError::Database),
+            SchedulerGuard::Sqlite => Ok(()),
+        }
+    }
+}
+
 /// Try to become the single crawl scheduler for this database.
 pub async fn try_scheduler_guard(pool: &AnyPool) -> Result<Option<SchedulerGuard>> {
     if !is_postgres() {
@@ -502,6 +512,9 @@ pub async fn try_scheduler_guard(pool: &AnyPool) -> Result<Option<SchedulerGuard
         .fetch_one(&mut *conn)
         .await?;
     if acquired {
+        // Session advisory locks survive a return to the pool. Close this
+        // connection on drop instead, so leadership is released with the guard.
+        conn.close_on_drop();
         Ok(Some(SchedulerGuard::Postgres(conn)))
     } else {
         Ok(None)

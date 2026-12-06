@@ -1121,7 +1121,9 @@ async fn serve(
         let _ = tokio::time::timeout(Duration::from_secs(5), task).await;
     }
     // Keep the advisory-lock connection alive until the runner has stopped.
-    drop(scheduler_guard);
+    if let Some(guard) = scheduler_guard {
+        guard.release().await?;
+    }
 
     result
 }

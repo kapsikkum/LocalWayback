@@ -95,6 +95,24 @@ async fn postgres_migrations_search_jobs_and_retention() {
     .expect("search after reindex");
     assert_eq!(page.total, 1);
 
+    let guard = db::try_scheduler_guard(&pool)
+        .await
+        .expect("scheduler guard")
+        .expect("first scheduler leader");
+    assert!(
+        db::try_scheduler_guard(&pool)
+            .await
+            .expect("second scheduler guard")
+            .is_none()
+    );
+    drop(guard);
+    assert!(
+        db::try_scheduler_guard(&pool)
+            .await
+            .expect("released scheduler guard")
+            .is_some()
+    );
+
     let queue_a = JobQueue::new(pool.clone(), "worker-a", Duration::from_secs(60));
     let queue_b = JobQueue::new(pool.clone(), "worker-b", Duration::from_secs(60));
     let job_a = queue_a
