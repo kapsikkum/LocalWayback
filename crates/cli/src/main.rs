@@ -853,7 +853,8 @@ async fn serve(
 ) -> Result<()> {
     let mut config = load_config(config_path)?;
     if sqlite {
-        config.database.url = "sqlite://./data/localwayback.db".to_string();
+        let db_path = config.storage.data_dir.join("localwayback.db");
+        config.database.url = format!("sqlite://{}", db_path.display());
     }
     if let Some(bind) = bind_override {
         config.server.bind = bind;
