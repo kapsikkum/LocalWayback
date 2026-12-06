@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use sqlx::any::{Any, AnyArguments, AnyConnectOptions, AnyPoolOptions};
 use sqlx::migrate::Migrator;
 use sqlx::query::{Query, QueryAs, QueryScalar};
-use sqlx::{AnyPool, Arguments, Decode, Encode, FromRow, Type};
+use sqlx::{AnyPool, Arguments, Connection, Decode, Encode, FromRow, Type};
 
 use crate::config::DatabaseConfig;
 use crate::error::{CoreError, Result};
@@ -487,7 +487,7 @@ impl<'a, 'q, Sep: Display> Separated<'a, 'q, Sep> {
 /// A held scheduler leadership guard. PostgreSQL uses an advisory lock on a
 /// dedicated connection; SQLite is single-node and always leads.
 pub enum SchedulerGuard {
-    Postgres(sqlx::pool::PoolConnection<Any>),
+    Postgres(sqlx::AnyConnection),
     Sqlite,
 }
 
@@ -512,10 +512,10 @@ pub async fn try_scheduler_guard(pool: &AnyPool) -> Result<Option<SchedulerGuard
         .fetch_one(&mut *conn)
         .await?;
     if acquired {
-        // Session advisory locks survive a return to the pool. Close this
-        // connection on drop instead, so leadership is released with the guard.
-        conn.close_on_drop();
-        Ok(Some(SchedulerGuard::Postgres(conn)))
+        // Session advisory locks survive a return to the pool. Detach this
+        // connection so it never returns to the pool, and so a small pool is
+        // not permanently short one connection while leadership is held.
+        Ok(Some(SchedulerGuard::Postgres(conn.detach())))
     } else {
         Ok(None)
     }

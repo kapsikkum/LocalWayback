@@ -17,6 +17,16 @@ It runs `cargo fmt --check`, `clippy -D warnings`, the full test suite,
 data audit. The GitHub workflow in `.github/workflows/ci.yml` invokes the same
 script on a clean machine.
 
+The PostgreSQL conformance test runs when `LW_TEST_POSTGRES_URL` is set:
+
+```sh
+LW_TEST_POSTGRES_URL=postgres://postgres@127.0.0.1:5432/localwayback_test \
+  cargo test -p localwayback-testing --test postgres
+```
+
+It drops and recreates the `public` schema, so point it only at a disposable
+database. CI supplies one as a service container.
+
 ## Backups
 
 ### PostgreSQL
