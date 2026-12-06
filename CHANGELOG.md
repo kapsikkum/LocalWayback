@@ -11,6 +11,8 @@ All notable changes to LocalWayback are recorded here. Phases follow `PLAN.md`
 - `LW_BASE_URL` and `LW_AUTH_ENABLED` environment overrides.
 - Git folder and file browsing from the mirrored head: `/tree/{path}` and `/blob/{path}`.
 - README screenshots, quick-start instructions, architecture and security notes; AGPL-3.0 LICENSE.
+- Flake `packages`, `overlays.default` and `nixosModules` outputs for `x86_64-linux` and `aarch64-linux`.
+- NixOS module with typed options and freeform TOML `settings`, a generated `/etc/localwayback/config.toml`, and a hardened systemd unit.
 
 ### Fixed
 - `/git` now shows live sync state (`syncing`, `queued`, `synced`, `failed`), the last error and a working **Sync now** button, so a multi-minute clone no longer looks idle.

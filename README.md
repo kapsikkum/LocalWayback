@@ -113,6 +113,77 @@ nix develop -c cargo run -p localwayback-cli -- serve --config config.toml
 | `LW_LOG` | Tracing filter, e.g. `info` or `localwayback=debug` |
 | `GIT_TOKEN` | Optional GitHub token; raises API limits and enables GraphQL discussions |
 
+### NixOS module
+
+The flake exports a package, an overlay and a NixOS module with typed options:
+
+```nix
+{
+  inputs.localwayback.url = "github:kapsikkum/LocalWayback";
+
+  outputs = { self, nixpkgs, localwayback, ... }: {
+    nixosConfigurations.archive = nixpkgs.lib.nixosSystem {
+      system = "x86_64-linux";
+      modules = [
+        localwayback.nixosModules.default
+        {
+          system.stateVersion = "24.11";
+
+          services.localwayback = {
+            enable = true;
+            baseUrl = "https://archive.example.com";
+            openFirewall = true;
+
+            settings = {
+              server.public_read = true;
+
+              crawl.enabled = true;
+              crawl.operator_contact = "archive@example.org";
+
+              storage.tiers = [
+                {
+                  name = "hot";
+                  backend = "local";
+                  role = "hot";
+                  priority = 10;
+                  root = "/var/lib/localwayback/hot";
+                }
+                {
+                  name = "warm";
+                  backend = "local";
+                  role = "warm";
+                  priority = 50;
+                  root = "/var/lib/localwayback/warm";
+                }
+              ];
+            };
+          };
+        }
+      ];
+    };
+  };
+}
+```
+
+The module creates a `localwayback` system user and group, a hardened
+`localwayback.service`, and — unless `configFile` is set — a generated
+configuration at `/etc/localwayback/config.toml`. Every key in
+`config.example.toml` works under `settings`; it is plain TOML mapped onto the
+option tree. Setting `configFile` skips generation and uses your own file
+instead. Point `environmentFile` at a secrets file for `GIT_TOKEN` and S3
+(`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`) rather than storing them in the
+Nix store.
+
+Create the first administrator after the service is up:
+
+```sh
+sudo -u localwayback env LW_CONFIG=/etc/localwayback/config.toml localwayback user add admin --role admin
+```
+
+`dataDir` defaults to `/var/lib/localwayback`, holds the database, blobs and
+previews, and is the only path the systemd sandbox allows writes to — any local
+tier `root` you configure must stay under it.
+
 ## First things to try
 
 Upload a file from the web UI, or import a directory:
@@ -222,7 +293,7 @@ nix develop -c ./scripts/check.sh
 
 It runs fmt, clippy, the whole test suite, `cargo deny check`, and — when a demo instance is reachable at `BASE` — the fixture-data audit. The repository also ships `scripts/audit_bogus.sh`, which fails if placeholder or fixture markers are served.
 
-CI runs the same Nix check and builds the Docker image on every push and pull request.
+CI runs the same Nix check, evaluates the flake outputs and NixOS module, and builds the Docker image on every push and pull request.
 
 ### Repository layout
 

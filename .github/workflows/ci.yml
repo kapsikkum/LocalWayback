@@ -16,6 +16,8 @@ jobs:
             experimental-features = nix-command flakes
       - name: Format, lint, test and dependency policy
         run: nix develop -c ./scripts/check.sh
+      - name: Evaluate flake outputs and the NixOS module
+        run: nix flake check --no-build
 
   docker:
     runs-on: ubuntu-latest
