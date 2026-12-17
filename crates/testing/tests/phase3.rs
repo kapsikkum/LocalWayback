@@ -187,7 +187,7 @@ async fn reader_pages_search_and_ranged_downloads() {
     assert_eq!(page.status, 200, "{}", page.text());
     let html = page.text();
     assert!(html.contains("phase3 smoke.txt"), "{html}");
-    assert!(html.contains(">upload</span>"), "origin badge missing");
+    assert!(html.contains(">Upload</span>"), "origin badge missing");
     assert!(html.contains("17 B"), "size missing: {html}");
     assert!(html.contains("data-theme=\"light\""), "chrome missing");
     assert!(
