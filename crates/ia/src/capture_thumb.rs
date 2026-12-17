@@ -177,11 +177,36 @@ pub async fn requeue_html_captures_for_source_ref(
 }
 
 /// Re-try HTML pages on the same host when an image capture is indexed.
+/// Only pages checked before the image capture time are reconsidered.
 pub async fn requeue_html_captures_for_host(
     pool: &AnyPool,
     enqueuer: Option<&dyn JobEnqueuer>,
     url: &str,
     previews_enabled: bool,
+    checked_before_ms: i64,
+    limit: i64,
+) -> Result<usize> {
+    let Some(prefix) = host_url_key_prefix(url) else {
+        return Ok(0);
+    };
+    requeue_html_captures_for_host_prefix(
+        pool,
+        enqueuer,
+        &prefix,
+        previews_enabled,
+        checked_before_ms,
+        limit,
+    )
+    .await
+}
+
+/// Re-try HTML pages in a precomputed host prefix range.
+pub async fn requeue_html_captures_for_host_prefix(
+    pool: &AnyPool,
+    enqueuer: Option<&dyn JobEnqueuer>,
+    url_key_prefix: &str,
+    previews_enabled: bool,
+    checked_before_ms: i64,
     limit: i64,
 ) -> Result<usize> {
     if !previews_enabled {
@@ -190,10 +215,13 @@ pub async fn requeue_html_captures_for_host(
     let Some(enqueuer) = enqueuer else {
         return Ok(0);
     };
-    let Some(prefix) = host_url_key_prefix(url) else {
-        return Ok(0);
-    };
-    let rows = repo::html_captures_missing_thumb_by_url_prefix(pool, &prefix, limit).await?;
+    let rows = repo::html_captures_missing_thumb_by_url_prefix(
+        pool,
+        url_key_prefix,
+        checked_before_ms,
+        limit,
+    )
+    .await?;
     let mut enqueued = 0usize;
     for row in rows {
         repo::clear_capture_thumb_checked(pool, &row.id).await?;
@@ -209,7 +237,7 @@ pub async fn requeue_html_captures_for_host(
     Ok(enqueued)
 }
 
-fn host_url_key_prefix(url: &str) -> Option<String> {
+pub fn host_url_key_prefix(url: &str) -> Option<String> {
     let key = crate::canonical::url_key(url)?;
     let end = key.find(')')?;
     Some(key[..=end].to_string())
@@ -258,7 +286,9 @@ fn charset_label(content_type: Option<&str>, bytes: &[u8]) -> Option<String> {
 /// UTF-8 lossy as the fallback.
 fn decode_html_prefix(bytes: &[u8], content_type: Option<&str>) -> String {
     let slice = &bytes[..bytes.len().min(MAX_HINT_BYTES)];
-    if let Some(label) = charset_label(content_type, slice)
+    let label = charset_label(content_type, slice);
+    if let Some(label) = label
+        && !label.to_ascii_lowercase().starts_with("utf-16")
         && let Some(encoding) = encoding_rs::Encoding::for_label(label.as_bytes())
     {
         return encoding.decode_without_bom_handling(slice).0.into_owned();
@@ -543,13 +573,35 @@ fn is_httpish_resource(raw: &str) -> bool {
 }
 
 fn clean_text(raw: &str) -> Option<String> {
-    let cleaned: String = raw.chars().filter(|ch| !ch.is_control()).collect();
+    let cleaned: String = raw
+        .chars()
+        .filter(|ch| !ch.is_control() && !is_format_char(*ch))
+        .collect();
     let collapsed: String = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
     let trimmed = collapsed.trim();
     if trimmed.is_empty() {
         return None;
     }
     Some(trimmed.chars().take(512).collect())
+}
+
+/// Unicode format characters (`Cf`): bidi controls, zero-width marks and
+/// similar invisible spoofing characters.
+fn is_format_char(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{00AD}'
+            | '\u{061C}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{2066}'..='\u{206F}'
+            | '\u{FEFF}'
+            | '\u{FFF9}'..='\u{FFFB}'
+            | '\u{E0001}'
+            | '\u{E0020}'..='\u{E007F}'
+    )
 }
 
 /// Decode an HTML character reference. The outer `None` means unrecognised
@@ -1070,5 +1122,14 @@ mod tests {
         assert_eq!(parse_html_hints(&html).title.as_deref(), Some("Café"));
         let html = decode_html_prefix(&bytes, None);
         assert_eq!(parse_html_hints(&html).title.as_deref(), Some("Café"));
+        let utf8 = b"<meta charset=\"utf-16\"><title>UTF-8 here</title>";
+        let html = decode_html_prefix(utf8, None);
+        assert_eq!(parse_html_hints(&html).title.as_deref(), Some("UTF-8 here"));
+    }
+
+    #[test]
+    fn strips_format_and_bidi_characters_from_titles() {
+        let hints = parse_html_hints("<title>Sa\u{202E}fe\u{200B} \u{FEFF}title</title>");
+        assert_eq!(hints.title.as_deref(), Some("Safe title"));
     }
 }

@@ -10,7 +10,6 @@
 //!
 //! All three converge on [`parse_http_response`].
 
-use std::collections::HashMap;
 use std::io::Read;
 
 use bytes::Bytes;
@@ -437,7 +436,7 @@ pub struct PayloadLoader<'a> {
     router: &'a StorageRouter,
     pool: &'a sqlx::AnyPool,
     max_bytes: u64,
-    containers: HashMap<String, Vec<u8>>,
+    containers: Option<(String, Vec<u8>)>,
 }
 
 impl<'a> PayloadLoader<'a> {
@@ -446,7 +445,7 @@ impl<'a> PayloadLoader<'a> {
             router,
             pool,
             max_bytes,
-            containers: HashMap::new(),
+            containers: None,
         }
     }
 
@@ -456,6 +455,10 @@ impl<'a> PayloadLoader<'a> {
             capture.warc_offset,
             capture.warc_length,
         ) {
+            let length_u64 = u64::try_from(length).unwrap_or(u64::MAX);
+            if length_u64 > self.max_bytes.saturating_add(MAX_WARC_HEADER_BYTES as u64) {
+                return Err(IaError::PayloadTooLarge(capture.id.clone()));
+            }
             let blob = blobs::get(self.pool, blob_hash)
                 .await?
                 .ok_or_else(|| IaError::NoPayload(capture.id.clone()))?;
@@ -463,7 +466,6 @@ impl<'a> PayloadLoader<'a> {
             if size > MAX_WARC_CONTAINER_BYTES {
                 return Err(IaError::PayloadTooLarge(capture.id.clone()));
             }
-            let length_u64 = u64::try_from(length).unwrap_or(u64::MAX);
             if offset >= 0 {
                 let start = offset as u64;
                 let end = start
@@ -487,15 +489,20 @@ impl<'a> PayloadLoader<'a> {
                     }
                 }
             }
-            if !self.containers.contains_key(blob_hash) {
+            if self
+                .containers
+                .as_ref()
+                .is_none_or(|(cached, _)| cached != blob_hash)
+            {
                 let mut reader = self.router.get(blob_hash, None).await?;
                 let mut container = Vec::new();
                 reader.read_to_end(&mut container).await?;
-                self.containers.insert(blob_hash.to_string(), container);
+                self.containers = Some((blob_hash.to_string(), container));
             }
             let container = self
                 .containers
-                .get(blob_hash)
+                .as_ref()
+                .map(|(_, bytes)| bytes)
                 .ok_or_else(|| IaError::NoPayload(capture.id.clone()))?;
             let record = extract_warc_record(container, offset as u64, length_u64)?;
             let mut payload = parse_http_response(&record);

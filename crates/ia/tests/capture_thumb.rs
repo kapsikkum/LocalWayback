@@ -220,6 +220,84 @@ async fn html_capture_gets_title_and_archived_image_thumbnail() {
 }
 
 #[tokio::test]
+async fn host_requeue_only_retries_pages_checked_before_image_and_does_not_churn() {
+    let env = env().await;
+    let html = b"<html><head><title>No image</title></head><body>plain</body></html>";
+    let (_, hash) = ingest_bytes(&env, "page.html", "text/html", html).await;
+    let older = add_capture(
+        &env,
+        "20010101000000",
+        "http://example.com/older.html",
+        "text/html",
+        &hash,
+        html.len() as u64,
+    )
+    .await;
+    let newer = add_capture(
+        &env,
+        "20010201000000",
+        "http://example.com/newer.html",
+        "text/html",
+        &hash,
+        html.len() as u64,
+    )
+    .await;
+    localwayback_core::db::query("UPDATE web_captures SET thumb_checked_at = ? WHERE id = ?")
+        .bind(1_000_i64)
+        .bind(&older)
+        .execute(&env.pool)
+        .await
+        .expect("age older");
+    localwayback_core::db::query("UPDATE web_captures SET thumb_checked_at = ? WHERE id = ?")
+        .bind(5_000_i64)
+        .bind(&newer)
+        .execute(&env.pool)
+        .await
+        .expect("age newer");
+
+    let prefix = localwayback_ia::host_url_key_prefix("http://example.com/hero.png").unwrap();
+    let enqueuer = Some(env.queue.as_ref() as &dyn JobEnqueuer);
+    let first = localwayback_ia::requeue_html_captures_for_host_prefix(
+        &env.pool, enqueuer, &prefix, true, 3_000, 16,
+    )
+    .await
+    .expect("requeue");
+    assert_eq!(
+        first, 1,
+        "only the page checked before the image is retried"
+    );
+    let jobs = env.queue.list(20).await.expect("jobs");
+    let queued_ids: Vec<String> = jobs
+        .iter()
+        .filter(|job| job.kind == CAPTURE_THUMB)
+        .filter_map(|job| {
+            serde_json::from_str::<serde_json::Value>(&job.payload_json)
+                .ok()
+                .and_then(|payload| payload["capture_id"].as_str().map(str::to_string))
+        })
+        .collect();
+    assert_eq!(queued_ids, vec![older.clone()]);
+
+    let second = localwayback_ia::requeue_html_captures_for_host_prefix(
+        &env.pool, enqueuer, &prefix, true, 3_000, 16,
+    )
+    .await
+    .expect("second requeue");
+    assert_eq!(second, 0, "requeue must not churn the same page");
+    assert_eq!(
+        env.queue
+            .list(20)
+            .await
+            .expect("jobs")
+            .iter()
+            .filter(|job| job.kind == CAPTURE_THUMB)
+            .count(),
+        1
+    );
+    let _ = newer;
+}
+
+#[tokio::test]
 async fn capture_thumb_job_is_only_enqueued_for_html() {
     let env = env().await;
     maybe_enqueue_capture_thumb(

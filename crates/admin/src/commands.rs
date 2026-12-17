@@ -116,7 +116,8 @@ pub async fn retry_job(state: &AdminState, id: &str) -> Result<JobAction> {
     let result = localwayback_core::db::query(
         "UPDATE jobs
          SET status = 'queued', attempts = 0, run_after = ?, in_flight_until = NULL,
-             locked_by = NULL, locked_at = NULL, last_error = NULL, updated_at = ?
+             locked_by = NULL, locked_at = NULL, last_error = NULL, dedupe_key = NULL,
+             updated_at = ?
          WHERE id = ? AND status IN ('failed', 'dead', 'cancelled')",
     )
     .bind(now)

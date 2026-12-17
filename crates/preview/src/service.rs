@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, SystemTime};
 
 use async_trait::async_trait;
 use parking_lot::Mutex;
@@ -296,15 +297,25 @@ impl PreviewService {
         }
     }
 
-    /// Whether a terminal render failure marker exists for this blob/kind.
-    /// Listing surfaces use this to avoid re-enqueueing a render every load.
+    /// Whether a recent terminal render failure marker exists for this
+    /// blob/kind. Markers expire after 24 hours.
     pub async fn failed(&self, blob_hash: &str, kind: Kind) -> bool {
         let Ok(hash) = normalize_hash(blob_hash) else {
             return false;
         };
-        tokio::fs::try_exists(self.failure_path(&hash, kind))
-            .await
-            .unwrap_or(false)
+        let path = self.failure_path(&hash, kind);
+        let Ok(meta) = tokio::fs::metadata(&path).await else {
+            return false;
+        };
+        let fresh = meta
+            .modified()
+            .ok()
+            .and_then(|modified| SystemTime::now().duration_since(modified).ok())
+            .is_some_and(|age| age < FAILURE_MARKER_TTL);
+        if !fresh {
+            let _ = tokio::fs::remove_file(&path).await;
+        }
+        fresh
     }
 
     /// Record a terminal render failure for a blob/kind.
@@ -739,9 +750,17 @@ impl PreviewService {
 fn negative_cache_error(err: &PreviewError) -> bool {
     !matches!(
         err,
-        PreviewError::Busy(_) | PreviewError::Timeout { .. } | PreviewError::Io(_)
+        PreviewError::Busy(_)
+            | PreviewError::Timeout { .. }
+            | PreviewError::Io(_)
+            | PreviewError::ToolMissing(_)
+            | PreviewError::NoPreviewer
     )
 }
+
+/// Terminal failure markers are honoured for one day so a later tool/config
+/// change can retry without manual cache surgery.
+const FAILURE_MARKER_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 
 fn scan_cache(config: &PreviewConfig) -> Result<CacheState> {
     let mut state = CacheState {
@@ -1006,6 +1025,29 @@ mod tests {
         service.mark_failed(&hash, Kind::ImageThumb256).await;
         service.purge_blob(&hash).await.expect("purge");
         assert!(!service.failed(&hash, Kind::ImageThumb256).await);
+    }
+
+    #[tokio::test]
+    async fn failure_markers_expire_after_ttl() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let service =
+            PreviewService::new(PreviewConfig::new(dir.path().join("derived"))).expect("service");
+        let hash = "d".repeat(64);
+        service.mark_failed(&hash, Kind::ImageThumb256).await;
+        assert!(service.failed(&hash, Kind::ImageThumb256).await);
+        let path = service.failure_path(&hash, Kind::ImageThumb256);
+        let file = std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .expect("open marker");
+        file.set_modified(SystemTime::now() - Duration::from_secs(25 * 60 * 60))
+            .expect("age marker");
+        assert!(!service.failed(&hash, Kind::ImageThumb256).await);
+        assert!(negative_cache_error(&PreviewError::Internal("x".into())));
+        assert!(!negative_cache_error(&PreviewError::NoPreviewer));
+        assert!(!negative_cache_error(&PreviewError::ToolMissing(
+            "ffmpeg".into()
+        )));
     }
 
     #[test]

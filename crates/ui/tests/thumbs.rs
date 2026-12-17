@@ -151,7 +151,7 @@ async fn listing_handlers_render_cached_thumbnails_and_enqueue_missing_once() {
     let missing = png_bytes(300, 200);
     let (missing_id, _) = ingest_item(&env, "missing.png", "Needle without thumb", &missing).await;
 
-    let collection = collections::create(&env.state.pool, "album", "Album", None, None)
+    let collection = collections::create(&env.state.pool, "album", "Album", None, None, "public")
         .await
         .expect("collection");
     collections::attach_item(&env.state.pool, &thumbed_id, &collection)
@@ -283,6 +283,32 @@ async fn home_shows_recent_captures_newest_first_with_thumbnails() {
     let newer_pos = home.find("Newest capture").expect("newer");
     let older_pos = home.find("Older capture").expect("older");
     assert!(newer_pos < older_pos, "captures must be newest first");
+}
+
+#[tokio::test]
+async fn listing_caps_new_preview_enqueues_at_eight() {
+    let env = env().await;
+    for index in 0..10u32 {
+        let bytes = png_bytes(100 + index, 80 + index);
+        let (id, _) = ingest_item(
+            &env,
+            &format!("cap-{index}.png"),
+            &format!("CapNeedle {index}"),
+            &bytes,
+        )
+        .await;
+        localwayback_core::search::refresh_item(&env.state.pool, &id)
+            .await
+            .expect("fts");
+    }
+    let (status, _) = get(&env, "/search?q=CapNeedle").await;
+    assert_eq!(status, StatusCode::OK);
+    let jobs = env.queue.list(50).await.expect("jobs");
+    let preview_jobs = jobs
+        .iter()
+        .filter(|job| job.kind == "preview_render")
+        .count();
+    assert_eq!(preview_jobs, 8, "one listing render enqueues at most eight");
 }
 
 #[tokio::test]

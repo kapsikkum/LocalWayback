@@ -486,23 +486,36 @@ pub async fn html_captures_missing_thumb_by_source_ref(
         .await?)
 }
 
-/// HTML captures without a thumbnail whose url_key starts with a host prefix,
-/// used when an image resource is indexed for that host.
+/// HTML captures without a thumbnail whose url_key is in the host prefix
+/// range and whose last thumbnail pass predates `checked_before_ms`, used when
+/// an image resource is indexed for that host.
 pub async fn html_captures_missing_thumb_by_url_prefix(
     pool: &AnyPool,
     url_key_prefix: &str,
+    checked_before_ms: i64,
     limit: i64,
 ) -> Result<Vec<CaptureRecord>> {
+    let Some((low, high)) = crate::canonical::prefix_range(url_key_prefix) else {
+        return Ok(Vec::new());
+    };
+    let collate = if localwayback_core::db::is_postgres() {
+        " COLLATE \"C\""
+    } else {
+        ""
+    };
     let sql = format!(
         "SELECT {CAPTURE_COLUMNS} FROM web_captures
-         WHERE url_key LIKE ?
+         WHERE url_key{collate} >= ? AND url_key{collate} < ?
            AND thumb_blob_hash IS NULL
+           AND thumb_checked_at IS NOT NULL AND thumb_checked_at < ?
            AND (payload_present = 1 OR warc_blob_hash IS NOT NULL)
            AND (LOWER(mime) LIKE 'text/html%' OR LOWER(mime) LIKE 'application/xhtml%')
          ORDER BY timestamp_14 DESC, id DESC LIMIT ?"
     );
     Ok(localwayback_core::db::query_as::<CaptureRecord>(&sql)
-        .bind(format!("{url_key_prefix}%"))
+        .bind(low)
+        .bind(high)
+        .bind(checked_before_ms)
         .bind(limit.clamp(1, 1000))
         .fetch_all(pool)
         .await?)

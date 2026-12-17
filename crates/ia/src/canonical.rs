@@ -106,6 +106,28 @@ pub fn url_key_variants(input: &str) -> Vec<String> {
     out
 }
 
+/// Half-open range `[prefix, upper)` for a lexicographic prefix scan. Used so
+/// `url_key >= p AND url_key < p_hi` can use an index instead of a leading
+/// wildcard `LIKE`.
+pub fn prefix_range(prefix: &str) -> Option<(String, String)> {
+    if prefix.is_empty() {
+        return None;
+    }
+    let mut chars: Vec<char> = prefix.chars().collect();
+    loop {
+        let last = chars.pop()?;
+        let mut code = last as u32 + 1;
+        while code <= 0x10FFFF {
+            if let Some(next) = char::from_u32(code) {
+                let mut upper: String = chars.iter().collect();
+                upper.push(next);
+                return Some((prefix.to_string(), upper));
+            }
+            code += 1;
+        }
+    }
+}
+
 fn push_unique(out: &mut Vec<String>, key: Option<String>) {
     if let Some(key) = key
         && !out.contains(&key)

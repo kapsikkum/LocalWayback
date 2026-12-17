@@ -1,5 +1,6 @@
 //! IA item ingest, CDX capture import and WARC indexing.
 
+use std::collections::HashMap;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -139,18 +140,23 @@ impl IaService {
         .await;
     }
 
-    async fn requeue_host_pages(&self, url: &str) {
+    async fn requeue_host_pages(&self, url_key_prefix: &str, checked_before_ms: i64) {
         let enqueuer = self.ingest.router().enqueuer().map(|e| e.as_ref());
-        if let Err(err) = crate::capture_thumb::requeue_html_captures_for_host(
+        if let Err(err) = crate::capture_thumb::requeue_html_captures_for_host_prefix(
             &self.pool,
             enqueuer,
-            url,
+            url_key_prefix,
             self.previews_enabled(),
+            checked_before_ms,
             16,
         )
         .await
         {
-            warn!(url, error = %err, "could not requeue capture thumbnails for host");
+            warn!(
+                url_key_prefix,
+                error = %err,
+                "could not requeue capture thumbnails for host"
+            );
         }
     }
 
@@ -596,6 +602,9 @@ impl IaService {
         };
         let mut offset = request.offset;
         let start = offset;
+        // Debounce host requeues once per import job, keyed by host url_key
+        // prefix, with the latest image capture insertion time for that host.
+        let mut image_hosts: HashMap<String, i64> = HashMap::new();
         while (offset - start) < max_captures {
             let query = CdxQuery {
                 url_pattern: request.url_pattern.clone(),
@@ -620,6 +629,16 @@ impl IaService {
                         }
                         if outcome.payload {
                             report.payloads += 1;
+                            if crate::capture_thumb::is_image_mime(Some(row.mimetype.as_str()))
+                                && let Some(prefix) =
+                                    crate::capture_thumb::host_url_key_prefix(&row.original)
+                            {
+                                let seen_at = now_ms();
+                                image_hosts
+                                    .entry(prefix)
+                                    .and_modify(|at| *at = (*at).max(seen_at))
+                                    .or_insert(seen_at);
+                            }
                         } else {
                             report.missing_payloads += 1;
                         }
@@ -639,6 +658,9 @@ impl IaService {
                 break;
             }
             report.next_offset = Some(offset);
+        }
+        for (prefix, checked_before) in image_hosts {
+            self.requeue_host_pages(&prefix, checked_before).await;
         }
         Ok(report)
     }
@@ -735,9 +757,6 @@ impl IaService {
                 .await?;
                 self.queue_capture_thumb(&id, Some(row.mimetype.as_str()))
                     .await;
-                if crate::capture_thumb::is_image_mime(Some(row.mimetype.as_str())) {
-                    self.requeue_host_pages(&row.original).await;
-                }
                 let _ = tokio::fs::remove_file(&dest).await;
                 Ok(CdxOutcome {
                     inserted,

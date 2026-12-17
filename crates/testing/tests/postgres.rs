@@ -150,6 +150,58 @@ async fn postgres_migrations_search_jobs_and_retention() {
 
     let queue_a = JobQueue::new(pool.clone(), "worker-a", Duration::from_secs(60));
     let queue_b = JobQueue::new(pool.clone(), "worker-b", Duration::from_secs(60));
+    let (pg_first, pg_inserted) = queue_a
+        .enqueue_deduped("pg_dedupe", &json!({"n": 1}), 0, "pg:dedupe:one")
+        .await
+        .expect("dedupe first");
+    assert!(pg_inserted);
+    let (pg_duplicate, pg_inserted_again) = queue_b
+        .enqueue_deduped("pg_dedupe", &json!({"n": 2}), 0, "pg:dedupe:one")
+        .await
+        .expect("dedupe duplicate");
+    assert_eq!(pg_duplicate, pg_first);
+    assert!(!pg_inserted_again);
+    let dedupe_index: i64 = db::query_scalar(
+        "SELECT COUNT(*) FROM pg_indexes WHERE indexname = 'idx_jobs_dedupe_active'",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("index lookup");
+    assert_eq!(dedupe_index, 1, "partial jobs dedupe index exists");
+
+    let capture_id = localwayback_core::ids::new_id();
+    let now = localwayback_core::ids::now_ms();
+    db::query(
+        "INSERT INTO web_captures
+             (id, original_url, url_key, timestamp_14, source_type, origin,
+              payload_present, title, created_at, updated_at)
+         VALUES (?, 'http://pg.test/a', 'test,pg)/a', '20000101000000', 'test', 'test',
+                 0, 'keep title', ?, ?)",
+    )
+    .bind(&capture_id)
+    .bind(now)
+    .bind(now)
+    .execute(&pool)
+    .await
+    .expect("capture");
+    db::query(
+        "UPDATE web_captures
+         SET title = COALESCE(?, title), thumb_blob_hash = COALESCE(?, thumb_blob_hash)
+         WHERE id = ?",
+    )
+    .bind(Option::<String>::None)
+    .bind(Option::<String>::None)
+    .bind(&capture_id)
+    .execute(&pool)
+    .await
+    .expect("coalesce null binds");
+    let title: Option<String> = db::query_scalar("SELECT title FROM web_captures WHERE id = ?")
+        .bind(&capture_id)
+        .fetch_one(&pool)
+        .await
+        .expect("title");
+    assert_eq!(title.as_deref(), Some("keep title"));
+
     let job_a = queue_a
         .enqueue("pg_test", &json!({"n": 1}), 0)
         .await
