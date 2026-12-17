@@ -1,0 +1,45 @@
+{% macro panel(actions) %}
+<section class="panel wb-actions" id="web-actions">
+  <div class="panel-h">
+    <h2><svg class="i"><use href="#i-download"/></svg>Get more captures</h2>
+    <span class="t-xs t-3 mono">{{ actions.target }}</span>
+  </div>
+  <div class="panel-b stack">
+    {% if !actions.has_captures %}
+    <p class="t-sm t-2">No stored copy of this URL yet. Fetch a live copy now, watch it on a schedule, or import older copies from the Internet Archive.</p>
+    {% endif %}
+    {% if !actions.crawl_enabled %}
+    <div class="alert s-warn-box" id="web-crawl-disabled"><svg class="i"><use href="#i-alert"/></svg><div>The crawler is disabled, so capturing and watching are unavailable. Set <span class="mono">[crawl] enabled = true</span> in <span class="mono">config.toml</span> and restart the server; see <a href="/admin/crawl">/admin/crawl</a>. The Internet Archive backfill still works.</div></div>
+    {% else if !actions.queue_available %}
+    <div class="alert s-warn-box"><svg class="i"><use href="#i-alert"/></svg><div>The job queue is not running in this process, so nothing can be queued. Start the server with <span class="mono">localwayback serve</span>.</div></div>
+    {% endif %}
+    <form class="wb-action stack-sm" method="post" action="/web/capture" id="web-capture">
+      <input type="hidden" name="url" value="{{ actions.target }}">
+      <b>Capture now</b>
+      <p class="t-xs t-3">Fetches the live page once, politely and honouring robots.txt.</p>
+      <div><button class="btn btn-primary" type="submit"{% if !actions.crawl_enabled || !actions.queue_available %} disabled{% endif %}><svg class="i"><use href="#i-globe"/></svg>Capture now</button></div>
+    </form>
+    <form class="wb-action stack-sm" method="post" action="/web/watch" id="web-watch">
+      <input type="hidden" name="url" value="{{ actions.target }}">
+      <b>Watch</b>
+      <p class="t-xs t-3">Captures now, then re-crawls this page on a schedule (UTC).</p>
+      <div class="wb-watch-row">
+        <label class="label-t nw" for="web-watch-schedule">Re-crawl</label>
+        <select class="input" id="web-watch-schedule" name="schedule"{% if !actions.crawl_enabled || !actions.queue_available %} disabled{% endif %}>
+          <option value="hourly">hourly</option>
+          <option value="daily" selected>daily</option>
+          <option value="weekly">weekly</option>
+        </select>
+      </div>
+      <div><button class="btn" type="submit"{% if !actions.crawl_enabled || !actions.queue_available %} disabled{% endif %}><svg class="i"><use href="#i-clock"/></svg>Watch</button></div>
+    </form>
+    <form class="wb-action stack-sm" method="post" action="/web/backfill" id="web-backfill">
+      <input type="hidden" name="url" value="{{ actions.target }}">
+      <b>Import from Internet Archive</b>
+      <p class="t-xs t-3">Imports up to 100 older captures of this exact URL from the Wayback CDX index.</p>
+      <div><button class="btn" type="submit"{% if !actions.queue_available %} disabled{% endif %}><svg class="i"><use href="#i-download"/></svg>Import captures</button></div>
+    </form>
+    <p class="t-xs t-3">Actions run as background jobs; reload this page when they finish.</p>
+  </div>
+</section>
+{% endmacro %}
