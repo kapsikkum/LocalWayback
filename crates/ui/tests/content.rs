@@ -431,6 +431,35 @@ async fn ingest_forms_offer_collection_dropdowns() {
 }
 
 #[tokio::test]
+async fn ia_enqueued_job_links_the_jobs_page_only_for_admins() {
+    let state = app().await;
+    let path = "/ingest?source=ia&enqueued=01JOBTEST";
+    let res = router_with_state(state.clone())
+        .oneshot(Request::builder().uri(path).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let body = res.into_body().collect().await.unwrap().to_bytes();
+    let html = String::from_utf8(body.to_vec()).unwrap();
+    assert!(html.contains("01JOBTEST"), "{html}");
+    assert!(
+        !html.contains("/jobs?job=01JOBTEST"),
+        "non-admins must not get a jobs link: {html}"
+    );
+
+    let mut request = Request::builder().uri(path).body(Body::empty()).unwrap();
+    request
+        .extensions_mut()
+        .insert(localwayback_auth::AuthPrincipal::anonymous(true));
+    let res = router_with_state(state.clone())
+        .oneshot(request)
+        .await
+        .unwrap();
+    let body = res.into_body().collect().await.unwrap().to_bytes();
+    let html = String::from_utf8(body.to_vec()).unwrap();
+    assert!(html.contains("href=\"/jobs?job=01JOBTEST\""), "{html}");
+}
+
+#[tokio::test]
 async fn theme_override_and_cookie() {
     let (_, html, _) = get("/ingest?theme=dark").await;
     assert!(html.contains("data-theme=\"dark\""));

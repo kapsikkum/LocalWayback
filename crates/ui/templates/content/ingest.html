@@ -110,7 +110,7 @@
 {% when None %}{% endmatch %}
 {% match panel.enqueued %}
 {% when Some with (job) %}
-<div class="alert s-ok-box"><svg class="i"><use href="#i-check"/></svg><div>Queued <span class="mono">ia_item_ingest</span> job <span class="mono">{{ job }}</span>.</div></div>
+<div class="alert s-ok-box"><svg class="i"><use href="#i-check"/></svg><div>Queued <span class="mono">ia_item_ingest</span> job {% if is_admin %}<a class="mono" href="/jobs?job={{ job }}">{{ job }}</a>{% else %}<span class="mono">{{ job }}</span>{% endif %}.</div></div>
 {% when None %}{% endmatch %}
 {% if panel.file_count > 0 %}
 <b>Dry run · {{ panel.title }}</b>
