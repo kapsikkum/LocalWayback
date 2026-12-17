@@ -310,6 +310,9 @@ fn need_for(path: &str, method: &Method) -> Need {
     {
         return Need::Admin;
     }
+    if is_mutation(method) && (path == "/torrents/setup" || path.starts_with("/setup/torrents")) {
+        return Need::Admin;
+    }
     if path == "/upload"
         || path.starts_with("/api/v1/uploads")
         || path == "/ingest"
@@ -563,10 +566,6 @@ pub async fn chrome(State(state): State<Arc<AppState>>, request: Request, next: 
         "<!--auth-admin-nav-->",
         &admin_nav_fragment(&principal, &path),
     );
-    html = html.replace(
-        "<!--auth-subnav-admin-->",
-        &subnav_admin_fragment(&principal, &path),
-    );
     if principal.via == AuthVia::Session
         && let Some(csrf) = principal.csrf.as_deref()
     {
@@ -607,26 +606,6 @@ fn admin_nav_fragment(principal: &AuthPrincipal, path: &str) -> String {
     };
     format!(
         "<a href=\"/admin\"{current}><svg class=\"i\"><use href=\"#i-dash\"/></svg><span>Admin</span></a>"
-    )
-}
-
-fn subnav_admin_fragment(principal: &AuthPrincipal, path: &str) -> String {
-    if !principal.is_admin() {
-        return String::new();
-    }
-    let users_current = if path == "/admin/users" {
-        " aria-current=\"page\""
-    } else {
-        ""
-    };
-    let takedown_current = if path == "/admin/takedowns" {
-        " aria-current=\"page\""
-    } else {
-        ""
-    };
-    format!(
-        "<a href=\"/admin/users\"{users_current}><svg class=\"i\"><use href=\"#i-users\"/></svg>Users and quotas</a>\
-         <a href=\"/admin/takedowns\"{takedown_current}><svg class=\"i\"><use href=\"#i-lock\"/></svg>Takedowns</a>"
     )
 }
 
@@ -781,6 +760,7 @@ mod tests {
         assert_eq!(need_for("/preferences", &Method::GET), Need::Public);
         assert_eq!(need_for("/preferences", &Method::POST), Need::Public);
         assert_eq!(need_for("/jobs", &Method::GET), Need::Admin);
+        assert_eq!(need_for("/admin/jobs", &Method::GET), Need::Admin);
         assert_eq!(need_for("/ingest", &Method::GET), Need::Write);
         for path in [
             "/ingest/ia",
@@ -791,6 +771,14 @@ mod tests {
         ] {
             assert_eq!(need_for(path, &Method::GET), Need::Write, "{path} GET");
             assert_eq!(need_for(path, &Method::POST), Need::Write, "{path} POST");
+        }
+    }
+
+    #[test]
+    fn torrent_setup_mutations_need_an_admin() {
+        assert_eq!(need_for("/torrents/setup", &Method::GET), Need::Read);
+        for path in ["/torrents/setup", "/setup/torrents", "/setup/torrents/dht"] {
+            assert_eq!(need_for(path, &Method::POST), Need::Admin, "{path}");
         }
     }
 

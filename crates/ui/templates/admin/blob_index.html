@@ -11,10 +11,11 @@
 <p class="lede">Look up a blob by full BLAKE3 hash or a unique prefix. {{ total }} blobs are stored.</p>
 </div>
 </div>
+{% include "admin/_integrity_tabs.html" %}
 <section class="panel">
 <div class="panel-h"><h2><svg class="i"><use href="#i-search"/></svg>Lookup</h2></div>
 <div class="panel-b">
-<form class="row" method="get" action="/admin/blobs">
+<form class="row" method="get" action="/admin/integrity/blobs">
 <div class="field grow"><label class="label-t" for="f-hash">BLAKE3 hash or prefix</label><input class="input mono" id="f-hash" name="hash" value="{{ query }}" placeholder="9c02a1f4"></div>
 <button class="btn" type="submit">Inspect</button>
 </form>
@@ -27,7 +28,7 @@
 <thead><tr><th>Blob</th><th class="num">Size</th><th>MIME</th><th>Kind</th><th>Created</th></tr></thead>
 <tbody>
 {% for b in blobs %}
-<tr><td><a class="mono" href="/admin/blobs/{{ b.hash }}">{{ b.short }}</a></td><td class="num">{{ b.size }}</td><td class="mono t-xs">{{ b.mime }}</td><td>{{ b.kind }}</td><td class="t-xs">{{ b.created }}</td></tr>
+<tr><td><a class="mono" href="/admin/integrity/blobs/{{ b.hash }}">{{ b.short }}</a></td><td class="num">{{ b.size }}</td><td class="mono t-xs">{{ b.mime }}</td><td>{{ b.kind }}</td><td class="t-xs">{{ b.created }}</td></tr>
 {% endfor %}
 </tbody>
 </table>

@@ -36,7 +36,7 @@ impl JobHandler for TorrentIngestGuard {
         let gate_config = config_with_torrents(self.service.config());
         if !gate::effective_torrents(ctx.pool(), &gate_config).await {
             return JobOutcome::Fail {
-                error: "torrent support is disabled; set [torrents] enabled = true and acknowledge at /setup/torrents".to_string(),
+                error: "torrent support is disabled; set [torrents] enabled = true and acknowledge at /torrents/setup".to_string(),
             };
         }
         JobOutcome::Fail {
@@ -69,12 +69,12 @@ impl JobHandler for DhtCrawlHandler {
         let gate_config = config_with_torrents(config);
         if !gate::effective_torrents(ctx.pool(), &gate_config).await {
             return JobOutcome::Fail {
-                error: "torrent support is disabled; set [torrents] enabled = true and acknowledge at /setup/torrents".to_string(),
+                error: "torrent support is disabled; set [torrents] enabled = true and acknowledge at /torrents/setup".to_string(),
             };
         }
         if !gate::effective_dht(ctx.pool(), &gate_config).await {
             return JobOutcome::Fail {
-                error: "DHT support is disabled; set [torrents] dht_enabled = true and acknowledge at /setup/torrents/dht".to_string(),
+                error: "DHT support is disabled; set [torrents] dht_enabled = true and acknowledge at /torrents/setup".to_string(),
             };
         }
         let batch = payload
@@ -144,12 +144,12 @@ impl JobHandler for DhtMetadataHandler {
         let gate_config = config_with_torrents(config);
         if !gate::effective_torrents(ctx.pool(), &gate_config).await {
             return JobOutcome::Fail {
-                error: "torrent support is disabled; set [torrents] enabled = true and acknowledge at /setup/torrents".to_string(),
+                error: "torrent support is disabled; set [torrents] enabled = true and acknowledge at /torrents/setup".to_string(),
             };
         }
         if !gate::effective_dht(ctx.pool(), &gate_config).await {
             return JobOutcome::Fail {
-                error: "DHT support is disabled; set [torrents] dht_enabled = true and acknowledge at /setup/torrents/dht".to_string(),
+                error: "DHT support is disabled; set [torrents] dht_enabled = true and acknowledge at /torrents/setup".to_string(),
             };
         }
         let limit = payload
