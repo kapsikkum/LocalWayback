@@ -17,7 +17,7 @@ use askama::filters::Safe;
 use axum::{
     Router,
     body::Body,
-    extract::{Extension, Form, Multipart, Path, Query, Request, State},
+    extract::{Extension, Form, Multipart, Path, Query, RawQuery, Request, State},
     http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header},
     middleware::{self, Next},
     response::{Html, IntoResponse, Redirect, Response},
@@ -185,13 +185,10 @@ fn build(app: Option<Arc<AppState>>) -> Router {
         .route("/web/watch", post(web_watch))
         .route("/web/timemap/{*url}", get(timemap))
         .route("/ingest", get(ingest))
-        .route("/ingest/ia", get(ingest_ia).post(ingest_enqueue))
-        .route(
-            "/ingest/warc",
-            get(ingest_warc_page).post(ingest_warc_upload),
-        )
+        .route("/ingest/ia", get(ingest_ia_redirect).post(ingest_enqueue))
+        .route("/ingest/warc", get(ingest_warc_redirect).post(ingest_warc_upload))
         .route("/ingest/files", get(ingest_files_redirect))
-        .route("/ingest/folder", get(ingest_folder))
+        .route("/ingest/folder", get(ingest_folder_redirect))
         .route(
             "/ingest/torrent",
             get(ingest_torrent_page).post(ingest_torrent_upload),
@@ -4083,30 +4080,12 @@ struct IaPanel {
 
 #[derive(Debug, Deserialize, Default)]
 struct IngestQuery {
+    source: Option<String>,
     item: Option<String>,
     collection: Option<String>,
     files: Option<String>,
     enqueued: Option<String>,
     error: Option<String>,
-}
-
-#[derive(Template)]
-#[template(path = "content/ingest.html")]
-struct IngestTmpl {
-    theme: &'static str,
-    nav: &'static str,
-    active: &'static str,
-    torrents_enabled: bool,
-}
-
-#[derive(Template)]
-#[template(path = "content/ingest_ia.html")]
-struct IngestIaTmpl {
-    theme: &'static str,
-    nav: &'static str,
-    active: &'static str,
-    panel: Option<IaPanel>,
-    torrents_enabled: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -4120,38 +4099,29 @@ struct WarcResultView {
 }
 
 #[derive(Template)]
-#[template(path = "content/ingest_warc.html")]
-struct IngestWarcTmpl {
+#[template(path = "content/ingest.html")]
+struct IngestTmpl {
     theme: &'static str,
     nav: &'static str,
     active: &'static str,
     torrents_enabled: bool,
-    filename: String,
-    collection: String,
-    tags: String,
-    result: Option<WarcResultView>,
+    is_admin: bool,
+    collections: Vec<crate::view::CollectionView>,
+    max_bytes: u64,
+    max_bytes_label: String,
+    chunk_size: u64,
+    chunk_size_label: String,
     error: Option<String>,
-}
-
-#[derive(Template)]
-#[template(path = "content/ingest_folder.html")]
-struct IngestFolderTmpl {
-    theme: &'static str,
-    nav: &'static str,
-    active: &'static str,
-    torrents_enabled: bool,
-}
-
-#[derive(Template)]
-#[template(path = "content/ingest_torrent.html")]
-struct IngestTorrentTmpl {
-    theme: &'static str,
-    nav: &'static str,
-    active: &'static str,
-    torrents_enabled: bool,
-    magnet: String,
-    identifier: String,
-    error: Option<String>,
+    warc_filename: String,
+    warc_collection: String,
+    warc_tags: String,
+    warc_result: Option<WarcResultView>,
+    warc_error: Option<String>,
+    ia_panel: Option<IaPanel>,
+    ia_collection: String,
+    torrent_magnet: String,
+    torrent_identifier: String,
+    torrent_error: Option<String>,
 }
 
 async fn torrents_enabled(app: Option<&Arc<AppState>>) -> bool {
@@ -4161,88 +4131,148 @@ async fn torrents_enabled(app: Option<&Arc<AppState>>) -> bool {
     }
 }
 
+async fn base_ingest_tmpl(
+    theme: &'static str,
+    active: &'static str,
+    app: Option<&Arc<AppState>>,
+    access: Access,
+    is_admin: bool,
+) -> IngestTmpl {
+    let max_bytes = app
+        .map(|app| app.config.uploads.max_direct_bytes)
+        .unwrap_or(8 * 1024 * 1024);
+    let chunk_size = app
+        .map(|app| app.config.uploads.chunk_size_bytes)
+        .unwrap_or(4 * 1024 * 1024);
+    IngestTmpl {
+        theme,
+        nav: "ingest",
+        active,
+        torrents_enabled: torrents_enabled(app).await,
+        is_admin,
+        collections: files_collections(app, access).await,
+        max_bytes,
+        max_bytes_label: crate::view::format_bytes(i64::try_from(max_bytes).unwrap_or(i64::MAX)),
+        chunk_size,
+        chunk_size_label: crate::view::format_bytes(i64::try_from(chunk_size).unwrap_or(i64::MAX)),
+        error: None,
+        warc_filename: String::new(),
+        warc_collection: String::new(),
+        warc_tags: String::new(),
+        warc_result: None,
+        warc_error: None,
+        ia_panel: None,
+        ia_collection: String::new(),
+        torrent_magnet: String::new(),
+        torrent_identifier: String::new(),
+        torrent_error: None,
+    }
+}
+
+fn render_ingest(page: IngestTmpl, status: StatusCode) -> Response {
+    let mut response = render(page);
+    *response.status_mut() = status;
+    response
+}
+
+fn source_redirect(source: &str, query: Option<String>) -> Response {
+    let target = match query {
+        Some(query) if !query.is_empty() => format!("/ingest?source={source}&{query}"),
+        _ => format!("/ingest?source={source}"),
+    };
+    Redirect::to(&target).into_response()
+}
+
 async fn ingest(
     Extension(Theme(theme)): Extension<Theme>,
     app: Option<Extension<Arc<AppState>>>,
-) -> Response {
-    let app = app.as_ref().map(|Extension(app)| app);
-    render(IngestTmpl {
-        theme,
-        nav: "ingest",
-        active: "overview",
-        torrents_enabled: torrents_enabled(app).await,
-    })
-}
-
-async fn ingest_ia(
-    Extension(Theme(theme)): Extension<Theme>,
-    app: Option<Extension<Arc<AppState>>>,
+    Viewer(access): Viewer,
+    Caller(principal): Caller,
     Query(query): Query<IngestQuery>,
 ) -> Response {
-    let mut panel = None;
-    // A failed enqueue redirects here with only `?error=`; show it too.
-    let wants_panel = query.item.is_some() || query.error.is_some() || query.enqueued.is_some();
-    if let (Some(app), true) = (app.as_ref().map(|Extension(app)| app), wants_panel) {
-        let item = query.item.as_deref().unwrap_or_default().trim();
-        let collection = query.collection.clone().unwrap_or_default();
-        let files = query.files.clone().unwrap_or_default();
-        let mut view = IaPanel {
-            identifier: item.to_string(),
-            collection: collection.clone(),
-            enqueued: query.enqueued.clone(),
-            error: query.error.clone(),
-            ..IaPanel::default()
-        };
-        if !item.is_empty() {
-            match IaService::from_ingest(app.ingest.clone()) {
-                Ok(service) => {
-                    let request = ItemRequest {
-                        identifier: item.to_string(),
-                        file_globs: files
-                            .split(',')
-                            .map(str::trim)
-                            .filter(|part| !part.is_empty())
-                            .map(str::to_string)
-                            .collect(),
-                        collection: (!collection.trim().is_empty()).then_some(collection.clone()),
-                        tags: Vec::new(),
-                    };
-                    match service.plan(&request).await {
-                        Ok(plan) => {
-                            view.title = plan.title;
-                            view.file_count = plan.file_count;
-                            view.total_bytes = crate::view::format_bytes(
-                                i64::try_from(plan.total_bytes).unwrap_or(i64::MAX),
-                            );
-                            view.skipped = plan.skipped;
-                            view.files = plan
-                                .files
-                                .into_iter()
-                                .map(|file| IaFileView {
-                                    name: file.name,
-                                    size: crate::view::format_bytes(
-                                        i64::try_from(file.size).unwrap_or(i64::MAX),
-                                    ),
-                                    checksum: file.checksum,
-                                })
-                                .collect();
-                        }
-                        Err(err) => view.error = Some(err.to_string()),
-                    }
-                }
-                Err(err) => view.error = Some(err.to_string()),
-            }
-        }
-        panel = Some(view);
+    let app_ref = app.as_ref().map(|Extension(app)| app);
+    let active = match query.source.as_deref().unwrap_or("files") {
+        "warc" => "warc",
+        "ia" => "ia",
+        "torrent" => "torrent",
+        _ => "files",
+    };
+    if active == "torrent" && !torrents_enabled(app_ref).await {
+        return Redirect::to("/setup/torrents").into_response();
     }
-    let enabled = torrents_enabled(app.as_ref().map(|Extension(app)| app)).await;
-    render(IngestIaTmpl {
-        theme,
-        nav: "ingest",
-        active: "ia",
-        panel,
-        torrents_enabled: enabled,
-    })
+    let mut page = base_ingest_tmpl(theme, active, app_ref, access, principal.is_admin()).await;
+    if active == "ia" {
+        let collection = query.collection.clone().unwrap_or_default();
+        page.ia_collection = collection.clone();
+        let wants_panel =
+            query.item.is_some() || query.error.is_some() || query.enqueued.is_some();
+        if let (Some(app), true) = (app_ref, wants_panel) {
+            let item = query.item.as_deref().unwrap_or_default().trim();
+            let files = query.files.clone().unwrap_or_default();
+            let mut view = IaPanel {
+                identifier: item.to_string(),
+                collection: collection.clone(),
+                enqueued: query.enqueued.clone(),
+                error: query.error.clone(),
+                ..IaPanel::default()
+            };
+            if !item.is_empty() {
+                match IaService::from_ingest(app.ingest.clone()) {
+                    Ok(service) => {
+                        let request = ItemRequest {
+                            identifier: item.to_string(),
+                            file_globs: files
+                                .split(',')
+                                .map(str::trim)
+                                .filter(|part| !part.is_empty())
+                                .map(str::to_string)
+                                .collect(),
+                            collection: (!collection.trim().is_empty())
+                                .then_some(collection.clone()),
+                            tags: Vec::new(),
+                        };
+                        match service.plan(&request).await {
+                            Ok(plan) => {
+                                view.title = plan.title;
+                                view.file_count = plan.file_count;
+                                view.total_bytes = crate::view::format_bytes(
+                                    i64::try_from(plan.total_bytes).unwrap_or(i64::MAX),
+                                );
+                                view.skipped = plan.skipped;
+                                view.files = plan
+                                    .files
+                                    .into_iter()
+                                    .map(|file| IaFileView {
+                                        name: file.name,
+                                        size: crate::view::format_bytes(
+                                            i64::try_from(file.size).unwrap_or(i64::MAX),
+                                        ),
+                                        checksum: file.checksum,
+                                    })
+                                    .collect();
+                            }
+                            Err(err) => view.error = Some(err.to_string()),
+                        }
+                    }
+                    Err(err) => view.error = Some(err.to_string()),
+                }
+            }
+            page.ia_panel = Some(view);
+        }
+    }
+    render_ingest(page, StatusCode::OK)
+}
+
+async fn ingest_ia_redirect(RawQuery(query): RawQuery) -> Response {
+    source_redirect("ia", query)
+}
+
+async fn ingest_warc_redirect(RawQuery(query): RawQuery) -> Response {
+    source_redirect("warc", query)
+}
+
+async fn ingest_folder_redirect() -> Response {
+    source_redirect("files", None)
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -4262,13 +4292,14 @@ async fn ingest_enqueue(
 ) -> Response {
     let identifier = form.item.trim().to_string();
     if identifier.is_empty() {
-        return Redirect::to("/ingest/ia?error=An+identifier+is+required").into_response();
+        return Redirect::to("/ingest?source=ia&error=An+identifier+is+required").into_response();
     }
     let Some(app) = app.map(|Extension(app)| app) else {
-        return Redirect::to("/ingest/ia?error=The+job+queue+is+not+attached").into_response();
+        return Redirect::to("/ingest?source=ia&error=The+job+queue+is+not+attached")
+            .into_response();
     };
     let Some(queue) = &app.jobs else {
-        return Redirect::to("/ingest/ia?error=The+job+queue+is+not+running").into_response();
+        return Redirect::to("/ingest?source=ia&error=The+job+queue+is+not+running").into_response();
     };
     let request = ItemRequest {
         identifier: identifier.clone(),
@@ -4291,8 +4322,11 @@ async fn ingest_enqueue(
     let payload = match serde_json::to_value(&request) {
         Ok(payload) => payload,
         Err(err) => {
-            return Redirect::to(&format!("/ingest/ia?error={}", urlencode(&err.to_string())))
-                .into_response();
+            return Redirect::to(&format!(
+                "/ingest?source=ia&error={}",
+                urlencode(&err.to_string())
+            ))
+            .into_response();
         }
     };
     match queue
@@ -4300,15 +4334,18 @@ async fn ingest_enqueue(
         .await
     {
         Ok(job) => Redirect::to(&format!(
-            "/ingest/ia?item={}&collection={}&files={}&enqueued={}",
+            "/ingest?source=ia&item={}&collection={}&files={}&enqueued={}",
             urlencode(&identifier),
             urlencode(&form.collection),
             urlencode(&form.files),
             urlencode(&job)
         ))
         .into_response(),
-        Err(err) => Redirect::to(&format!("/ingest/ia?error={}", urlencode(&err.to_string())))
-            .into_response(),
+        Err(err) => Redirect::to(&format!(
+            "/ingest?source=ia&error={}",
+            urlencode(&err.to_string())
+        ))
+        .into_response(),
     }
 }
 
@@ -4316,9 +4353,11 @@ async fn ingest_enqueue(
 const WARC_UPLOAD_CAP: u64 = 8 * 1024 * 1024 * 1024;
 
 #[allow(clippy::too_many_arguments)]
-fn warc_page(
+async fn render_warc_source(
     theme: &'static str,
-    enabled: bool,
+    app: Option<&Arc<AppState>>,
+    access: Access,
+    is_admin: bool,
     status: StatusCode,
     filename: String,
     collection: String,
@@ -4326,36 +4365,13 @@ fn warc_page(
     result: Option<WarcResultView>,
     error: Option<String>,
 ) -> Response {
-    let mut response = render(IngestWarcTmpl {
-        theme,
-        nav: "ingest",
-        active: "warc",
-        torrents_enabled: enabled,
-        filename,
-        collection,
-        tags,
-        result,
-        error,
-    });
-    *response.status_mut() = status;
-    response
-}
-
-async fn ingest_warc_page(
-    Extension(Theme(theme)): Extension<Theme>,
-    app: Option<Extension<Arc<AppState>>>,
-) -> Response {
-    let enabled = torrents_enabled(app.as_ref().map(|Extension(app)| app)).await;
-    warc_page(
-        theme,
-        enabled,
-        StatusCode::OK,
-        String::new(),
-        String::new(),
-        String::new(),
-        None,
-        None,
-    )
+    let mut page = base_ingest_tmpl(theme, "warc", app, access, is_admin).await;
+    page.warc_filename = filename;
+    page.warc_collection = collection;
+    page.warc_tags = tags;
+    page.warc_result = result;
+    page.warc_error = error;
+    render_ingest(page, status)
 }
 
 async fn read_head(path: &FsPath, bytes: usize) -> std::io::Result<Vec<u8>> {
@@ -4424,21 +4440,27 @@ async fn import_staged_warc(
 async fn ingest_warc_upload(
     Extension(Theme(theme)): Extension<Theme>,
     app: Option<Extension<Arc<AppState>>>,
+    Viewer(access): Viewer,
+    Caller(principal): Caller,
     mut multipart: Multipart,
 ) -> Response {
-    let Some(Extension(app)) = app else {
-        return warc_page(
+    let is_admin = principal.is_admin();
+    let app = app.map(|Extension(app)| app);
+    let Some(app) = app else {
+        return render_warc_source(
             theme,
-            false,
+            None,
+            access,
+            is_admin,
             StatusCode::SERVICE_UNAVAILABLE,
             String::new(),
             String::new(),
             String::new(),
             None,
             Some("No archive service is attached to this UI shard.".to_string()),
-        );
+        )
+        .await;
     };
-    let enabled = torrents_enabled(Some(&app)).await;
     let directory = app.data_dir.join("tmp").join("warc");
     let limit = app
         .ingest
@@ -4461,16 +4483,19 @@ async fn ingest_warc_upload(
                 if let Some(staged) = staged.as_ref() {
                     let _ = tokio::fs::remove_file(&staged.path).await;
                 }
-                return warc_page(
+                return render_warc_source(
                     theme,
-                    enabled,
+                    Some(&app),
+                    access,
+                    is_admin,
                     StatusCode::BAD_REQUEST,
                     filename,
                     collection,
                     tags_input,
                     None,
                     Some(format!("malformed multipart body: {err}")),
-                );
+                )
+                .await;
             }
         };
         let name = field.name().unwrap_or_default().to_string();
@@ -4483,16 +4508,19 @@ async fn ingest_warc_upload(
                             if let Some(staged) = staged.as_ref() {
                                 let _ = tokio::fs::remove_file(&staged.path).await;
                             }
-                            return warc_page(
+                            return render_warc_source(
                                 theme,
-                                enabled,
+                                Some(&app),
+                                access,
+                                is_admin,
                                 err.status,
                                 String::new(),
                                 collection,
                                 tags_input,
                                 None,
                                 Some(err.message),
-                            );
+                            )
+                            .await;
                         }
                     };
                 if let Some(old) = staged.replace(next) {
@@ -4508,16 +4536,19 @@ async fn ingest_warc_upload(
     }
 
     let Some(staged) = staged else {
-        return warc_page(
+        return render_warc_source(
             theme,
-            enabled,
+            Some(&app),
+            access,
+            is_admin,
             StatusCode::BAD_REQUEST,
             String::new(),
             collection,
             tags_input,
             None,
             Some("choose a .warc or .warc.gz file to upload".to_string()),
-        );
+        )
+        .await;
     };
     let tags: Vec<String> = tags_input
         .split(',')
@@ -4530,33 +4561,43 @@ async fn ingest_warc_upload(
     let _ = tokio::fs::remove_file(&staged.path).await;
 
     match outcome {
-        Ok(report) => warc_page(
-            theme,
-            enabled,
-            StatusCode::OK,
-            staged.filename.clone(),
-            collection.clone(),
-            tags_input.clone(),
-            Some(WarcResultView {
-                filename: report.filename,
-                item_id: report.item_id,
-                records: report.records,
-                responses: report.responses,
+        Ok(report) => {
+            render_warc_source(
+                theme,
+                Some(&app),
+                access,
+                is_admin,
+                StatusCode::OK,
+                staged.filename.clone(),
+                collection.clone(),
+                tags_input.clone(),
+                Some(WarcResultView {
+                    filename: report.filename,
+                    item_id: report.item_id,
+                    records: report.records,
+                    responses: report.responses,
+                    collection,
+                    tags: tags_input,
+                }),
+                None,
+            )
+            .await
+        }
+        Err(err) => {
+            render_warc_source(
+                theme,
+                Some(&app),
+                access,
+                is_admin,
+                err.status,
+                staged.filename,
                 collection,
-                tags: tags_input,
-            }),
-            None,
-        ),
-        Err(err) => warc_page(
-            theme,
-            enabled,
-            err.status,
-            staged.filename,
-            collection,
-            tags_input,
-            None,
-            Some(err.message),
-        ),
+                tags_input,
+                None,
+                Some(err.message),
+            )
+            .await
+        }
     }
 }
 
@@ -4583,58 +4624,44 @@ async fn ingest_files_redirect() -> Response {
     Redirect::to("/upload").into_response()
 }
 
-async fn ingest_folder(
-    Extension(Theme(theme)): Extension<Theme>,
-    app: Option<Extension<Arc<AppState>>>,
-) -> Response {
-    let enabled = torrents_enabled(app.as_ref().map(|Extension(app)| app)).await;
-    render(IngestFolderTmpl {
-        theme,
-        nav: "ingest",
-        active: "folder",
-        torrents_enabled: enabled,
-    })
-}
-
-fn torrent_page(
+#[allow(clippy::too_many_arguments)]
+async fn render_torrent_source(
     theme: &'static str,
+    app: Option<&Arc<AppState>>,
+    access: Access,
+    is_admin: bool,
     status: StatusCode,
     magnet: String,
     identifier: String,
     error: Option<String>,
 ) -> Response {
-    let mut response = render(IngestTorrentTmpl {
-        theme,
-        nav: "ingest",
-        active: "torrent",
-        torrents_enabled: true,
-        magnet,
-        identifier,
-        error,
-    });
-    *response.status_mut() = status;
-    response
+    let mut page = base_ingest_tmpl(theme, "torrent", app, access, is_admin).await;
+    page.torrent_magnet = magnet;
+    page.torrent_identifier = identifier;
+    page.torrent_error = error;
+    render_ingest(page, status)
 }
 
-async fn ingest_torrent_page(
-    Extension(Theme(theme)): Extension<Theme>,
-    app: Option<Extension<Arc<AppState>>>,
-) -> Response {
+async fn ingest_torrent_page(app: Option<Extension<Arc<AppState>>>) -> Response {
     let Some(Extension(app)) = app else {
         return Redirect::to("/setup/torrents").into_response();
     };
     if !torrents_enabled(Some(&app)).await {
         return Redirect::to("/setup/torrents").into_response();
     }
-    torrent_page(theme, StatusCode::OK, String::new(), String::new(), None)
+    source_redirect("torrent", None)
 }
 
 async fn ingest_torrent_upload(
     Extension(Theme(theme)): Extension<Theme>,
     app: Option<Extension<Arc<AppState>>>,
+    Viewer(access): Viewer,
+    Caller(principal): Caller,
     mut multipart: Multipart,
 ) -> Response {
-    let Some(Extension(app)) = app else {
+    let is_admin = principal.is_admin();
+    let app = app.map(|Extension(app)| app);
+    let Some(app) = app else {
         return Redirect::to("/setup/torrents").into_response();
     };
     if !torrents_enabled(Some(&app)).await {
@@ -4647,13 +4674,17 @@ async fn ingest_torrent_upload(
     while let Some(field) = match multipart.next_field().await {
         Ok(field) => field,
         Err(err) => {
-            return torrent_page(
+            return render_torrent_source(
                 theme,
+                Some(&app),
+                access,
+                is_admin,
                 StatusCode::BAD_REQUEST,
                 magnet,
                 identifier,
                 Some(format!("malformed multipart body: {err}")),
-            );
+            )
+            .await;
         }
     } {
         let name = field.name().unwrap_or_default().to_string();
@@ -4664,8 +4695,11 @@ async fn ingest_torrent_upload(
                 let filename = field.file_name().unwrap_or("upload.torrent").to_string();
                 match field.bytes().await {
                     Ok(bytes) if bytes.len() > MAX_TORRENT_BYTES => {
-                        return torrent_page(
+                        return render_torrent_source(
                             theme,
+                            Some(&app),
+                            access,
+                            is_admin,
                             StatusCode::PAYLOAD_TOO_LARGE,
                             magnet,
                             identifier,
@@ -4673,18 +4707,23 @@ async fn ingest_torrent_upload(
                                 ".torrent metadata must be at most {} bytes",
                                 MAX_TORRENT_BYTES
                             )),
-                        );
+                        )
+                        .await;
                     }
                     Ok(bytes) if bytes.is_empty() => {}
                     Ok(bytes) => torrent = Some((filename, bytes.to_vec())),
                     Err(err) => {
-                        return torrent_page(
+                        return render_torrent_source(
                             theme,
+                            Some(&app),
+                            access,
+                            is_admin,
                             StatusCode::BAD_REQUEST,
                             magnet,
                             identifier,
                             Some(format!("could not read the .torrent file: {err}")),
-                        );
+                        )
+                        .await;
                     }
                 }
             }
@@ -4704,24 +4743,34 @@ async fn ingest_torrent_upload(
     } else if !identifier.trim().is_empty() {
         service.add_ia(identifier.trim()).await
     } else {
-        return torrent_page(
+        return render_torrent_source(
             theme,
+            Some(&app),
+            access,
+            is_admin,
             StatusCode::BAD_REQUEST,
             magnet,
             identifier,
             Some("enter a magnet link, an IA identifier, or choose a .torrent file".to_string()),
-        );
+        )
+        .await;
     };
 
     match result {
         Ok(result) => Redirect::to(&format!("/torrents/{}", result.info_hash)).into_response(),
-        Err(err) => torrent_page(
-            theme,
-            StatusCode::UNPROCESSABLE_ENTITY,
-            magnet,
-            identifier,
-            Some(err.to_string()),
-        ),
+        Err(err) => {
+            render_torrent_source(
+                theme,
+                Some(&app),
+                access,
+                is_admin,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                magnet,
+                identifier,
+                Some(err.to_string()),
+            )
+            .await
+        }
     }
 }
 

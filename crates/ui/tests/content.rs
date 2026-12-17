@@ -238,9 +238,9 @@ async fn assert_links_resolve(html: &str, path: &str) {
 const ROUTES: &[&str] = &[
     "/git",
     "/ingest",
-    "/ingest/ia",
-    "/ingest/warc",
-    "/ingest/folder",
+    "/ingest?source=files",
+    "/ingest?source=warc",
+    "/ingest?source=ia",
 ];
 
 #[tokio::test]
@@ -262,46 +262,43 @@ async fn every_route_renders_with_chrome() {
 }
 
 #[tokio::test]
-async fn ingest_overview_has_cards_but_no_ingest_form() {
+async fn ingest_page_has_source_tabs_and_one_form() {
     let (status, html, _) = get("/ingest").await;
     assert_eq!(status, StatusCode::OK);
-    assert!(
-        !html.contains("action=\"/ingest"),
-        "the overview must not post an ingest form: {html}"
-    );
-    assert!(
-        !html.contains("enctype=\"multipart/form-data\""),
-        "the overview must not contain an upload form"
-    );
     for href in [
-        "/ingest/ia",
-        "/ingest/warc",
-        "/ingest/folder",
+        "/ingest?source=files",
+        "/ingest?source=warc",
+        "/ingest?source=ia",
     ] {
         assert!(html.contains(&format!("href=\"{href}\"")), "missing {href}");
     }
     assert!(
-        !html.contains("/ingest/torrent"),
+        !html.contains("/ingest/torrent") && !html.contains("source=torrent"),
         "a disabled torrent tab must not be advertised"
     );
-    assert!(html.contains("Internet Archive"));
-    assert!(html.contains("WARC file"));
-    assert!(html.contains("Folder on disk"));
+    assert!(html.contains("action=\"/upload\""), "files tab embeds upload form");
+    assert!(html.contains("enctype=\"multipart/form-data\""));
+    assert!(html.contains("localwayback import dir &lt;path&gt;"));
+    assert!(!html.contains("Folder on disk</a>"));
+
+    let (status, html, _) = get("/ingest?source=torrent").await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
 }
 
 #[tokio::test]
-async fn each_ingest_tab_has_its_own_form() {
+async fn each_ingest_source_has_its_own_form() {
     let cases = [
-        ("/ingest/ia", "action=\"/ingest/ia\""),
-        ("/ingest/warc", "action=\"/ingest/warc\""),
+        ("/ingest?source=ia", "action=\"/ingest/ia\""),
+        ("/ingest?source=warc", "action=\"/ingest/warc\""),
     ];
     for (path, needle) in cases {
         let (status, html, _) = get(path).await;
         assert_eq!(status, StatusCode::OK, "{path}");
         assert!(html.contains(needle), "{path}: missing own form");
+        assert!(html.contains("localwayback import dir &lt;path&gt;"));
     }
 
-    let (status, html, _) = get("/ingest/warc").await;
+    let (status, html, _) = get("/ingest?source=warc").await;
     assert_eq!(status, StatusCode::OK);
     assert!(
         html.contains("enctype=\"multipart/form-data\""),
@@ -311,11 +308,20 @@ async fn each_ingest_tab_has_its_own_form() {
         html.contains("type=\"file\""),
         "WARC form needs a file input"
     );
+}
 
-    let (status, html, _) = get("/ingest/folder").await;
-    assert_eq!(status, StatusCode::OK);
-    assert!(!html.contains("action=\"/ingest"), "folder is CLI-only");
-    assert!(html.contains("localwayback import dir"));
+#[tokio::test]
+async fn old_ingest_urls_redirect_to_the_new_page() {
+    for (path, target) in [
+        ("/ingest/files", "/upload"),
+        ("/ingest/folder", "/ingest?source=files"),
+        ("/ingest/ia", "/ingest?source=ia"),
+        ("/ingest/warc", "/ingest?source=warc"),
+    ] {
+        let (status, _, headers) = get(path).await;
+        assert_eq!(status, StatusCode::SEE_OTHER, "{path}");
+        assert_eq!(headers.get(header::LOCATION).unwrap(), target, "{path}");
+    }
 }
 
 #[tokio::test]
@@ -323,6 +329,7 @@ async fn torrent_tab_is_hidden_when_torrents_are_disabled() {
     let (status, html, _) = get("/ingest").await;
     assert_eq!(status, StatusCode::OK);
     assert!(!html.contains("/ingest/torrent"));
+    assert!(!html.contains("source=torrent"));
 
     let (status, _, headers) = get("/ingest/torrent").await;
     assert_eq!(status, StatusCode::SEE_OTHER);
