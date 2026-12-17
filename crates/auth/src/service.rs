@@ -114,6 +114,12 @@ impl AuthService {
         &self.pool
     }
 
+    /// Share the login limiter with other password checks, such as the
+    /// account page's current-password confirmation.
+    pub fn allow_attempt(&self, ip: Option<IpAddr>) -> bool {
+        self.limiter.allow(ip)
+    }
+
     /// Authenticate a username and password. Always takes at least
     /// [`MIN_LOGIN_RESPONSE`] and applies the per-IP attempt limiter.
     pub async fn login(

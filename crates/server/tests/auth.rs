@@ -17,6 +17,9 @@ use tempfile::TempDir;
 use tower::ServiceExt;
 
 const PASSWORD: &str = "correct horse battery";
+const NEW_PASSWORD: &str = "new correct horse battery";
+const TOKEN_PREFIX: &str = "lwb_";
+const TOKEN_LEN: usize = 68;
 
 struct Fixture {
     _dir: TempDir,
@@ -25,6 +28,10 @@ struct Fixture {
 }
 
 async fn fixture() -> Fixture {
+    fixture_with_auth(true).await
+}
+
+async fn fixture_with_auth(auth_enabled: bool) -> Fixture {
     let dir = tempfile::tempdir().expect("tempdir");
     let pool = db::connect(&DatabaseConfig {
         url: format!("sqlite://{}", dir.path().join("test.db").display()),
@@ -35,7 +42,7 @@ async fn fixture() -> Fixture {
     db::migrate(&pool).await.expect("migrate");
 
     let mut config = Config::default();
-    config.auth.enabled = true;
+    config.auth.enabled = auth_enabled;
     config.server.bind = "127.0.0.1:8420".to_string();
     config.server.base_url = "http://127.0.0.1:8420".to_string();
     config.storage.data_dir = dir.path().join("data");
@@ -521,15 +528,13 @@ async fn account_page_requires_login_and_renders_header_menu() {
 #[tokio::test]
 async fn account_password_tokens_and_sessions() {
     let fixture = fixture().await;
-    add_user(&fixture.state, "alice", "uploader").await;
+    let alice = add_user(&fixture.state, "alice", "uploader").await;
+    let bob = add_user(&fixture.state, "bob", "uploader").await;
 
     let (_, first_body, first_cookie) = login(&fixture.app, "alice").await;
     let first_csrf = first_body["csrf_token"].as_str().expect("csrf").to_string();
-    let (_, second_body, second_cookie) = login(&fixture.app, "alice").await;
-    let second_csrf = second_body["csrf_token"]
-        .as_str()
-        .expect("csrf")
-        .to_string();
+    let (_, _, second_cookie) = login(&fixture.app, "alice").await;
+    let (_, _, bob_cookie) = login(&fixture.app, "bob").await;
     assert_ne!(first_cookie, second_cookie);
 
     let response = request(
@@ -571,6 +576,19 @@ async fn account_password_tokens_and_sessions() {
     )
     .await;
     assert_eq!(response.status(), StatusCode::OK);
+    let response = request(
+        &fixture.app,
+        "GET",
+        "/api/v1/auth/me",
+        None,
+        &[(header::COOKIE.as_str(), bob_cookie)],
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    // Another alice session is killed when the password changes, while this
+    // session stays signed in.
+    let (_, _, third_cookie) = login(&fixture.app, "alice").await;
 
     // Wrong current password is rejected; the correct one changes the hash.
     let response = form_post(
@@ -596,35 +614,81 @@ async fn account_password_tokens_and_sessions() {
     )
     .await;
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
-    let body = json!({"username": "alice", "password": "new correct horse battery"}).to_string();
     let response = request(
         &fixture.app,
-        "POST",
-        "/api/v1/auth/login",
-        Some(Body::from(body)),
-        &[(
-            header::CONTENT_TYPE.as_str(),
-            "application/json".to_string(),
-        )],
+        "GET",
+        "/api/v1/auth/me",
+        None,
+        &[(header::COOKIE.as_str(), third_cookie)],
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    let response = request(
+        &fixture.app,
+        "GET",
+        "/api/v1/auth/me",
+        None,
+        &[(header::COOKIE.as_str(), first_cookie.clone())],
     )
     .await;
     assert_eq!(response.status(), StatusCode::OK);
 
+    let login_with = |password: &'static str| {
+        let body = json!({"username": "alice", "password": password}).to_string();
+        let app = fixture.app.clone();
+        async move {
+            request(
+                &app,
+                "POST",
+                "/api/v1/auth/login",
+                Some(Body::from(body)),
+                &[(
+                    header::CONTENT_TYPE.as_str(),
+                    "application/json".to_string(),
+                )],
+            )
+            .await
+        }
+    };
+    assert_eq!(
+        login_with(PASSWORD).await.status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(login_with(NEW_PASSWORD).await.status(), StatusCode::OK);
+
+    let password_audits: i64 = localwayback_core::db::query_scalar(
+        "SELECT COUNT(*) FROM audit_log WHERE action = 'user.password' AND actor = 'alice' AND target_id = ?",
+    )
+    .bind(&alice)
+    .fetch_one(&fixture.state.pool)
+    .await
+    .expect("audit count");
+    assert_eq!(password_audits, 1);
+    let detail: String = localwayback_core::db::query_scalar(
+        "SELECT detail_json FROM audit_log WHERE action = 'user.password' AND actor = 'alice'",
+    )
+    .fetch_one(&fixture.state.pool)
+    .await
+    .expect("audit detail");
+    assert!(!detail.contains(NEW_PASSWORD), "{detail}");
+    assert!(!detail.contains(PASSWORD), "{detail}");
+
     // Minting a token shows the secret once; it works as a bearer token and
-    // revoking it from the account page invalidates it.
+    // revoking it from the account page invalidates it. Unknown scope fields
+    // are ignored, so self-service cannot mint an admin scope.
     let response = form_post(
         &fixture.app,
         "/account/tokens",
         &first_cookie,
         &first_csrf,
-        "name=backup&scope_read=1&scope_write=1",
+        "name=backup&scope_read=1&scope_write=1&scope_admin=1&scopes=admin&expires=30d",
     )
     .await;
     assert_eq!(response.status(), StatusCode::OK);
     let html = response_text(response).await;
-    let start = html.find("lwb_").expect("raw token is shown once");
-    let token: String = html[start..].chars().take(68).collect();
-    assert_eq!(token.len(), 68, "{html}");
+    let start = html.find(TOKEN_PREFIX).expect("raw token is shown once");
+    let token: String = html[start..].chars().take(TOKEN_LEN).collect();
+    assert_eq!(token.len(), TOKEN_LEN, "{html}");
     let response = request(
         &fixture.app,
         "GET",
@@ -635,12 +699,67 @@ async fn account_password_tokens_and_sessions() {
     .await;
     assert_eq!(response.status(), StatusCode::OK);
 
-    let token_id: String =
-        localwayback_core::db::query_scalar("SELECT id FROM api_tokens WHERE name = ?")
-            .bind("backup")
-            .fetch_one(&fixture.state.pool)
-            .await
-            .expect("token row");
+    let (token_id, scopes, expires_at): (String, String, Option<i64>) =
+        localwayback_core::db::query_as(
+            "SELECT id, scopes, expires_at FROM api_tokens WHERE name = ?",
+        )
+        .bind("backup")
+        .fetch_one(&fixture.state.pool)
+        .await
+        .expect("token row");
+    assert_eq!(scopes, "read,write");
+    assert!(!scopes.contains("admin"), "{scopes}");
+    let expires_at = expires_at.expect("30d expiry is stored");
+    assert!(expires_at > localwayback_core::ids::now_ms());
+
+    let create_audits: i64 = localwayback_core::db::query_scalar(
+        "SELECT COUNT(*) FROM audit_log WHERE action = 'user.token.create' AND actor = 'alice' AND target_id = ?",
+    )
+    .bind(&alice)
+    .fetch_one(&fixture.state.pool)
+    .await
+    .expect("audit count");
+    assert_eq!(create_audits, 1);
+
+    // Alice cannot revoke Bob's token.
+    let bob_token = localwayback_auth::create_token(
+        &fixture.state.pool,
+        &bob,
+        "bob-token",
+        &["read".to_string()],
+        None,
+    )
+    .await
+    .expect("bob token");
+    let response = form_post(
+        &fixture.app,
+        &format!("/account/tokens/{}/delete", bob_token.id),
+        &first_cookie,
+        &first_csrf,
+        "",
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert!(
+        response
+            .headers()
+            .get(header::LOCATION)
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|location| location.contains("error=token"))
+    );
+    let response = request(
+        &fixture.app,
+        "GET",
+        "/api/v1/auth/me",
+        None,
+        &[(
+            header::AUTHORIZATION.as_str(),
+            format!("Bearer {}", bob_token.token),
+        )],
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+
     let response = form_post(
         &fixture.app,
         &format!("/account/tokens/{token_id}/delete"),
@@ -659,5 +778,175 @@ async fn account_password_tokens_and_sessions() {
     )
     .await;
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
-    let _ = second_csrf;
+    let revoke_audits: i64 = localwayback_core::db::query_scalar(
+        "SELECT COUNT(*) FROM audit_log WHERE action = 'user.token.revoke' AND actor = 'alice' AND target_id = ?",
+    )
+    .bind(&alice)
+    .fetch_one(&fixture.state.pool)
+    .await
+    .expect("audit count");
+    assert_eq!(revoke_audits, 1);
+}
+
+#[tokio::test]
+async fn account_mutations_require_csrf() {
+    let fixture = fixture().await;
+    add_user(&fixture.state, "alice", "uploader").await;
+    let (_, _, cookie) = login(&fixture.app, "alice").await;
+
+    for (path, body) in [
+        ("/account/tokens", "name=x"),
+        (
+            "/account/password",
+            "current_password=a&new_password=b&confirm_password=b",
+        ),
+        ("/account/tokens/t1/delete", ""),
+        ("/account/sessions/logout-others", ""),
+    ] {
+        let response = request(
+            &fixture.app,
+            "POST",
+            path,
+            Some(Body::from(body.to_string())),
+            &[
+                (header::COOKIE.as_str(), cookie.clone()),
+                (
+                    header::CONTENT_TYPE.as_str(),
+                    "application/x-www-form-urlencoded".to_string(),
+                ),
+            ],
+        )
+        .await;
+        assert_eq!(
+            response.status(),
+            StatusCode::FORBIDDEN,
+            "{path} without csrf"
+        );
+    }
+    let response = request(
+        &fixture.app,
+        "POST",
+        "/account/tokens",
+        Some(Body::from("csrf_token=wrong&name=x")),
+        &[
+            (header::COOKIE.as_str(), cookie),
+            (
+                header::CONTENT_TYPE.as_str(),
+                "application/x-www-form-urlencoded".to_string(),
+            ),
+        ],
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    let tokens: i64 = localwayback_core::db::query_scalar("SELECT COUNT(*) FROM api_tokens")
+        .fetch_one(&fixture.state.pool)
+        .await
+        .expect("count");
+    assert_eq!(tokens, 0);
+}
+
+#[tokio::test]
+async fn account_posts_are_inert_when_auth_is_disabled() {
+    let fixture = fixture_with_auth(false).await;
+    let alice = add_user(&fixture.state, "alice", "uploader").await;
+    let before = users::get_by_username(&fixture.state.pool, "alice")
+        .await
+        .expect("query")
+        .expect("user")
+        .password_hash
+        .expect("hash");
+
+    let token = localwayback_auth::create_token(
+        &fixture.state.pool,
+        &alice,
+        "local",
+        &["read".to_string()],
+        None,
+    )
+    .await
+    .expect("token");
+    let _ = localwayback_auth::create_session(
+        &fixture.state.pool,
+        &alice,
+        fixture.state.auth.idle_duration(),
+        fixture.state.auth.absolute_duration(),
+        None,
+        None,
+    )
+    .await
+    .expect("session one");
+    let _ = localwayback_auth::create_session(
+        &fixture.state.pool,
+        &alice,
+        fixture.state.auth.idle_duration(),
+        fixture.state.auth.absolute_duration(),
+        None,
+        None,
+    )
+    .await
+    .expect("session two");
+
+    for (path, body) in [
+        (
+            "/account/password",
+            "current_password=wrong&new_password=chosen+long+password&confirm_password=chosen+long+password",
+        ),
+        ("/account/tokens", "name=new-token&scope_write=1"),
+        (&format!("/account/tokens/{}/delete", token.id), ""),
+        ("/account/sessions/logout-others", ""),
+    ] {
+        let response = request(
+            &fixture.app,
+            "POST",
+            path,
+            Some(Body::from(body.to_string())),
+            &[(
+                header::CONTENT_TYPE.as_str(),
+                "application/x-www-form-urlencoded".to_string(),
+            )],
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::SEE_OTHER, "{path}");
+    }
+
+    let after = users::get_by_username(&fixture.state.pool, "alice")
+        .await
+        .expect("query")
+        .expect("user")
+        .password_hash
+        .expect("hash");
+    assert_eq!(before, after, "disabled auth must not change passwords");
+    let tokens: i64 =
+        localwayback_core::db::query_scalar("SELECT COUNT(*) FROM api_tokens WHERE id = ?")
+            .bind(&token.id)
+            .fetch_one(&fixture.state.pool)
+            .await
+            .expect("count");
+    assert_eq!(tokens, 1, "disabled auth must not create or revoke tokens");
+    let sessions: i64 =
+        localwayback_core::db::query_scalar("SELECT COUNT(*) FROM sessions WHERE user_id = ?")
+            .bind(&alice)
+            .fetch_one(&fixture.state.pool)
+            .await
+            .expect("count");
+    assert_eq!(sessions, 2, "disabled auth must not revoke sessions");
+
+    let response = request(&fixture.app, "GET", "/preferences", None, &[]).await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        response
+            .headers()
+            .get(header::LOCATION)
+            .and_then(|value| value.to_str().ok()),
+        Some("/account")
+    );
+    let response = request(
+        &fixture.app,
+        "POST",
+        "/preferences",
+        Some(Body::from("")),
+        &[],
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
 }

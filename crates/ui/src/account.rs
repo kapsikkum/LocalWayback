@@ -9,20 +9,49 @@ use std::sync::Arc;
 use askama::Template;
 use axum::Form;
 use axum::Router;
-use axum::extract::{Extension, Path, Query, State};
+use axum::extract::{Extension, FromRef, Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
+use localwayback_admin::{AdminError, AdminState};
 use localwayback_app::AppState;
-use localwayback_auth::{AuthPrincipal, MIN_PASSWORD_LENGTH, SessionSummary, list_sessions};
+use localwayback_auth::{
+    AuthPrincipal, MIN_PASSWORD_LENGTH, PeerAddr, SessionSummary, list_sessions,
+};
 use localwayback_core::repos::users;
 use serde::Deserialize;
 
 use crate::view::format_datetime;
 use crate::web::theme;
 
+#[derive(Clone)]
+struct AccountState {
+    app: Arc<AppState>,
+    admin: Arc<AdminState>,
+}
+
+impl FromRef<AccountState> for Arc<AppState> {
+    fn from_ref(state: &AccountState) -> Self {
+        state.app.clone()
+    }
+}
+
+impl FromRef<AccountState> for Arc<AdminState> {
+    fn from_ref(state: &AccountState) -> Self {
+        state.admin.clone()
+    }
+}
+
 /// The account, preferences redirect, and self-service mutations.
 pub fn router(state: Arc<AppState>) -> Router {
+    let admin = AdminState::new(
+        state.pool.clone(),
+        state.jobs.clone(),
+        Some(state.router.clone()),
+    )
+    .with_enabled(state.auth.enabled())
+    .with_config(state.config.clone());
+    let shared = AccountState { app: state, admin };
     Router::new()
         .route("/account", get(account))
         .route("/account/theme", post(save_theme))
@@ -37,12 +66,13 @@ pub fn router(state: Arc<AppState>) -> Router {
             "/preferences",
             get(preferences_redirect).post(preferences_redirect),
         )
-        .with_state(state)
+        .with_state(shared)
 }
 
 #[derive(Debug, Default, Deserialize)]
 struct AccountQuery {
     ok: Option<String>,
+    error: Option<String>,
     theme: Option<String>,
 }
 
@@ -65,6 +95,8 @@ struct TokenForm {
     scope_read: Option<String>,
     #[serde(default)]
     scope_write: Option<String>,
+    #[serde(default)]
+    expires: Option<String>,
 }
 
 #[derive(Template)]
@@ -145,9 +177,16 @@ fn deny(state: &AppState, headers: &HeaderMap) -> Response {
 
 fn flash_message(code: Option<&str>) -> Option<String> {
     match code {
-        Some("password") => Some("Password changed.".to_string()),
+        Some("password") => Some("Password changed. Other sessions were logged out.".to_string()),
         Some("token") => Some("API token revoked.".to_string()),
         Some("sessions") => Some("Other sessions have been logged out.".to_string()),
+        _ => None,
+    }
+}
+
+fn flash_error(code: Option<&str>) -> Option<String> {
+    match code {
+        Some("token") => Some("That API token was not found for this account.".to_string()),
         _ => None,
     }
 }
@@ -166,7 +205,7 @@ async fn account(
         query.theme.as_deref(),
         StatusCode::OK,
         flash_message(query.ok.as_deref()),
-        None,
+        flash_error(query.error.as_deref()),
         None,
     )
     .await
@@ -291,12 +330,22 @@ async fn error_page(
     principal: Option<&AuthPrincipal>,
     message: impl Into<String>,
 ) -> Response {
+    error_page_status(state, headers, principal, StatusCode::BAD_REQUEST, message).await
+}
+
+async fn error_page_status(
+    state: &AppState,
+    headers: &HeaderMap,
+    principal: Option<&AuthPrincipal>,
+    status: StatusCode,
+    message: impl Into<String>,
+) -> Response {
     render_account(
         state,
         headers,
         principal,
         None,
-        StatusCode::BAD_REQUEST,
+        status,
         None,
         Some(message.into()),
         None,
@@ -332,7 +381,9 @@ async fn save_theme(State(state): State<Arc<AppState>>, Form(form): Form<ThemeFo
 
 async fn change_password(
     State(state): State<Arc<AppState>>,
+    State(admin): State<Arc<AdminState>>,
     headers: HeaderMap,
+    peer: Option<Extension<PeerAddr>>,
     principal: Option<Extension<AuthPrincipal>>,
     Form(form): Form<PasswordForm>,
 ) -> Response {
@@ -383,6 +434,17 @@ async fn change_password(
         )
         .await;
     }
+    let ip = peer.map(|Extension(PeerAddr(addr))| addr);
+    if !state.auth.allow_attempt(ip) {
+        return error_page_status(
+            &state,
+            &headers,
+            Some(principal),
+            StatusCode::TOO_MANY_REQUESTS,
+            "Too many attempts from this address. Wait a minute and try again.",
+        )
+        .await;
+    }
     let candidate = form.current_password.clone();
     let valid = tokio::task::spawn_blocking(move || {
         localwayback_auth::verify_password(&candidate, &stored)
@@ -413,11 +475,46 @@ async fn change_password(
         )
             .into_response();
     }
+    let revoked = match principal.session_id.as_deref() {
+        Some(session_id) => {
+            localwayback_auth::delete_other_sessions(&state.pool, user_id, session_id)
+                .await
+                .map(|_| ())
+        }
+        None => localwayback_auth::delete_sessions_for_user(&state.pool, user_id).await,
+    };
+    if let Err(err) = revoked {
+        tracing::error!(error = %err, "could not revoke sessions after password change");
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "account data unavailable\n",
+        )
+            .into_response();
+    }
+    let detail = serde_json::json!({"username": user.username, "sessions_revoked": true});
+    if let Err(err) = localwayback_admin::commands::audit_change_as(
+        &admin,
+        &principal.name,
+        "user.password",
+        "user",
+        user_id,
+        detail,
+    )
+    .await
+    {
+        tracing::error!(error = %err, "could not audit password change");
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "account data unavailable\n",
+        )
+            .into_response();
+    }
     Redirect::to("/account?ok=password").into_response()
 }
 
 async fn create_token(
     State(state): State<Arc<AppState>>,
+    State(admin): State<Arc<AdminState>>,
     headers: HeaderMap,
     principal: Option<Extension<AuthPrincipal>>,
     Form(form): Form<TokenForm>,
@@ -426,7 +523,7 @@ async fn create_token(
     let Some(principal) = signed_in(principal) else {
         return deny(&state, &headers);
     };
-    let Some(user_id) = principal.user_id.clone() else {
+    let Some(user_id) = principal.user_id.as_deref() else {
         return deny(&state, &headers);
     };
     let name = form.name.trim().to_string();
@@ -448,6 +545,21 @@ async fn create_token(
         )
         .await;
     }
+    let expires_in_days = match form.expires.as_deref() {
+        None | Some("") | Some("never") => None,
+        Some("30d") => Some(30),
+        Some("90d") => Some(90),
+        Some("1y") => Some(365),
+        Some(_) => {
+            return error_page(
+                &state,
+                &headers,
+                Some(principal),
+                "Expiry must be never, 30d, 90d or 1y.",
+            )
+            .await;
+        }
+    };
     let mut scopes = Vec::new();
     if form.scope_read.is_some() {
         scopes.push("read".to_string());
@@ -458,14 +570,18 @@ async fn create_token(
     if scopes.is_empty() {
         scopes.push("read".to_string());
     }
-    match state
-        .auth
-        .create_token(&user_id, &name, &scopes, None)
+    let request = localwayback_admin::users::NewToken {
+        name,
+        scopes,
+        expires_at: None,
+        expires_in_days,
+    };
+    match localwayback_admin::users::create_user_token(&admin, &principal.name, user_id, request)
         .await
     {
         Ok(created) => {
             let new_token = NewTokenView {
-                name,
+                name: created.name,
                 token: created.token,
                 scopes: created.scopes.join(", "),
             };
@@ -481,21 +597,41 @@ async fn create_token(
             )
             .await
         }
-        Err(err) => {
-            let message = match &err {
-                localwayback_auth::AuthError::InvalidInput(message) => message.clone(),
-                _ => {
-                    tracing::error!(error = %err, "could not create API token");
-                    "The token could not be created.".to_string()
-                }
-            };
-            error_page(&state, &headers, Some(principal), message).await
+        Err(err) => admin_error_page(&state, &headers, Some(principal), err).await,
+    }
+}
+
+fn admin_error_message(err: &AdminError) -> String {
+    match err {
+        AdminError::NotFound(message)
+        | AdminError::Invalid(message)
+        | AdminError::Conflict(message) => message.clone(),
+        AdminError::Disabled => "Account changes are disabled on this deployment.".to_string(),
+        _ => {
+            tracing::error!(error = %err, "account admin operation failed");
+            "The request could not be completed.".to_string()
         }
     }
 }
 
+async fn admin_error_page(
+    state: &AppState,
+    headers: &HeaderMap,
+    principal: Option<&AuthPrincipal>,
+    err: AdminError,
+) -> Response {
+    let status = match &err {
+        AdminError::NotFound(_) => StatusCode::NOT_FOUND,
+        AdminError::Disabled => StatusCode::FORBIDDEN,
+        _ => StatusCode::BAD_REQUEST,
+    };
+    let message = admin_error_message(&err);
+    error_page_status(state, headers, principal, status, message).await
+}
+
 async fn revoke_token(
     State(state): State<Arc<AppState>>,
+    State(admin): State<Arc<AdminState>>,
     headers: HeaderMap,
     principal: Option<Extension<AuthPrincipal>>,
     Path(id): Path<String>,
@@ -507,16 +643,12 @@ async fn revoke_token(
     let Some(user_id) = principal.user_id.as_deref() else {
         return deny(&state, &headers);
     };
-    match localwayback_auth::revoke_owned_token(&state.pool, user_id, &id).await {
-        Ok(_) => Redirect::to("/account?ok=token").into_response(),
-        Err(err) => {
-            tracing::error!(error = %err, "could not revoke API token");
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "account data unavailable\n",
-            )
-                .into_response()
-        }
+    match localwayback_admin::users::revoke_user_token(&admin, &principal.name, user_id, &id).await
+    {
+        Ok(true) => Redirect::to("/account?ok=token").into_response(),
+        Ok(false) => Redirect::to("/account?error=token").into_response(),
+        Err(AdminError::NotFound(_)) => Redirect::to("/account?error=token").into_response(),
+        Err(err) => admin_error_page(&state, &headers, Some(principal), err).await,
     }
 }
 

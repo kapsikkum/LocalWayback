@@ -155,6 +155,7 @@ pub async fn middleware(
     if is_mutation(&method)
         && path != "/api/v1/auth/login"
         && path != "/login"
+        && path != "/preferences"
         && principal.via == AuthVia::Session
     {
         let (mut request, submitted) = read_form_csrf(
@@ -289,14 +290,14 @@ fn need_for(path: &str, method: &Method) -> Need {
     if path.starts_with("/api/v1/auth/") {
         return Need::Auth;
     }
-    // Self-service account pages and the old preferences URL need a signed-in
-    // user; the theme cookie is still settable from /account/theme.
-    if path == "/account"
-        || path.starts_with("/account/")
-        || path == "/preferences"
-        || path.starts_with("/preferences/")
-    {
+    // Self-service account pages need a signed-in user; the theme cookie is
+    // still settable from /account/theme.
+    if path == "/account" || path.starts_with("/account/") {
         return Need::Auth;
+    }
+    // The old preferences URL is a bare redirect to /account.
+    if path == "/preferences" || path.starts_with("/preferences/") {
+        return Need::Public;
     }
     // Metrics can reveal storage topology and job counts; require an admin
     // session/token instead of leaving them world-readable on a public bind.
@@ -569,7 +570,7 @@ fn auth_head_fragment(principal: &AuthPrincipal, auth_enabled: bool) -> String {
             ""
         };
         format!(
-            "<details class=\"menu menu-user\"><summary class=\"head-user\" title=\"{role}\"><svg class=\"i\"><use href=\"#i-user\"/></svg><span class=\"who\">{name}</span><svg class=\"i\"><use href=\"#i-chev-d\"/></svg></summary><div class=\"menu-list\"><a href=\"/account\"><svg class=\"i\"><use href=\"#i-user\"/></svg>Account</a>{admin}<div class=\"sep\"></div><form method=\"post\" action=\"/logout\"><button type=\"submit\"><svg class=\"i\"><use href=\"#i-lock\"/></svg>Log out</button></form></div></details>"
+            "<details class=\"menu menu-user\"><summary class=\"head-user\" title=\"{role}\" aria-label=\"Account menu for {name}\"><svg class=\"i\"><use href=\"#i-user\"/></svg><span class=\"who\">{name}</span><svg class=\"i\" aria-hidden=\"true\"><use href=\"#i-chev-d\"/></svg></summary><div class=\"menu-list\"><a href=\"/account\"><svg class=\"i\"><use href=\"#i-user\"/></svg>Account</a>{admin}<div class=\"sep\"></div><form method=\"post\" action=\"/logout\"><button type=\"submit\"><svg class=\"i\"><use href=\"#i-lock\"/></svg>Log out</button></form></div></details>"
         )
     } else if auth_enabled {
         "<a class=\"head-user\" href=\"/login\"><svg class=\"i\"><use href=\"#i-lock\"/></svg><span class=\"who\">Log in</span></a>".to_string()
@@ -732,7 +733,7 @@ mod tests {
     }
 
     #[test]
-    fn account_and_preferences_need_an_authenticated_user() {
+    fn account_needs_an_authenticated_user_and_preferences_redirects() {
         for path in [
             "/account",
             "/account/theme",
@@ -740,11 +741,12 @@ mod tests {
             "/account/tokens",
             "/account/tokens/t1/delete",
             "/account/sessions/logout-others",
-            "/preferences",
         ] {
             assert_eq!(need_for(path, &Method::GET), Need::Auth, "{path} GET");
             assert_eq!(need_for(path, &Method::POST), Need::Auth, "{path} POST");
         }
+        assert_eq!(need_for("/preferences", &Method::GET), Need::Public);
+        assert_eq!(need_for("/preferences", &Method::POST), Need::Public);
         assert_eq!(need_for("/jobs", &Method::GET), Need::Admin);
         assert_eq!(need_for("/ingest", &Method::GET), Need::Write);
         for path in [

@@ -224,52 +224,15 @@ where
     type Rejection = std::convert::Infallible;
 
     async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
-        Ok(Self(resolve_theme(parts)))
-    }
-}
-
-fn query_theme(parts: &Parts) -> Option<&'static str> {
-    match Query::<ThemeQuery>::try_from_uri(&parts.uri) {
-        Ok(Query(query)) => match query.theme.as_deref() {
-            Some("dark") => Some("dark"),
-            Some("light") => Some("light"),
-            _ => None,
-        },
-        Err(_) => None,
-    }
-}
-
-fn cookie_theme(parts: &Parts) -> Option<&'static str> {
-    let cookies = parts
-        .headers
-        .get(header::COOKIE)
-        .and_then(|value| value.to_str().ok())?;
-    for cookie in cookies.split(';') {
-        let (name, value) = cookie.trim().split_once('=')?;
-        if name != "lw_theme" {
-            continue;
-        }
-        return match value {
-            "dark" => Some("dark"),
-            "light" => Some("light"),
-            "system" => Some("system"),
-            _ => None,
+        let requested = match Query::<ThemeQuery>::try_from_uri(&parts.uri) {
+            Ok(Query(query)) => match query.theme.as_deref() {
+                Some("dark") => Some("dark"),
+                Some("light") => Some("light"),
+                _ => None,
+            },
+            Err(_) => None,
         };
-    }
-    None
-}
-
-fn resolve_theme_choice(parts: &Parts) -> &'static str {
-    if let Some(theme) = query_theme(parts) {
-        return theme;
-    }
-    cookie_theme(parts).unwrap_or("system")
-}
-
-fn resolve_theme(parts: &Parts) -> &'static str {
-    match resolve_theme_choice(parts) {
-        "dark" => "dark",
-        _ => "light",
+        Ok(Self(crate::web::theme::resolve(&parts.headers, requested)))
     }
 }
 

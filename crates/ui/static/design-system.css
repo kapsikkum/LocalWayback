@@ -281,6 +281,7 @@ html[data-theme="dark"] .theme-toggle .icon-moon { display: none; }
 .menu-list .sep { height: 1px; background: var(--line-soft); margin: var(--s1) 0; }
 .menu-user > summary { height: 32px; padding: 0 var(--s2); border-radius: var(--r-ctl); transition: background-color 150ms var(--ease); }
 .menu-user > summary:hover { background: var(--paper-2); color: var(--ink); }
+.menu-user > summary:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: var(--r-ctl); }
 .menu-user .menu-list { min-width: 180px; }
 .menu-user .menu-list form { margin: 0; }
 

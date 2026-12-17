@@ -73,7 +73,17 @@
 <div class="panel-h"><h2><svg class="i"><use href="#i-lock"/></svg>API tokens</h2><span class="t-xs t-3">{{ tokens.len() }} token(s)</span></div>
 <div class="panel-b stack">
 <form class="stack" method="post" action="/account/tokens">
+<div class="grid-2">
 <label class="field"><span class="label-t">Token name</span><input class="input" name="name" required maxlength="128" placeholder="backup script"></label>
+<label class="field"><span class="label-t">Expires</span>
+<select class="input" name="expires">
+<option value="never">Never</option>
+<option value="30d">30 days</option>
+<option value="90d">90 days</option>
+<option value="1y">1 year</option>
+</select>
+</label>
+</div>
 <fieldset>
 <legend class="label-t mb-4">Scopes</legend>
 <div class="row-wrap">
