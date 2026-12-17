@@ -52,7 +52,7 @@ async fn require(state: &AppState) -> ApiResult<()> {
         return Err(ApiError::new(
             StatusCode::NOT_FOUND,
             "Torrent support disabled",
-            "torrent support is disabled; set [torrents] enabled = true and acknowledge at /setup/torrents",
+            "torrent support is disabled; set [torrents] enabled = true and acknowledge at /torrents/setup",
         ));
     }
     Ok(())

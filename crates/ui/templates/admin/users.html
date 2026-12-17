@@ -19,14 +19,6 @@
 </div>
 {% endif %}
 
-{% if let Some(t) = new_token %}
-<div class="alert s-ok-box"><svg class="i"><use href="#i-lock"/></svg>
-<div><b>Token <code class="mono">{{ t.name }}</code> for {{ t.user }} created.</b>
-<p class="mono t-sm">{{ t.token }}</p>
-<p class="t-sm t-2">Scopes: {{ t.scopes }}. Copy this value now: it is shown once and only its hash is stored. The browser cannot copy it for you without inline script.</p></div>
-</div>
-{% endif %}
-
 <div class="grid-2">
 <section class="panel" id="create-user">
 <div class="panel-h">
@@ -59,7 +51,7 @@
 <p class="t-sm t-2">On a fresh instance there is no account. Create the first one above with the <b>admin</b> role, or run this from the host:</p>
 <pre class="mono t-sm">localwayback user add &lt;name&gt; --role admin
 localwayback user list</pre>
-<p class="t-sm t-2">The last enabled admin cannot be disabled or demoted from this page; the server rejects that change.</p>
+<p class="t-sm t-2">The last enabled admin cannot be disabled or demoted; the server rejects that change.</p>
 </div>
 </section>
 </div>
@@ -83,13 +75,13 @@ localwayback user list</pre>
 <th>Last login</th>
 <th>State</th>
 <th>Sessions</th>
-<th>Controls</th>
+<th></th>
 </tr>
 </thead>
 <tbody>
 {% for u in users %}
 <tr>
-<td><span class="avatar">{{ u.initial }}</span> <a href="/admin/users?user={{ u.id }}"><b>{{ u.name }}</b></a><span class="sub mono">{{ u.id }}</span></td>
+<td><span class="avatar">{{ u.initial }}</span> <a href="/admin/users/{{ u.id }}"><b>{{ u.name }}</b></a><span class="sub mono">{{ u.id }}</span></td>
 <td>{{ u.role }}</td>
 <td>
 {% if u.has_quota %}
@@ -102,30 +94,7 @@ localwayback user list</pre>
 <td>{{ u.last_login }}</td>
 <td>{% call ui::status(u.status_class, u.status_label) %}</td>
 <td class="num">{{ u.sessions }}</td>
-<td>
-<div class="stack-sm">
-<form class="row-wrap" method="post" action="/admin/users/{{ u.id }}/update">
-<input type="hidden" name="next" value="/admin/users?user={{ u.id }}">
-<select class="input" name="role" aria-label="Role for {{ u.name }}">
-{% for r in roles %}<option value="{{ r }}"{% if u.role.as_str() == r.as_str() %} selected{% endif %}>{{ r }}</option>{% endfor %}
-</select>
-<input class="input" name="quota_gib" value="{{ u.quota_gib }}" inputmode="decimal" aria-label="Quota in GiB for {{ u.name }}" placeholder="unlimited">
-<label class="check"><input type="checkbox" name="disabled" value="1"{% if u.disabled %} checked{% endif %}> disabled</label>
-<button class="btn btn-sm" type="submit">Save</button>
-</form>
-<div class="row-wrap">
-<form method="post" action="/admin/users/{{ u.id }}/logout">
-<input type="hidden" name="next" value="/admin/users?user={{ u.id }}">
-<button class="btn btn-sm" type="submit">Force logout</button>
-</form>
-<form method="post" action="/admin/users/{{ u.id }}/delete">
-<input type="hidden" name="next" value="/admin/users">
-<button class="btn btn-sm btn-danger" type="submit">Disable</button>
-</form>
-<a class="btn btn-sm" href="/admin/users?user={{ u.id }}#tokens">Tokens</a>
-</div>
-</div>
-</td>
+<td><a class="btn btn-sm" href="/admin/users/{{ u.id }}">Manage</a></td>
 </tr>
 {% endfor %}
 </tbody>
@@ -133,101 +102,7 @@ localwayback user list</pre>
 </div>
 {% endif %}
 </div>
-<div class="panel-f">Disabling revokes every session for that account. Deleting is a soft delete: the row stays disabled so audit history and ownership references remain valid.</div>
-</section>
-
-{% if let Some(detail) = selected %}
-<section class="panel" id="tokens">
-<div class="panel-h">
-<h2><svg class="i"><use href="#i-lock"/></svg>{{ detail.username }} · API tokens</h2>
-{% call ui::status(detail.status_class, detail.status_label) %}
-</div>
-<div class="panel-b stack">
-<dl class="kv">
-<dt>role</dt><dd>{{ detail.role }}</dd>
-<dt>quota</dt><dd>{{ detail.used_label }} of {{ detail.quota_label }}</dd>
-<dt>last login</dt><dd>{{ detail.last_login }}</dd>
-<dt>created</dt><dd>{{ detail.created }}</dd>
-<dt>open sessions</dt><dd>{{ detail.sessions }}</dd>
-</dl>
-<form class="stack" method="post" action="/admin/users/{{ detail.id }}/tokens">
-<input type="hidden" name="next" value="/admin/users?user={{ detail.id }}#tokens">
-<label class="field"><span class="label-t">Token name</span><input class="input" name="name" required placeholder="backup script"></label>
-<div class="grid-2">
-<label class="field"><span class="label-t">Scopes (comma separated: read, write, admin)</span><input class="input" name="scopes" value="read" placeholder="read"></label>
-<label class="field"><span class="label-t">Expires in days (optional)</span><input class="input" name="expires_in_days" inputmode="numeric" placeholder="365"></label>
-</div>
-<div class="row"><button class="btn btn-primary" type="submit"><svg class="i"><use href="#i-lock"/></svg>Create token</button></div>
-</form>
-<p class="hint">The secret is returned once in this response. Only its SHA-256 hash is stored; create a new token if it is lost.</p>
-
-{% if tokens.is_empty() %}
-<p class="t-sm t-2">No API tokens for this account.</p>
-{% else %}
-<div class="tbl-wrap">
-<table class="tbl">
-<thead><tr><th>Name</th><th>Scopes</th><th>Created</th><th>Last used</th><th>Expires</th><th></th></tr></thead>
-<tbody>
-{% for t in tokens %}
-<tr>
-<td>{{ t.name }}</td>
-<td>{{ t.scopes }}</td>
-<td>{{ t.created }}</td>
-<td>{{ t.last_used }}</td>
-<td>{{ t.expires }}</td>
-<td>
-<form method="post" action="/admin/users/{{ detail.id }}/tokens/{{ t.id }}/delete">
-<input type="hidden" name="next" value="/admin/users?user={{ detail.id }}#tokens">
-<button class="btn btn-sm btn-danger" type="submit">Revoke</button>
-</form>
-</td>
-</tr>
-{% endfor %}
-</tbody>
-</table>
-</div>
-{% endif %}
-</div>
-</section>
-{% endif %}
-
-<section class="panel" id="visibility">
-<div class="panel-h">
-<h2><svg class="i"><use href="#i-eye"/></svg>Collection visibility</h2>
-<span class="t-xs t-3">{{ collections.len() }} collection(s)</span>
-</div>
-<div class="panel-b stack">
-<p class="t-sm t-2">Visibility is a per-collection ceiling: private content is not served by public reads, unlisted content is reachable only by direct link, public content is listed.</p>
-{% if collections.is_empty() %}
-<div class="empty"><p class="t-h">No collections yet.</p><p class="t-sm t-2">Collections are created by ingest and the collections API; there is nothing to set visibility on.</p></div>
-{% else %}
-<div class="tbl-wrap">
-<table class="tbl">
-<thead><tr><th>Slug</th><th>Name</th><th>Visibility</th></tr></thead>
-<tbody>
-{% for c in collections %}
-<tr>
-<td class="mono">{{ c.slug }}</td>
-<td>{{ c.name }}</td>
-<td>
-<form class="row" method="post" action="/admin/users/collections/{{ c.slug }}">
-<input type="hidden" name="next" value="/admin/users#visibility">
-<select class="input" name="visibility" aria-label="Visibility for {{ c.slug }}">
-<option value="public"{% if c.visibility == "public" %} selected{% endif %}>public</option>
-<option value="unlisted"{% if c.visibility == "unlisted" %} selected{% endif %}>unlisted</option>
-<option value="private"{% if c.visibility == "private" %} selected{% endif %}>private</option>
-</select>
-<button class="btn btn-sm" type="submit">Save</button>
-</form>
-</td>
-</tr>
-{% endfor %}
-</tbody>
-</table>
-</div>
-{% endif %}
-</div>
-<div class="panel-f">Every role, quota, disable and visibility change is written to the audit log with the acting principal and before/after values.</div>
+<div class="panel-f">Open a user to change role, quota, disabled state, sessions or API tokens. Disabling revokes every session for that account.</div>
 </section>
 </div>
 </div>

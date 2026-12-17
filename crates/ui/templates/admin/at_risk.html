@@ -12,6 +12,7 @@
 </div>
 <a class="btn" href="/admin/integrity"><svg class="i"><use href="#i-shield"/></svg>Integrity</a>
 </div>
+{% include "admin/_integrity_tabs.html" %}
 <div class="grid-4">
 <div class="stat"><div class="lbl">at-risk items</div><div class="fig t-fig">{{ total_items }}</div><div class="delta">{{ matching }} match this filter</div></div>
 <div class="stat"><div class="lbl">at-risk bytes</div><div class="fig t-fig">{{ total_bytes }}</div><div class="delta">stored payload size</div></div>
@@ -19,7 +20,7 @@
 <div class="stat"><div class="lbl">policy</div><div class="fig t-fig">copy</div><div class="delta">migrate, never replace silently</div></div>
 </div>
 <section class="panel">
-<div class="panel-h"><h2><svg class="i"><use href="#i-alert"/></svg>Counts by format</h2><a class="btn btn-sm" href="/admin/at-risk">All formats</a></div>
+<div class="panel-h"><h2><svg class="i"><use href="#i-alert"/></svg>Counts by format</h2><a class="btn btn-sm" href="/admin/integrity/at-risk">All formats</a></div>
 <div class="tbl-wrap">
 <table class="tbl">
 <thead><tr><th>Format</th><th class="num">Items</th><th class="num">Bytes</th><th>Suggested migration</th><th></th></tr></thead>
@@ -52,7 +53,7 @@
 </table>
 </div>
 {% if empty %}<div class="panel-f">No items match this filter. The report is empty, not a placeholder table.</div>{% endif %}
-{% if let Some(next) = next_offset %}<div class="panel-f"><a class="btn btn-sm" href="/admin/at-risk?format={{ format_filter }}&amp;offset={{ next }}">Next page</a></div>{% endif %}
+{% if let Some(next) = next_offset %}<div class="panel-f"><a class="btn btn-sm" href="/admin/integrity/at-risk?format={{ format_filter }}&amp;offset={{ next }}">Next page</a></div>{% endif %}
 </section>
 </div>
 </div>

@@ -1,9 +1,7 @@
 //! Content shard: git browsing, ingest and upload.
 //!
-//! `router()` is the whole shard. It owns `ContentState` (fixtures today, plus
-//! the app state needed for the torrent consent gate) and every handler.
-
-use crate::fixtures::content as fixture_data;
+//! `router_with_state()` is the whole shard. It owns `ContentState` (the live
+//! application state) and every handler.
 
 use std::sync::Arc;
 
@@ -44,7 +42,6 @@ use serde::Serialize;
 
 use pulldown_cmark::{Options as MdOptions, Parser as MdParser, html as md_html};
 
-use fixture_data::{ContentState as Fixtures, GitRepo, Issue, Pull, Releases, Wiki};
 use localwayback_ia::{
     CdxRequest, IaClient, IaError, IaService, ItemRequest, replay as ia_replay, repo as ia_repo,
     url_key_variants,
@@ -64,27 +61,16 @@ pub fn asset(name: &str) -> Option<rust_embed::EmbeddedFile> {
 }
 
 pub struct ContentState {
-    data: Fixtures,
-    app: Option<Arc<AppState>>,
+    app: Arc<AppState>,
 }
 
 impl ContentState {
-    fn fixtures() -> Self {
-        Self {
-            data: fixture_data::state(),
-            app: None,
-        }
-    }
-
     fn live(app: Arc<AppState>) -> Self {
-        Self {
-            data: fixture_data::state(),
-            app: Some(app),
-        }
+        Self { app }
     }
 
-    fn app(&self) -> Option<&Arc<AppState>> {
-        self.app.as_ref()
+    fn app(&self) -> &Arc<AppState> {
+        &self.app
     }
 }
 
@@ -113,21 +99,9 @@ const REPLAY_CSP: &str = "sandbox allow-forms allow-same-origin allow-popups; \
      default-src 'none'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; \
      font-src 'self' data:; media-src 'self' data:; frame-src 'self'; frame-ancestors 'self'";
 
-/// Build the content router (fixtures only; used by the shard tests).
-pub fn router() -> Router {
-    build(None)
-}
-
 /// Build the content router with the real application state.
 pub fn router_with_state(app: Arc<AppState>) -> Router {
-    build(Some(app))
-}
-
-fn build(app: Option<Arc<AppState>>) -> Router {
-    let state = Arc::new(match app.clone() {
-        Some(ref app) => ContentState::live(app.clone()),
-        None => ContentState::fixtures(),
-    });
+    let state = Arc::new(ContentState::live(app.clone()));
     // Replay responses own their CSP: the outer frame and the inner archived
     // document need different policies, so they are layered separately.
     let content = Router::new()
@@ -194,11 +168,7 @@ fn build(app: Option<Arc<AppState>>) -> Router {
             header::REFERRER_POLICY,
             HeaderValue::from_static("same-origin"),
         ));
-    let router = match app {
-        Some(app) => router.layer(Extension(app)),
-        None => router,
-    };
-    router.with_state(state)
+    router.layer(Extension(app)).with_state(state)
 }
 
 fn render<T: Template>(t: T) -> Response {
@@ -226,16 +196,9 @@ fn not_found(theme: &'static str, heading: &'static str, detail: &'static str) -
     res
 }
 
-fn matches_repo(state: &ContentState, source: &str, owner: &str, repo: &str) -> bool {
-    source == state.data.repo.source
-        && owner == state.data.repo.owner
-        && repo == state.data.repo.repo
-}
-
 // ------------------------------------------------------------ live git views
 //
-// These owned structs mirror the fixture shapes field-for-field so the same
-// templates render both sources.
+// Owned view structs consumed by the shared templates.
 
 #[derive(Serialize)]
 struct LiveLabel {
@@ -762,9 +725,8 @@ async fn git_index(
     Query(query): Query<GitIndexQuery>,
 ) -> Response {
     let mut rows = Vec::new();
-    if let Some(app) = state.app()
-        && let Ok(repos) = git_store::list_repos(&app.pool).await
-    {
+    let app = state.app();
+    if let Ok(repos) = git_store::list_repos(&app.pool).await {
         let sync_states = git_store::latest_sync_states(&app.pool)
             .await
             .unwrap_or_default();
@@ -820,7 +782,7 @@ async fn git_index(
             });
         }
     }
-    let queue_available = state.app().is_some_and(|app| app.jobs.is_some());
+    let queue_available = state.app().jobs.is_some();
     render(GitIndexTmpl {
         theme,
         nav: "git",
@@ -1247,7 +1209,7 @@ async fn find_repo(
     owner: &str,
     repo: &str,
 ) -> Option<(Arc<AppState>, localwayback_git::GitRepoRecord)> {
-    let app = state.app()?.clone();
+    let app = state.app().clone();
     let source = git_store::source_by_name(&app.pool, source).await.ok()??;
     let record = git_store::repo_by_path(&app.pool, &source.id, owner, repo)
         .await
@@ -2287,42 +2249,12 @@ async fn git_attachment(
 
 // ---------------------------------------------------------------- git screens
 
-#[derive(Template)]
-#[template(path = "content/git_repo.html")]
-struct GitRepoTmpl<'a> {
-    theme: &'static str,
-    nav: &'static str,
-    repo: &'a GitRepo,
-}
-
 async fn git_repo(
     State(state): State<Arc<ContentState>>,
     Extension(Theme(theme)): Extension<Theme>,
     Path((source, owner, repo)): Path<(String, String, String)>,
 ) -> Response {
-    if state.app().is_some() {
-        return git_repo_live(&state, theme, &source, &owner, &repo).await;
-    }
-    if !matches_repo(&state, &source, &owner, &repo) {
-        return not_found(
-            theme,
-            "Repository not archived",
-            "There is no snapshot for this repository in the archive.",
-        );
-    }
-    render(GitRepoTmpl {
-        theme,
-        nav: "git",
-        repo: &state.data.repo,
-    })
-}
-
-#[derive(Template)]
-#[template(path = "content/git_issue.html")]
-struct IssueTmpl<'a> {
-    theme: &'static str,
-    nav: &'static str,
-    issue: &'a Issue,
+    git_repo_live(&state, theme, &source, &owner, &repo).await
 }
 
 async fn git_issue(
@@ -2330,36 +2262,7 @@ async fn git_issue(
     Extension(Theme(theme)): Extension<Theme>,
     Path((source, owner, repo, number)): Path<(String, String, String, String)>,
 ) -> Response {
-    if state.app().is_some() {
-        return git_issue_live(&state, theme, &source, &owner, &repo, &number).await;
-    }
-    if !matches_repo(&state, &source, &owner, &repo) {
-        return not_found(
-            theme,
-            "Repository not archived",
-            "There is no snapshot for this repository in the archive.",
-        );
-    }
-    if number != state.data.issue.number.to_string() {
-        return not_found(
-            theme,
-            "Issue not archived",
-            "That issue number is not in this snapshot.",
-        );
-    }
-    render(IssueTmpl {
-        theme,
-        nav: "git",
-        issue: &state.data.issue,
-    })
-}
-
-#[derive(Template)]
-#[template(path = "content/git_pr.html")]
-struct PullTmpl<'a> {
-    theme: &'static str,
-    nav: &'static str,
-    pull: &'a Pull,
+    git_issue_live(&state, theme, &source, &owner, &repo, &number).await
 }
 
 async fn git_pull(
@@ -2367,36 +2270,7 @@ async fn git_pull(
     Extension(Theme(theme)): Extension<Theme>,
     Path((source, owner, repo, number)): Path<(String, String, String, String)>,
 ) -> Response {
-    if state.app().is_some() {
-        return git_pull_live(&state, theme, &source, &owner, &repo, &number).await;
-    }
-    if !matches_repo(&state, &source, &owner, &repo) {
-        return not_found(
-            theme,
-            "Repository not archived",
-            "There is no snapshot for this repository in the archive.",
-        );
-    }
-    if number != state.data.pull.number.to_string() {
-        return not_found(
-            theme,
-            "Pull request not archived",
-            "That pull request number is not in this snapshot.",
-        );
-    }
-    render(PullTmpl {
-        theme,
-        nav: "git",
-        pull: &state.data.pull,
-    })
-}
-
-#[derive(Template)]
-#[template(path = "content/git_release.html")]
-struct ReleasesTmpl<'a> {
-    theme: &'static str,
-    nav: &'static str,
-    releases: &'a Releases,
+    git_pull_live(&state, theme, &source, &owner, &repo, &number).await
 }
 
 async fn git_releases(
@@ -2404,21 +2278,7 @@ async fn git_releases(
     Extension(Theme(theme)): Extension<Theme>,
     Path((source, owner, repo)): Path<(String, String, String)>,
 ) -> Response {
-    if state.app().is_some() {
-        return git_releases_live(&state, theme, &source, &owner, &repo).await;
-    }
-    if !matches_repo(&state, &source, &owner, &repo) {
-        return not_found(
-            theme,
-            "Repository not archived",
-            "There is no snapshot for this repository in the archive.",
-        );
-    }
-    render(ReleasesTmpl {
-        theme,
-        nav: "git",
-        releases: &state.data.releases,
-    })
+    git_releases_live(&state, theme, &source, &owner, &repo).await
 }
 
 async fn git_discussions(
@@ -2426,28 +2286,7 @@ async fn git_discussions(
     Extension(Theme(theme)): Extension<Theme>,
     Path((source, owner, repo)): Path<(String, String, String)>,
 ) -> Response {
-    if state.app().is_some() {
-        return git_discussions_live(&state, theme, &source, &owner, &repo).await;
-    }
-    if !matches_repo(&state, &source, &owner, &repo) {
-        return not_found(
-            theme,
-            "Repository not archived",
-            "There is no snapshot for this repository in the archive.",
-        );
-    }
-    let view = LiveDiscussions {
-        source,
-        owner,
-        repo,
-        items: Vec::new(),
-        note: "No discussions were archived for this repository.".to_string(),
-    };
-    render(LiveDiscussionsTmpl {
-        theme,
-        nav: "git",
-        discussions: &view,
-    })
+    git_discussions_live(&state, theme, &source, &owner, &repo).await
 }
 
 async fn git_discussion(
@@ -2455,22 +2294,7 @@ async fn git_discussion(
     Extension(Theme(theme)): Extension<Theme>,
     Path((source, owner, repo, number)): Path<(String, String, String, String)>,
 ) -> Response {
-    if state.app().is_some() {
-        return git_discussion_live(&state, theme, &source, &owner, &repo, &number).await;
-    }
-    not_found(
-        theme,
-        "Discussion not archived",
-        "That discussion number is not in this snapshot.",
-    )
-}
-
-#[derive(Template)]
-#[template(path = "content/git_wiki.html")]
-struct WikiTmpl<'a> {
-    theme: &'static str,
-    nav: &'static str,
-    wiki: &'a Wiki,
+    git_discussion_live(&state, theme, &source, &owner, &repo, &number).await
 }
 
 async fn git_wiki(
@@ -2478,28 +2302,7 @@ async fn git_wiki(
     Extension(Theme(theme)): Extension<Theme>,
     Path((source, owner, repo, page)): Path<(String, String, String, String)>,
 ) -> Response {
-    if state.app().is_some() {
-        return git_wiki_live(&state, theme, &source, &owner, &repo, &page).await;
-    }
-    if !matches_repo(&state, &source, &owner, &repo) {
-        return not_found(
-            theme,
-            "Repository not archived",
-            "There is no snapshot for this repository in the archive.",
-        );
-    }
-    if page != "installation" {
-        return not_found(
-            theme,
-            "Wiki page not archived",
-            "That wiki page is not in this snapshot.",
-        );
-    }
-    render(WikiTmpl {
-        theme,
-        nav: "git",
-        wiki: &state.data.wiki,
-    })
+    git_wiki_live(&state, theme, &source, &owner, &repo, &page).await
 }
 
 // ---------------------------------------------------------- export and ingest
@@ -4700,10 +4503,10 @@ async fn ingest_torrent_page(
     app: Option<Extension<Arc<AppState>>>,
 ) -> Response {
     let Some(Extension(app)) = app else {
-        return Redirect::to("/setup/torrents").into_response();
+        return Redirect::to("/torrents/setup").into_response();
     };
     if !torrents_enabled(Some(&app)).await {
-        return Redirect::to("/setup/torrents").into_response();
+        return Redirect::to("/torrents/setup").into_response();
     }
     torrent_page(theme, StatusCode::OK, String::new(), String::new(), None)
 }
@@ -4714,10 +4517,10 @@ async fn ingest_torrent_upload(
     mut multipart: Multipart,
 ) -> Response {
     let Some(Extension(app)) = app else {
-        return Redirect::to("/setup/torrents").into_response();
+        return Redirect::to("/torrents/setup").into_response();
     };
     if !torrents_enabled(Some(&app)).await {
-        return Redirect::to("/setup/torrents").into_response();
+        return Redirect::to("/torrents/setup").into_response();
     }
     let mut magnet = String::new();
     let mut identifier = String::new();
