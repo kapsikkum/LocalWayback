@@ -190,6 +190,12 @@ const OPERATIONS: &[(&str, &str, &str, &str)] = &[
         "write",
         "Finish an upload",
     ),
+    (
+        "/api/v1/uploads/{id}/warc",
+        "post",
+        "write",
+        "Index a completed upload as a WARC",
+    ),
     ("/api/v1/exports", "get", "read", "List exports"),
     (
         "/api/v1/exports",
