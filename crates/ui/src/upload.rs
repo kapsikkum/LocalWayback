@@ -1,9 +1,6 @@
 //! Upload page: progressive-enhancement form plus a streaming multipart
 //! fallback for small files. The chunked `/api/v1/uploads` API is the primary
 //! path; this handler never buffers a request body in memory.
-//!
-//! The streaming fallback lives in [`ingest_multipart`] so `/upload` and
-//! `/ingest/files` share one implementation.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

@@ -707,6 +707,14 @@ mod tests {
             Need::Curate
         );
         assert_eq!(need_for("/api/v1/uploads/u1", &Method::PATCH), Need::Write);
+        assert_eq!(
+            need_for("/api/v1/uploads/u1/warc", &Method::POST),
+            Need::Write
+        );
+        assert_eq!(
+            need_for("/api/v1/uploads/u1/warc", &Method::GET),
+            Need::Write
+        );
 
         // Reader UI forms mirror the API: collection edits/deletes and item
         // pinning need a curator; collection creation and item edit/delete
@@ -762,13 +770,7 @@ mod tests {
         assert_eq!(need_for("/jobs", &Method::GET), Need::Admin);
         assert_eq!(need_for("/admin/jobs", &Method::GET), Need::Admin);
         assert_eq!(need_for("/ingest", &Method::GET), Need::Write);
-        for path in [
-            "/ingest/ia",
-            "/ingest/warc",
-            "/ingest/files",
-            "/ingest/folder",
-            "/ingest/torrent",
-        ] {
+        for path in ["/ingest/ia", "/ingest/warc", "/ingest/torrent"] {
             assert_eq!(need_for(path, &Method::GET), Need::Write, "{path} GET");
             assert_eq!(need_for(path, &Method::POST), Need::Write, "{path} POST");
         }
