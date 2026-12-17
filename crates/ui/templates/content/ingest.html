@@ -33,7 +33,7 @@
 <span class="hint">Only <span class="mono">.warc</span> and <span class="mono">.warc.gz</span> are accepted. Gzip framing is kept; replay reads records by offset. Large files are sent in {{ chunk_size_label }} resumable chunks; without JavaScript the form accepts files up to {{ max_bytes_label }}.</span>
 </div>
 <div class="grid-2">
-<div class="field"><label class="label-t" for="collection">Collection</label><input class="input mono" id="collection" name="collection" value="{{ warc_collection }}" placeholder="optional collection slug"></div>
+<div class="field"><label class="label-t" for="collection">Collection</label><select class="select" id="collection" name="collection"><option value="">No collection</option>{% for c in collections %}<option value="{{ c.slug }}"{% if c.slug.as_str() == warc_collection.as_str() %} selected{% endif %}>{{ c.name }} ({{ c.count_label }})</option>{% endfor %}</select></div>
 <div class="field"><label class="label-t" for="tags">Tags</label><input class="input mono" id="tags" name="tags" value="{{ warc_tags }}" placeholder="optional, comma separated"></div>
 </div>
 <div class="spread mt-3">
@@ -89,7 +89,7 @@
 <input type="hidden" name="source" value="ia">
 <div class="grid-3">
 <div class="field"><label class="label-t" for="ia-item">IA identifier</label><input class="input mono" id="ia-item" name="item" value="{% match ia_panel %}{% when Some with (panel) %}{{ panel.identifier }}{% when None %}{% endmatch %}" placeholder="identifier from archive.org/details/…" required></div>
-<div class="field"><label class="label-t" for="ia-collection">Collection</label><input class="input mono" id="ia-collection" name="collection" value="{{ ia_collection }}" placeholder="optional collection slug"></div>
+<div class="field"><label class="label-t" for="ia-collection">Collection</label><select class="select" id="ia-collection" name="collection"><option value="">No collection</option>{% for c in collections %}<option value="{{ c.slug }}"{% if c.slug.as_str() == ia_collection.as_str() %} selected{% endif %}>{{ c.name }} ({{ c.count_label }})</option>{% endfor %}</select></div>
 <div class="field"><label class="label-t" for="ia-files">File globs</label><input class="input mono" id="ia-files" name="files" placeholder="optional, e.g. *.txt,*.pdf (empty = all files)"></div>
 </div>
 <div class="field"><label class="label-t" for="ia-tags">Extra tags</label><input class="input mono" id="ia-tags" name="tags" placeholder="optional, comma separated"></div>

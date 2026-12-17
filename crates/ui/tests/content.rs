@@ -406,6 +406,31 @@ async fn ingest_files_redirects_to_upload() {
 }
 
 #[tokio::test]
+async fn ingest_forms_offer_collection_dropdowns() {
+    let state = app().await;
+    localwayback_core::repos::collections::create(&state.pool, "zines", "Zines", None, None)
+        .await
+        .expect("collection");
+    for (path, id) in [
+        ("/ingest?source=warc", "collection"),
+        ("/ingest?source=ia", "ia-collection"),
+    ] {
+        let res = router_with_state(state.clone())
+            .oneshot(Request::builder().uri(path).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK, "{path}");
+        let body = res.into_body().collect().await.unwrap().to_bytes();
+        let html = String::from_utf8(body.to_vec()).unwrap();
+        assert!(
+            html.contains(&format!("<select class=\"select\" id=\"{id}\" name=\"collection\">")),
+            "{path}: missing collection select"
+        );
+        assert!(html.contains("<option value=\"zines\">Zines ("), "{path}");
+    }
+}
+
+#[tokio::test]
 async fn theme_override_and_cookie() {
     let (_, html, _) = get("/ingest?theme=dark").await;
     assert!(html.contains("data-theme=\"dark\""));
