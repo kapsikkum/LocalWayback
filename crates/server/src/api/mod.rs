@@ -1,6 +1,7 @@
 //! `/api/v1` JSON surface for Phase 2.
 
 pub mod auth;
+pub mod captures;
 pub mod collections;
 pub mod dht;
 pub mod exports;
@@ -200,6 +201,7 @@ pub fn router() -> Router<Arc<AppState>> {
             get(raw::download).head(raw::download_head),
         )
         .route("/api/v1/items/{id}/preview/{kind}", get(preview::serve))
+        .route("/api/v1/captures/{id}/thumb", get(captures::thumb))
         .route("/api/v1/items/{id}", patch(items::update))
         .route("/api/v1/items/{id}", delete(items::delete))
         .route("/api/v1/items/{id}/pin", post(items::pin))

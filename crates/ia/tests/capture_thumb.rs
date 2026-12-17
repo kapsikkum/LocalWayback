@@ -1,0 +1,287 @@
+//! Capture titles and thumbnails resolve archived resources without live HTTP.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use localwayback_core::config::{Config, DatabaseConfig};
+use localwayback_core::db;
+use localwayback_core::domain::Origin;
+use localwayback_core::jobs::{JobEnqueuer, JobQueue};
+use localwayback_ia::CAPTURE_THUMB;
+use localwayback_ia::capture_thumb::{
+    capture_display_title, capture_thumb_url, maybe_enqueue_capture_thumb, process_capture_thumb,
+};
+use localwayback_ia::repo::{self, NewCapture};
+use localwayback_ia::service::IaService;
+use localwayback_ingest::{IngestRequest, IngestService};
+use localwayback_preview::{Kind, PreviewConfig, PreviewService};
+use localwayback_storage::StorageRouter;
+use tempfile::TempDir;
+
+struct Env {
+    _dir: TempDir,
+    pool: sqlx::AnyPool,
+    router: Arc<StorageRouter>,
+    ingest: Arc<IngestService>,
+    previews: Arc<PreviewService>,
+    queue: Arc<JobQueue>,
+}
+
+async fn env() -> Env {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut config = Config {
+        database: DatabaseConfig {
+            url: format!("sqlite://{}", dir.path().join("thumbs.db").display()),
+            max_connections: 4,
+        },
+        ..Config::default()
+    };
+    config.storage.data_dir = dir.path().join("data");
+    config.storage.tiers[0].root = Some(dir.path().join("hot"));
+    config.validate().expect("config");
+    std::fs::create_dir_all(&config.storage.data_dir).expect("data dir");
+    let pool = db::connect(&config.database).await.expect("connect");
+    db::migrate(&pool).await.expect("migrate");
+    let queue = Arc::new(JobQueue::new(
+        pool.clone(),
+        "ia-thumb-test",
+        Duration::from_secs(60),
+    ));
+    let router = Arc::new(
+        StorageRouter::new(&config.storage, pool.clone(), Some(queue.clone()))
+            .await
+            .expect("router"),
+    );
+    let ingest = IngestService::new(
+        pool.clone(),
+        router.clone(),
+        &config.storage.data_dir,
+        config.uploads.clone(),
+    )
+    .expect("ingest");
+    let previews = Arc::new(
+        PreviewService::new(PreviewConfig::new(dir.path().join("derived"))).expect("previews"),
+    );
+    Env {
+        _dir: dir,
+        pool,
+        router,
+        ingest,
+        previews,
+        queue,
+    }
+}
+
+async fn ingest_bytes(env: &Env, filename: &str, mime: &str, bytes: &[u8]) -> (String, String) {
+    let path = env._dir.path().join(filename);
+    std::fs::write(&path, bytes).expect("write fixture");
+    let request = IngestRequest {
+        filename: filename.to_string(),
+        claimed_mime: Some(mime.to_string()),
+        title: Some(filename.to_string()),
+        collection_id: None,
+        tags: Vec::new(),
+        origin: Origin::IaWayback.as_str().to_string(),
+        source_type: "ia_wayback".to_string(),
+        source_ref: Some(format!("test:{filename}")),
+        source_path: None,
+        placement_key: None,
+        size_hint: Some(bytes.len() as u64),
+        pinned: false,
+        actor: "test".to_string(),
+        provenance_json: None,
+    };
+    let outcome = env
+        .ingest
+        .ingest_path(&path, request)
+        .await
+        .expect("ingest");
+    let _ = std::fs::remove_file(path);
+    (outcome.item_id, outcome.blob_hash)
+}
+
+fn png_bytes(width: u32, height: u32) -> Vec<u8> {
+    let image = image::RgbaImage::from_fn(width, height, |x, y| {
+        image::Rgba([(x % 256) as u8, (y % 256) as u8, 120, 255])
+    });
+    let mut bytes = Vec::new();
+    image::DynamicImage::ImageRgba8(image)
+        .write_to(
+            &mut std::io::Cursor::new(&mut bytes),
+            image::ImageFormat::Png,
+        )
+        .expect("png");
+    bytes
+}
+
+async fn add_capture(
+    env: &Env,
+    timestamp: &str,
+    url: &str,
+    mime: &str,
+    blob_hash: &str,
+    size: u64,
+) -> String {
+    let mut capture = NewCapture::new(
+        url.to_string(),
+        timestamp.to_string(),
+        "ia_cdx",
+        "ia_wayback",
+    );
+    capture.status = Some(200);
+    capture.mime = Some(mime.to_string());
+    capture.digest = Some(format!("sha1:{timestamp}"));
+    let (id, _) = repo::insert_capture(&env.pool, &capture)
+        .await
+        .expect("insert capture");
+    repo::set_payload(&env.pool, &id, blob_hash, size, Some(mime))
+        .await
+        .expect("payload");
+    id
+}
+
+#[tokio::test]
+async fn html_capture_gets_title_and_archived_image_thumbnail() {
+    let env = env().await;
+    let image = png_bytes(640, 480);
+    let (_, image_hash) = ingest_bytes(&env, "hero.png", "image/png", &image).await;
+    let image_capture = add_capture(
+        &env,
+        "20000101000000",
+        "http://example.com/images/hero.png",
+        "image/png",
+        &image_hash,
+        image.len() as u64,
+    )
+    .await;
+
+    let html = b"<!doctype html><html><head><title>Archived Hero &amp; Friends</title>\
+        <meta property=\"og:image\" content=\"/images/hero.png\"></head>\
+        <body><h1>Hello</h1></body></html>";
+    let (_, html_hash) = ingest_bytes(&env, "page.html", "text/html", html).await;
+    let page_capture = add_capture(
+        &env,
+        "20010101000000",
+        "http://example.com/page.html",
+        "text/html",
+        &html_hash,
+        html.len() as u64,
+    )
+    .await;
+
+    let outcome = process_capture_thumb(&env.previews, &env.router, &env.pool, &page_capture)
+        .await
+        .expect("thumb job");
+    assert_eq!(outcome.title.as_deref(), Some("Archived Hero & Friends"));
+    assert!(outcome.updated);
+    let thumb_hash = outcome.thumb_blob_hash.expect("thumb hash");
+    assert!(
+        env.previews
+            .cached(&thumb_hash, Kind::ImageThumb256)
+            .await
+            .expect("cache")
+            .is_some(),
+        "image previewer must have cached a 256px thumbnail"
+    );
+
+    let row = repo::get(&env.pool, &page_capture)
+        .await
+        .expect("get")
+        .expect("row");
+    assert_eq!(row.title.as_deref(), Some("Archived Hero & Friends"));
+    assert_eq!(row.thumb_blob_hash.as_deref(), Some(thumb_hash.as_str()));
+    assert_eq!(
+        capture_thumb_url(&row).as_deref(),
+        Some(format!("/api/v1/captures/{page_capture}/thumb").as_str())
+    );
+    assert_eq!(capture_display_title(&row), "Archived Hero & Friends");
+
+    // The resource capture itself remains untouched; the thumbnail was chosen
+    // by URL lookup across the archive, not fetched live.
+    let resource = repo::get(&env.pool, &image_capture)
+        .await
+        .expect("get resource")
+        .expect("resource row");
+    assert_eq!(resource.original_url, "http://example.com/images/hero.png");
+    assert!(resource.thumb_blob_hash.is_none());
+}
+
+#[tokio::test]
+async fn capture_thumb_job_is_only_enqueued_for_html() {
+    let env = env().await;
+    maybe_enqueue_capture_thumb(
+        Some(env.queue.as_ref() as &dyn JobEnqueuer),
+        "cap-html",
+        Some("text/html; charset=utf-8"),
+    )
+    .await;
+    maybe_enqueue_capture_thumb(
+        Some(env.queue.as_ref() as &dyn JobEnqueuer),
+        "cap-image",
+        Some("image/png"),
+    )
+    .await;
+    let jobs = env.queue.list(20).await.expect("jobs");
+    let thumb_jobs: Vec<_> = jobs
+        .iter()
+        .filter(|job| job.kind == CAPTURE_THUMB)
+        .collect();
+    assert_eq!(thumb_jobs.len(), 1);
+    let payload: serde_json::Value =
+        serde_json::from_str(&thumb_jobs[0].payload_json).expect("payload");
+    assert_eq!(payload["capture_id"], "cap-html");
+}
+
+#[tokio::test]
+async fn warc_import_enqueues_capture_thumb_for_html_responses() {
+    let env = env().await;
+    let service = IaService::from_ingest(env.ingest.clone()).expect("service");
+    let body = "<html><head><title>From WARC</title></head><body>hi</body></html>";
+    let content = format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n{body}");
+    let record = format!(
+        "WARC/1.0\r\nWARC-Type: response\r\nWARC-Target-URI: http://example.org/warc.html\r\n\
+         WARC-Date: 2001-02-03T04:05:06Z\r\n\
+         Content-Type: application/http; msgtype=response\r\n\
+         Content-Length: {}\r\n\r\n{content}\r\n\r\n",
+        content.len()
+    );
+    let path = env._dir.path().join("sample.warc");
+    std::fs::write(&path, record).expect("warc");
+    service
+        .import_warc(&path, "sample.warc", None, &[])
+        .await
+        .expect("import");
+    let jobs = env.queue.list(50).await.expect("jobs");
+    let queued = jobs
+        .iter()
+        .find(|job| job.kind == CAPTURE_THUMB)
+        .expect("capture_thumb job");
+    let payload: serde_json::Value = serde_json::from_str(&queued.payload_json).expect("payload");
+    let capture_id = payload["capture_id"].as_str().expect("capture id");
+    let capture = repo::get(&env.pool, capture_id)
+        .await
+        .expect("get")
+        .expect("capture");
+    assert_eq!(capture.original_url, "http://example.org/warc.html");
+}
+
+#[tokio::test]
+async fn list_newest_orders_by_capture_timestamp() {
+    let env = env().await;
+    for (timestamp, url) in [
+        ("20020101000000", "http://example.com/c"),
+        ("20000101000000", "http://example.com/a"),
+        ("20010101000000", "http://example.com/b"),
+    ] {
+        let capture = NewCapture::new(url, timestamp, "ia_cdx", "ia_wayback");
+        repo::insert_capture(&env.pool, &capture)
+            .await
+            .expect("insert");
+    }
+    let rows = repo::list_newest(&env.pool, 10).await.expect("newest");
+    let timestamps: Vec<&str> = rows.iter().map(|row| row.timestamp_14.as_str()).collect();
+    assert_eq!(
+        timestamps,
+        vec!["20020101000000", "20010101000000", "20000101000000"]
+    );
+}

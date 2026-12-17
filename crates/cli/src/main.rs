@@ -21,6 +21,7 @@ use localwayback_export::{BuildOptions, ExportFormat, ExportScope, ExportService
 use localwayback_git::jobs::{GIT_REPO_SYNC, GIT_THREAD_SYNC, register_git_jobs};
 use localwayback_git::{GitService, GitSettings, store as git_store};
 use localwayback_ia::jobs::register_ia_jobs;
+use localwayback_ia::register_capture_thumb_job;
 use localwayback_ia::service::{CdxRequest, IaService, ItemRequest};
 use localwayback_ingest::jobs::register_ingest_jobs;
 use localwayback_ingest::{ImportOptions, IngestService, import_dir};
@@ -209,6 +210,11 @@ enum IaCommand {
         /// Only fetch metadata and print the file plan.
         #[arg(long)]
         dry_run: bool,
+    },
+    /// Backfill titles and thumbnails for existing HTML captures.
+    Thumbs {
+        #[arg(long, default_value_t = 500)]
+        limit: i64,
     },
     /// Import a CDX range.
     Cdx {
@@ -668,6 +674,7 @@ async fn run() -> Result<()> {
                 )
                 .await
             }
+            IaCommand::Thumbs { limit } => ia_thumbs_cmd(cli.config.as_deref(), limit).await,
             IaCommand::Cdx {
                 pattern,
                 from,
@@ -1002,6 +1009,7 @@ async fn serve(
             pool.clone(),
             router.clone(),
         );
+        register_capture_thumb_job(&mut registry, previews.clone(), router.clone());
     }
     let registry = Arc::new(registry);
 
@@ -1012,6 +1020,7 @@ async fn serve(
     per_kind.insert("blob_gc".to_string(), 1usize);
     per_kind.insert("upload_sweep".to_string(), 1usize);
     per_kind.insert("preview_render".to_string(), 1usize);
+    per_kind.insert(localwayback_ia::CAPTURE_THUMB.to_string(), 1usize);
     per_kind.insert("tier_migrate".to_string(), 1usize);
     per_kind.insert(GIT_REPO_SYNC.to_string(), 1usize);
     per_kind.insert(GIT_THREAD_SYNC.to_string(), 1usize);
@@ -2793,6 +2802,23 @@ async fn ia_item_cmd(
             file.status, file.verification, file.size_bytes, file.filename
         );
     }
+    Ok(())
+}
+
+async fn ia_thumbs_cmd(config_path: Option<&Path>, limit: i64) -> Result<()> {
+    let config = load_config(config_path)?;
+    prepare_dirs(&config)?;
+    let pool = open_pool(&config).await?;
+    let router = build_router(&config, &pool, None).await?;
+    let previews = build_preview_service(&config.preview, &config.storage.data_dir)
+        .map_err(|err| anyhow!(err))?
+        .ok_or_else(|| {
+            anyhow!("preview engine is disabled; enable [preview] to render thumbnails")
+        })?;
+    let updated = localwayback_ia::backfill_capture_thumbs(&previews, &router, &pool, limit)
+        .await
+        .map_err(|err| anyhow!("{err}"))?;
+    println!("captures thumbnailed: {updated}");
     Ok(())
 }
 

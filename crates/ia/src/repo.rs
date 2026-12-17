@@ -32,6 +32,8 @@ pub struct CaptureRecord {
     pub payload_size: Option<i64>,
     pub source_ref: Option<String>,
     pub provenance_json: Option<String>,
+    pub thumb_blob_hash: Option<String>,
+    pub title: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -39,7 +41,7 @@ pub struct CaptureRecord {
 const CAPTURE_COLUMNS: &str = "id, original_url, url_key, timestamp_14, captured_at, status, mime,
      digest, warc_item_id, warc_blob_hash, warc_offset, warc_length, record_type, source_type,
      origin, payload_present, payload_blob_hash, payload_size, source_ref, provenance_json,
-     created_at, updated_at";
+     thumb_blob_hash, title, created_at, updated_at";
 
 #[derive(Debug, Clone)]
 pub struct NewCapture {
@@ -353,6 +355,56 @@ pub async fn count_with_payload(pool: &AnyPool) -> Result<i64> {
 pub async fn list_recent(pool: &AnyPool, limit: i64) -> Result<Vec<CaptureRecord>> {
     let sql =
         format!("SELECT {CAPTURE_COLUMNS} FROM web_captures ORDER BY created_at DESC LIMIT ?");
+    Ok(localwayback_core::db::query_as::<CaptureRecord>(&sql)
+        .bind(limit.max(1))
+        .fetch_all(pool)
+        .await?)
+}
+
+/// Newest captures by capture timestamp, for the home "Recent captures" strip.
+pub async fn list_newest(pool: &AnyPool, limit: i64) -> Result<Vec<CaptureRecord>> {
+    let sql = format!(
+        "SELECT {CAPTURE_COLUMNS} FROM web_captures
+         ORDER BY timestamp_14 DESC, created_at DESC LIMIT ?"
+    );
+    Ok(localwayback_core::db::query_as::<CaptureRecord>(&sql)
+        .bind(limit.max(1))
+        .fetch_all(pool)
+        .await?)
+}
+
+/// Store the parsed title and/or thumbnail key for a capture. `None` leaves an
+/// existing value untouched.
+pub async fn set_capture_thumbnail(
+    pool: &AnyPool,
+    id: &str,
+    title: Option<&str>,
+    thumb_blob_hash: Option<&str>,
+) -> Result<()> {
+    localwayback_core::db::query(
+        "UPDATE web_captures
+         SET title = COALESCE(?, title), thumb_blob_hash = COALESCE(?, thumb_blob_hash),
+             updated_at = ?
+         WHERE id = ?",
+    )
+    .bind(title)
+    .bind(thumb_blob_hash)
+    .bind(now_ms())
+    .bind(id)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// HTML captures with a stored payload that still need a title/thumbnail pass.
+pub async fn list_thumb_candidates(pool: &AnyPool, limit: i64) -> Result<Vec<CaptureRecord>> {
+    let sql = format!(
+        "SELECT {CAPTURE_COLUMNS} FROM web_captures
+         WHERE thumb_blob_hash IS NULL
+           AND (payload_present = 1 OR warc_blob_hash IS NOT NULL)
+           AND (LOWER(mime) LIKE 'text/html%' OR LOWER(mime) LIKE 'application/xhtml%')
+         ORDER BY timestamp_14 ASC LIMIT ?"
+    );
     Ok(localwayback_core::db::query_as::<CaptureRecord>(&sql)
         .bind(limit.max(1))
         .fetch_all(pool)

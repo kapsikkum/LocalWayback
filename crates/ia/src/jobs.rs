@@ -15,6 +15,7 @@ use crate::service::{CdxRequest, IaService, ItemRequest};
 pub const IA_ITEM_INGEST: &str = "ia_item_ingest";
 pub const IA_CDX_INGEST: &str = "ia_cdx_ingest";
 pub const WARC_INDEX: &str = "warc_index";
+pub const CAPTURE_THUMB: &str = "capture_thumb";
 
 pub struct IaItemHandler {
     service: Arc<IaService>,
@@ -264,10 +265,92 @@ async fn enqueue_followup(
     Ok(())
 }
 
+#[derive(Debug, Deserialize)]
+struct CaptureThumbPayload {
+    capture_id: String,
+}
+
+pub struct CaptureThumbHandler {
+    previews: Arc<localwayback_preview::PreviewService>,
+    router: Arc<localwayback_storage::StorageRouter>,
+}
+
+impl CaptureThumbHandler {
+    pub fn new(
+        previews: Arc<localwayback_preview::PreviewService>,
+        router: Arc<localwayback_storage::StorageRouter>,
+    ) -> Arc<Self> {
+        Arc::new(Self { previews, router })
+    }
+}
+
+#[async_trait]
+impl JobHandler for CaptureThumbHandler {
+    fn kind(&self) -> &'static str {
+        CAPTURE_THUMB
+    }
+
+    async fn run(&self, ctx: &JobContext, payload: Value) -> JobOutcome {
+        if ctx.is_cancelled() {
+            return JobOutcome::Cancelled;
+        }
+        let payload: CaptureThumbPayload =
+            match serde_json::from_value::<CaptureThumbPayload>(payload) {
+                Ok(payload) if !payload.capture_id.trim().is_empty() => payload,
+                Ok(_) => {
+                    return JobOutcome::Fail {
+                        error: "capture_thumb requires a capture_id".to_string(),
+                    };
+                }
+                Err(err) => {
+                    return JobOutcome::Fail {
+                        error: format!("invalid capture_thumb payload: {err}"),
+                    };
+                }
+            };
+        match crate::capture_thumb::process_capture_thumb(
+            &self.previews,
+            &self.router,
+            ctx.pool(),
+            &payload.capture_id,
+        )
+        .await
+        {
+            Ok(outcome) => {
+                ctx.report_progress_unthrottled(&serde_json::json!({
+                    "capture_id": payload.capture_id,
+                    "title": outcome.title,
+                    "thumb": outcome.thumb_blob_hash.is_some(),
+                }))
+                .await
+                .ok();
+                JobOutcome::Success
+            }
+            Err(IaError::Preview(
+                localwayback_preview::PreviewError::Busy(_)
+                | localwayback_preview::PreviewError::Timeout { .. }
+                | localwayback_preview::PreviewError::Io(_),
+            )) => JobOutcome::Retry {
+                error: "capture thumbnail render was busy or timed out".to_string(),
+                after: None,
+            },
+            Err(err) => retry_or_fail("Capture thumbnail", err),
+        }
+    }
+}
+
 pub fn register_ia_jobs(registry: &mut JobRegistry, service: Arc<IaService>) {
     registry.insert(IaItemHandler::new(service.clone()));
     registry.insert(IaCdxHandler::new(service.clone()));
     registry.insert(WarcIndexHandler::new(service));
+}
+
+pub fn register_capture_thumb_job(
+    registry: &mut JobRegistry,
+    previews: Arc<localwayback_preview::PreviewService>,
+    router: Arc<localwayback_storage::StorageRouter>,
+) {
+    registry.insert(CaptureThumbHandler::new(previews, router));
 }
 
 #[cfg(test)]

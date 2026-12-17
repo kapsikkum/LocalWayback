@@ -1936,7 +1936,18 @@ impl CrawlService {
                     })
                     .to_string(),
                 );
-                let _ = insert_capture(&self.pool, &new).await?;
+                let (capture_id, inserted) = insert_capture(&self.pool, &new).await?;
+                if inserted
+                    && let Some(mime) = new.mime.as_deref()
+                    && localwayback_ia::capture_thumb::is_html_mime(Some(mime))
+                {
+                    localwayback_ia::capture_thumb::maybe_enqueue_capture_thumb(
+                        ingest.router().enqueuer().map(|e| e.as_ref()),
+                        &capture_id,
+                        Some(mime),
+                    )
+                    .await;
+                }
             }
         }
         Ok(item_ids)

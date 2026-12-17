@@ -695,6 +695,12 @@ impl IaService {
                     row.mimetype.as_str().into(),
                 )
                 .await?;
+                crate::capture_thumb::maybe_enqueue_capture_thumb(
+                    self.ingest.router().enqueuer().map(|e| e.as_ref()),
+                    &id,
+                    Some(row.mimetype.as_str()),
+                )
+                .await;
                 let _ = tokio::fs::remove_file(&dest).await;
                 Ok(CdxOutcome {
                     inserted,
@@ -809,7 +815,15 @@ impl IaService {
                 })
                 .to_string(),
             );
-            repo::insert_capture(&self.pool, &capture).await?;
+            let (capture_id, inserted) = repo::insert_capture(&self.pool, &capture).await?;
+            if inserted {
+                crate::capture_thumb::maybe_enqueue_capture_thumb(
+                    self.ingest.router().enqueuer().map(|e| e.as_ref()),
+                    &capture_id,
+                    capture.mime.as_deref(),
+                )
+                .await;
+            }
         }
 
         repo::warc_import_upsert(
