@@ -2083,6 +2083,7 @@ dependencies = [
  "localwayback-app",
  "localwayback-core",
  "localwayback-export",
+ "localwayback-ia",
  "localwayback-ingest",
  "localwayback-preview",
  "localwayback-server",

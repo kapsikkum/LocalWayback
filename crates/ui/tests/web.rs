@@ -463,3 +463,411 @@ async fn crafted_urls_never_reach_response_headers() {
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert!(headers.get("x-evil").is_none());
 }
+
+async fn insert_status(state: &Arc<AppState>, timestamp: &str, url: &str, status: i64) {
+    let mut capture = NewCapture::new(
+        url.to_string(),
+        timestamp.to_string(),
+        "ia_cdx",
+        "ia_wayback",
+    );
+    capture.status = Some(status);
+    capture.mime = Some("text/html".to_string());
+    capture.digest = Some(format!("sha1:{timestamp}:{status}"));
+    repo::insert_capture(&state.pool, &capture)
+        .await
+        .expect("insert");
+}
+
+#[tokio::test]
+async fn wayback_landing_lists_sites_and_recent_capture_cards() {
+    let state = state().await;
+    insert_status(&state, "20050101000000", "http://example.com/two", 404).await;
+    insert_status(&state, "20000101000000", "http://example.com/one", 200).await;
+    insert_status(&state, "19990101000000", "http://www.example.com/home", 200).await;
+    insert_status(&state, "20010101000000", "http://other.org/", 200).await;
+    let router = content::router_with_state(state);
+
+    let (status, html) = body(router.clone(), "/web").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(html.contains("Sites"), "sites section missing: {html}");
+    assert!(
+        html.contains("Recent captures"),
+        "recent section missing: {html}"
+    );
+    assert!(html.contains("example.com"), "{html}");
+    assert!(html.contains("www.example.com"), "{html}");
+    assert!(html.contains("other.org"), "{html}");
+    assert!(
+        html.contains("capture-thumb"),
+        "thumbnail placeholder class missing: {html}"
+    );
+    assert!(html.contains("/two"), "recent card path missing: {html}");
+    assert!(
+        html.contains("2005-01-01 00:00:00"),
+        "recent card date missing"
+    );
+    assert!(
+        html.contains("status s-bad"),
+        "404 status badge missing: {html}"
+    );
+    let newer = html
+        .find("/web/20050101000000/http://example.com/two")
+        .expect("newer card");
+    let older = html
+        .find("/web/19990101000000/http://www.example.com/home")
+        .expect("older card");
+    assert!(
+        newer < older,
+        "recent captures must be ordered by timestamp_14"
+    );
+
+    let (status, site) = body(router, "/web?url=example.com/*").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(site.contains("Site captures"), "{site}");
+    assert!(
+        site.contains("/web?url=http%3A%2F%2Fexample.com%2Fone"),
+        "{site}"
+    );
+}
+
+#[tokio::test]
+async fn wayback_search_modes_and_status_filter_on_site_page() {
+    let state = state().await;
+    insert_status(&state, "20000101000000", "http://example.com/a", 200).await;
+    insert_status(&state, "20000102000000", "http://example.com/docs/x", 404).await;
+    insert_status(&state, "20000103000000", "http://example.com/docs/y", 200).await;
+    insert_status(&state, "20000104000000", "http://www.example.com/z", 200).await;
+    insert_status(&state, "20000105000000", "http://other.org/", 200).await;
+    let router = content::router_with_state(state);
+
+    let (status, html) = body(router.clone(), "/web?url=example.com/*").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(html.contains("example.com/a"), "{html}");
+    assert!(html.contains("example.com/docs/x"), "{html}");
+    assert!(
+        !html.contains("http://www.example.com/z"),
+        "bare host prefix must exclude www: {html}"
+    );
+
+    let (status, html) = body(router.clone(), "/web?url=*.example.com").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        html.contains("http://www.example.com/z"),
+        "domain wildcard must include subdomains: {html}"
+    );
+    assert!(
+        html.contains("http://example.com/a"),
+        "domain wildcard must include bare host: {html}"
+    );
+    assert!(!html.contains("http://other.org/"), "{html}");
+
+    let (status, html) = body(router.clone(), "/web?url=example.com/docs/*").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(html.contains("http://example.com/docs/x"), "{html}");
+    assert!(html.contains("http://example.com/docs/y"), "{html}");
+    assert!(
+        !html.contains("/web?url=http%3A%2F%2Fexample.com%2Fa\""),
+        "prefix must exclude sibling path: {html}"
+    );
+    assert!(
+        html.contains("href=\"/web/site?site=example.com"),
+        "breadcrumb host link missing: {html}"
+    );
+    assert!(html.contains(">docs<"), "path breadcrumb missing: {html}");
+
+    let (status, html) = body(
+        router.clone(),
+        "/web/site?site=example.com/*&status=4xx-5xx",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(html.contains("http://example.com/docs/x"), "{html}");
+    assert!(
+        !html.contains("http://example.com/docs/y"),
+        "status chip should hide other rows: {html}"
+    );
+    assert!(
+        html.contains("chip is-on"),
+        "active status chip missing: {html}"
+    );
+}
+
+#[tokio::test]
+async fn wayback_url_page_has_histogram_calendar_day_filter_and_actions() {
+    let state = state().await;
+    insert_status(&state, "20000101000000", "http://example.com/page", 200).await;
+    insert_status(&state, "20000101120000", "http://example.com/page", 404).await;
+    insert_status(&state, "20010101000000", "http://example.com/page", 200).await;
+    insert_status(&state, "20020101000000", "http://example.com/page", 301).await;
+    let router = content::router_with_state(state);
+    let page = "/web?url=http%3A%2F%2Fexample.com%2Fpage";
+
+    let (status, html) = body(router.clone(), page).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(html.contains("histo"), "year histogram missing: {html}");
+    assert!(
+        html.contains("role=\"group\""),
+        "histogram group missing: {html}"
+    );
+    assert!(
+        html.contains("aria-label=\"2000: 2 captures\""),
+        "histogram bar aria-label missing: {html}"
+    );
+    assert!(html.contains("year=2000"), "year bar link missing: {html}");
+    assert!(html.contains("year=2001"), "year bar link missing: {html}");
+    assert!(
+        html.contains("Capture again"),
+        "recapture action missing: {html}"
+    );
+    assert!(html.contains("action=\"/web/capture\""), "{html}");
+    assert!(html.contains("action=\"/web/watch\""), "{html}");
+    assert!(html.contains("TimeMap"), "TimeMap link missing: {html}");
+    assert!(html.contains("TimeGate"), "TimeGate link missing: {html}");
+
+    let (status, html) = body(router.clone(), &format!("{page}&status=4xx-5xx")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        html.contains("data-href=\"/web/20000101120000/http://example.com/page\""),
+        "404 capture should remain: {html}"
+    );
+    assert!(
+        !html.contains("data-href=\"/web/20000101000000/http://example.com/page\""),
+        "200 capture should be filtered out: {html}"
+    );
+    assert!(
+        html.contains("year=2000&#38;status=4xx-5xx"),
+        "year bar link must keep status: {html}"
+    );
+
+    let (status, html) = body(router.clone(), &format!("{page}&year=2000")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        html.contains("2000 calendar"),
+        "calendar heading missing: {html}"
+    );
+    for month in [
+        "January",
+        "February",
+        "March",
+        "April",
+        "May",
+        "June",
+        "July",
+        "August",
+        "September",
+        "October",
+        "November",
+        "December",
+    ] {
+        assert!(html.contains(month), "{month} missing from 12-month grid");
+    }
+    assert!(html.contains("day=20000101"), "day link missing: {html}");
+    assert!(
+        html.contains("year=2000&#38;day=20000101"),
+        "day link must keep year: {html}"
+    );
+    assert!(
+        html.contains("aria-label=\"January 1, 2000: 2 captures\""),
+        "calendar day aria-label missing: {html}"
+    );
+    assert!(html.contains("cal-l"), "intensity class missing: {html}");
+    assert!(
+        html.contains("is-sel"),
+        "selected day/year class missing: {html}"
+    );
+
+    let (status, html) = body(router.clone(), &format!("{page}&day=20000101")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        html.contains("Captures on 2000-01-01"),
+        "day panel missing: {html}"
+    );
+    assert!(
+        html.contains("/web/20000101000000/http://example.com/page"),
+        "{html}"
+    );
+    assert!(
+        html.contains("/web/20000101120000/http://example.com/page"),
+        "{html}"
+    );
+}
+
+#[tokio::test]
+async fn wayback_sites_and_site_pages_are_paginated() {
+    let state = state().await;
+    for index in 0..25 {
+        insert_status(
+            &state,
+            &format!("200001{:02}000000", index + 1),
+            &format!("http://site{index}.test/"),
+            200,
+        )
+        .await;
+    }
+    for index in 0..26 {
+        insert_status(
+            &state,
+            "20000101000000",
+            &format!("http://paged.test/page-{index}"),
+            200,
+        )
+        .await;
+    }
+    let router = content::router_with_state(state);
+
+    let (status, first) = body(router.clone(), "/web").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(first.contains("Page 1 of 2"), "{first}");
+    let (status, second) = body(router.clone(), "/web?page=2").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(second.contains("Page 2 of 2"), "{second}");
+    assert!(second.contains("Previous"), "{second}");
+
+    let (status, first) = body(router.clone(), "/web/site?site=paged.test/*").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(first.contains("Page 1 of 2"), "{first}");
+    let (status, second) = body(router, "/web/site?site=paged.test/*&page=2").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(second.contains("Page 2 of 2"), "{second}");
+}
+
+#[tokio::test]
+async fn wayback_rejects_malformed_filters_and_clamps_page() {
+    let state = state().await;
+    insert_status(&state, "20000101000000", "http://example.com/page", 200).await;
+    let router = content::router_with_state(state);
+    let page = "/web?url=http%3A%2F%2Fexample.com%2Fpage";
+
+    for path in [
+        format!("{page}&year=20x0"),
+        format!("{page}&day=20000230"),
+        format!("{page}&status=9xx"),
+        "/web?page=abc".to_string(),
+        "/web?page=0".to_string(),
+        "/web/site?site=*.&status=bogus".to_string(),
+        "/web/site?site=*.".to_string(),
+        "/web/site?site=example.com/*&year=20x0".to_string(),
+        "/web/site?site=example.com/*&day=20000230".to_string(),
+        "/web?q=example.com/*&status=bogus".to_string(),
+    ] {
+        let (status, _) = body(router.clone(), &path).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{path}");
+    }
+
+    let (status, html) = body(router.clone(), &format!("{page}&year=&day=&status=")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(html.contains("Captures of"), "{html}");
+    let (status, html) = body(router.clone(), "/web?page=999").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(html.contains("Sites"), "{html}");
+    assert!(!html.contains("Invalid wayback query"), "{html}");
+
+    let (status, _, bytes) = request(
+        router,
+        Request::get(format!("{page}&year=20x0&theme=dark"))
+            .body(Body::empty())
+            .expect("request"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let html = String::from_utf8_lossy(&bytes);
+    assert!(html.contains("data-theme=\"dark\""), "{html}");
+}
+
+#[tokio::test]
+async fn wayback_calendar_day_links_keep_year_and_status() {
+    let state = state().await;
+    insert_status(&state, "20000101000000", "http://example.com/page", 200).await;
+    insert_status(&state, "20000101120000", "http://example.com/page", 404).await;
+    let router = content::router_with_state(state);
+    let page = "/web?url=http%3A%2F%2Fexample.com%2Fpage";
+
+    let (status, html) = body(router, &format!("{page}&year=2000&status=2xx")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        html.contains("year=2000&#38;day=20000101&#38;status=2xx"),
+        "calendar day link must keep year and status: {html}"
+    );
+    assert!(
+        html.contains("year=2001&#38;status=2xx"),
+        "next-year link must keep status: {html}"
+    );
+}
+
+#[tokio::test]
+async fn wayback_prefix_without_slash_keeps_typed_query_and_excludes_boundary_host() {
+    let state = state().await;
+    for index in 0..26 {
+        insert_status(
+            &state,
+            "20000101000000",
+            &format!("http://slashless.test/dir/page-{index}"),
+            200,
+        )
+        .await;
+    }
+    insert_status(&state, "20000101000000", "http://slashless.test/other", 200).await;
+    insert_status(&state, "20000101000000", "http://example.com/a", 200).await;
+    insert_status(&state, "20000101000000", "http://example.community/a", 200).await;
+    let router = content::router_with_state(state);
+
+    let (status, first) = body(router.clone(), "/web/site?site=slashless.test/dir*").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(first.contains("value=\"slashless.test/dir*\""), "{first}");
+    assert!(
+        !first.contains("slashless.test/dir/*"),
+        "typed prefix must not gain a slash: {first}"
+    );
+    assert!(first.contains("slashless.test/dir/page-0"), "{first}");
+    assert!(!first.contains("slashless.test/other"), "{first}");
+    assert!(first.contains("Page 1 of 2"), "{first}");
+    let (status, second) = body(router.clone(), "/web/site?site=slashless.test/dir*&page=2").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(second.contains("Page 2 of 2"), "{second}");
+    assert!(second.contains("Previous"), "{second}");
+
+    let (status, html) = body(router, "/web?url=example.com/*").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(html.contains("http://example.com/a"), "{html}");
+    assert!(
+        !html.contains("example.community"),
+        "boundary host must be excluded: {html}"
+    );
+}
+
+#[tokio::test]
+async fn wayback_escapes_odd_characters_in_urls_and_links() {
+    let state = state().await;
+    insert_status(
+        &state,
+        "20000101000000",
+        "http://odd.test/a?x=1&y=\"quoted\"",
+        200,
+    )
+    .await;
+    insert_status(
+        &state,
+        "20000102000000",
+        "http://odd.test/<script>alert(1)</script>",
+        200,
+    )
+    .await;
+    let router = content::router_with_state(state);
+
+    let (status, html) = body(router, "/web/site?site=odd.test/*").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(html.contains("x=1&#38;y=&#34;quoted&#34;"), "{html}");
+    assert!(
+        html.contains("x%3D1%26y%3D%22quoted%22"),
+        "site URL link must be percent-encoded: {html}"
+    );
+    assert!(
+        !html.contains("<script>alert(1)"),
+        "URL text must be HTML-escaped: {html}"
+    );
+    assert!(
+        html.contains("&#60;script&#62;alert(1)&#60;/script&#62;"),
+        "{html}"
+    );
+}
