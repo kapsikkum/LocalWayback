@@ -4723,10 +4723,10 @@ async fn ingest_torrent_page(
     app: Option<Extension<Arc<AppState>>>,
 ) -> Response {
     let Some(Extension(app)) = app else {
-        return Redirect::to("/setup/torrents").into_response();
+        return Redirect::to("/torrents/setup").into_response();
     };
     if !torrents_enabled(Some(&app)).await {
-        return Redirect::to("/setup/torrents").into_response();
+        return Redirect::to("/torrents/setup").into_response();
     }
     torrent_page(theme, StatusCode::OK, String::new(), String::new(), None)
 }
@@ -4737,10 +4737,10 @@ async fn ingest_torrent_upload(
     mut multipart: Multipart,
 ) -> Response {
     let Some(Extension(app)) = app else {
-        return Redirect::to("/setup/torrents").into_response();
+        return Redirect::to("/torrents/setup").into_response();
     };
     if !torrents_enabled(Some(&app)).await {
-        return Redirect::to("/setup/torrents").into_response();
+        return Redirect::to("/torrents/setup").into_response();
     }
     let mut magnet = String::new();
     let mut identifier = String::new();

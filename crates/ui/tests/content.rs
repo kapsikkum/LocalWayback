@@ -331,7 +331,7 @@ async fn torrent_tab_is_hidden_when_torrents_are_disabled() {
     assert_eq!(status, StatusCode::SEE_OTHER);
     assert_eq!(
         headers.get(header::LOCATION).unwrap(),
-        "/setup/torrents",
+        "/torrents/setup",
         "disabled torrents should send the operator to consent"
     );
 }

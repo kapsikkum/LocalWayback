@@ -5,9 +5,10 @@
 <div class="page-head">
   <div>
     <h1 class="t-title">Torrent setup and legal acknowledgement</h1>
-    <p class="lede">Torrent support is opt-in twice: the general warning below, then a separate DHT acknowledgement.</p>
+    <p class="lede">Torrent support is opt-in twice: the general warning below and the DHT swarm-observation acknowledgement. Both live in one form.</p>
   </div>
 </div>
+{% include "reader/_torrents_tabs.html" %}
 
 <div class="alert s-warn-box"><svg class="i"><use href="#i-alert"/></svg>
   <div>Torrent activity can be illegal depending on where you are and what you archive. The authors of LocalWayback do not condone piracy. Only archive material you have the right to keep. Enabling this makes your instance participate in BitTorrent indexing (and, if you also enable DHT, in swarm observation).</div>
@@ -16,45 +17,113 @@
 <div class="cols-side">
   <div class="stack">
     <section class="panel">
-      <div class="panel-h"><h2><svg class="i"><use href="#i-shield"/></svg>Torrent acknowledgement</h2></div>
+      <div class="panel-h"><h2><svg class="i"><use href="#i-shield"/></svg>Torrent and DHT acknowledgement</h2></div>
       <div class="panel-b stack">
-        {% match status.acknowledged_at %}
-        {% when Some with (at) %}
-        <p><b>Acknowledged.</b> Recorded at <span class="mono">{{ at }}</span>{% match status.acknowledged_by %}{% when Some with (actor) %} by <span class="mono">{{ actor }}</span>{% when None %}{% endmatch %}.</p>
-        <p class="hint">Effective state: {% if status.effective %}enabled{% else %}off — set <span class="mono">[torrents] enabled = true</span> and restart{% endif %}.</p>
-        {% when None %}
-        <p>Torrent support remains <b>off</b> until this acknowledgement is recorded. Setting <span class="mono">[torrents] enabled = true</span> in config is not enough.</p>
-        <form method="post" action="/setup/torrents" class="stack-sm">
-          <label class="check wrap"><input type="checkbox" name="accept" value="yes"><span class="name">I have read the warning and accept the legal risk.</span></label>
+        {% if status.acknowledged_at.is_none() || status.dht_acknowledged_at.is_none() %}
+        <p class="t-sm t-2">Each acknowledgement is recorded separately. Tick the acknowledgements you are ready to make; DHT needs the torrent acknowledgement first. Type <span class="mono">I understand</span> once.</p>
+        <form method="post" action="/torrents/setup" class="stack">
+          {% match status.acknowledged_at %}
+          {% when Some with (at) %}
+          <p><b>Torrent acknowledged.</b> Recorded at <span class="mono">{{ at }}</span>{% match status.acknowledged_by %}{% when Some with (actor) %} by <span class="mono">{{ actor }}</span>{% when None %}{% endmatch %}.</p>
+          <p class="hint">Effective state: {% if status.effective %}enabled{% else %}off — set <span class="mono">[torrents] enabled = true</span> and restart{% endif %}.</p>
+          {% when None %}
+          <label class="check wrap"><input type="checkbox" name="accept_torrents" value="yes"><span class="name">I have read the warning and accept the legal risk.</span></label>
+          {% endmatch %}
+          {% match status.dht_acknowledged_at %}
+          {% when Some with (at) %}
+          <p><b>DHT acknowledged.</b> Recorded at <span class="mono">{{ at }}</span>{% match status.dht_acknowledged_by %}{% when Some with (actor) %} by <span class="mono">{{ actor }}</span>{% when None %}{% endmatch %}. Effective state: {% if status.dht_effective %}enabled{% else %}off — set <span class="mono">[torrents] dht_enabled = true</span> and restart{% endif %}.</p>
+          {% when None %}
+          <label class="check wrap"><input type="checkbox" name="accept_dht" value="yes"><span class="name">I accept participating in swarm observation. The DHT observes public swarms and never fetches payloads or seeds.</span></label>
+          {% endmatch %}
           <label class="field"><span class="label-t">Type <span class="mono">I understand</span> to confirm</span>
             <input class="input mono" name="phrase" autocomplete="off" required>
           </label>
-          <button class="btn btn-primary" type="submit">Record acknowledgement</button>
+          <div class="row"><button class="btn btn-primary" type="submit">Record acknowledgement</button></div>
         </form>
-        {% endmatch %}
-      </div>
-    </section>
-
-    <section class="panel">
-      <div class="panel-h"><h2><svg class="i"><use href="#i-network"/></svg>DHT acknowledgement</h2></div>
-      <div class="panel-b stack">
-        {% if status.acknowledged_at.is_none() %}
-        <p>Disabled — requires the torrent acknowledgement first. The DHT cannot be enabled from this page until the warning above is accepted.</p>
-        {% else if status.dht_acknowledged_at.is_some() %}
-        <p><b>DHT acknowledged.</b> Effective state: {% if status.dht_effective %}enabled{% else %}off — set <span class="mono">[torrents] dht_enabled = true</span> and restart{% endif %}.</p>
         {% else %}
-        <p>The DHT crawler is a second opt-in. It observes public swarms; it never fetches payloads or seeds.</p>
-        <form method="post" action="/setup/torrents/dht" class="stack-sm">
-          <label class="check wrap"><input type="checkbox" name="accept" value="yes"><span class="name">I accept participating in swarm observation.</span></label>
-          <label class="field"><span class="label-t">Type <span class="mono">I understand</span> to confirm</span>
-            <input class="input mono" name="phrase" autocomplete="off" required>
-          </label>
-          <button class="btn btn-primary" type="submit">Record DHT acknowledgement</button>
-        </form>
+        <p><b>Torrent acknowledged.</b> Recorded at <span class="mono">{{ status.acknowledged_at.unwrap() }}</span>. Effective state: {% if status.effective %}enabled{% else %}off — set <span class="mono">[torrents] enabled = true</span> and restart{% endif %}.</p>
+        <p><b>DHT acknowledged.</b> Recorded at <span class="mono">{{ status.dht_acknowledged_at.unwrap() }}</span>. Effective state: {% if status.dht_effective %}enabled{% else %}off — set <span class="mono">[torrents] dht_enabled = true</span> and restart{% endif %}.</p>
         {% endif %}
       </div>
-      <div class="panel-f">The DHT still needs <span class="mono">[torrents] dht_enabled = true</span> in config. Enabling torrents does not enable DHT.</div>
+      <div class="panel-f">Enabling torrents does not enable DHT. The DHT still needs <span class="mono">[torrents] dht_enabled = true</span> in config.</div>
     </section>
+
+    {% if show_admin %}
+    <section class="panel" id="admin-dht">
+      <div class="panel-h"><h2><svg class="i"><use href="#i-network"/></svg>Admin · DHT observation and blocklist</h2><span class="t-xs t-3">operator only</span></div>
+      {% if !status.effective %}
+      <div class="panel-b stack">
+        <p>This instance has not enabled torrent metadata indexing. The panel does not query the torrent tables. Set <span class="mono">[torrents] enabled = true</span> and record the legal-risk acknowledgement first.</p>
+        <div class="row-wrap"><a class="btn btn-sm" href="/admin">Back to overview</a></div>
+      </div>
+      {% else %}
+      <div class="panel-b stack">
+        <div class="grid-4">
+          <div class="stat"><div class="lbl">Torrents</div><div class="fig t-fig">{{ torrent_total }}</div><div class="delta">metadata rows</div></div>
+          <div class="stat"><div class="lbl">Indexed</div><div class="fig t-fig">{{ torrent_indexed }}</div><div class="delta">state = indexed</div></div>
+          <div class="stat"><div class="lbl">Indexed bytes</div><div class="fig t-fig">{{ torrent_bytes }}</div><div class="delta">sum of file sizes</div></div>
+          <div class="stat"><div class="lbl">Bytes held</div><div class="fig t-fig">{{ torrents_held }}</div><div class="delta">verified content only</div></div>
+        </div>
+      </div>
+      {% if status.dht_effective %}
+      <div class="panel-b stack">
+        <h3>DHT observation</h3>
+        {% match dht %}
+        {% when Some with (d) %}
+        <p class="t-xs t-3">last run {{ d.last_run }}</p>
+        <div class="grid-4">
+          <div class="stat"><div class="lbl">Nodes</div><div class="fig t-fig">{{ d.nodes }}</div><div class="delta">{{ d.stale_nodes }} stale</div></div>
+          <div class="stat"><div class="lbl">Discoveries</div><div class="fig t-fig">{{ d.discoveries }}</div><div class="delta">{{ d.pending }} pending</div></div>
+          <div class="stat"><div class="lbl">Fetched</div><div class="fig t-fig">{{ d.fetched }}</div><div class="delta">{{ d.failed }} failed · {{ d.skipped }} skipped</div></div>
+          <div class="stat"><div class="lbl">Queue</div><div class="fig t-fig">{{ d.queue_depth }}</div><div class="delta">dht jobs queued/running</div></div>
+        </div>
+        <dl class="kv">
+          <dt>observations retained</dt><dd>{{ d.observations }}</dd>
+          <dt>blocked</dt><dd>{{ d.blocked }}</dd>
+          <dt>blocklist entries</dt><dd>{{ d.blocklist }}</dd>
+          <dt>metadata states</dt><dd>pending {{ d.pending }} · fetched {{ d.fetched }} · failed {{ d.failed }} · blocked {{ d.blocked }} · skipped {{ d.skipped }}</dd>
+        </dl>
+        <p class="hint">DHT is observation-only. No payload fetch or seeding uses these counters.</p>
+        {% when None %}
+        <p class="t-2">No DHT run has produced figures yet.</p>
+        {% endmatch %}
+      </div>
+      <div class="panel-b stack">
+        <h3>Recent DHT runs</h3>
+        {% if dht_runs.len() == 0 %}<p class="t-sm t-2">No runs recorded.</p>{% else %}
+        <div class="tbl-wrap"><table class="tbl">
+          <thead><tr><th>Run</th><th>Started</th><th>Finished</th><th>Counters</th><th>Stopped</th></tr></thead>
+          <tbody>{% for run in dht_runs %}<tr><td class="mono t-xs">{{ run.id }}</td><td>{{ run.started }}</td><td>{{ run.finished }}</td><td class="mono t-xs">{{ run.counters }}</td><td>{{ run.stopped }}</td></tr>{% endfor %}</tbody>
+        </table></div>
+        {% endif %}
+      </div>
+      <div class="panel-b stack">
+        <h3>DHT blocklist</h3>
+        <p class="t-xs t-3">{{ blocklist.len() }} shown</p>
+        {% if blocklist.len() == 0 %}<p class="t-sm t-2">No infohash is blocked.</p>{% else %}
+        <div class="tbl-wrap"><table class="tbl">
+          <thead><tr><th>SHA-1 infohash</th><th>Reason</th><th>Added</th><th>Source</th></tr></thead>
+          <tbody>{% for entry in blocklist %}<tr><td class="mono">{{ entry.hash }}</td><td>{{ entry.reason }}</td><td>{{ entry.added }}</td><td>{{ entry.source }}</td></tr>{% endfor %}</tbody>
+        </table></div>
+        {% endif %}
+        <p class="hint">Import, list and remove through <span class="mono">/api/v1/admin/dht/blocklist</span>. A blocked hash never produces a torrent row or file names.</p>
+      </div>
+      <div class="panel-f">Retention and rate limits come from <span class="mono">[torrents]</span>; raw observations are pruned, discoveries are kept.</div>
+      {% else if status.dht_acknowledged_at.is_none() %}
+      <div class="panel-b stack">
+        <h3>DHT disabled — requires acknowledgement</h3>
+        <p>The DHT crawler is off. It needs a second acknowledgement even when torrent metadata indexing is enabled; use the form above.</p>
+        <p class="hint">Set <span class="mono">[torrents] dht_enabled = true</span> after acknowledging. The DHT never fetches payloads.</p>
+      </div>
+      {% else %}
+      <div class="panel-b stack">
+        <h3>DHT disabled</h3>
+        <p>The DHT acknowledgement is recorded, but <span class="mono">[torrents] dht_enabled = false</span>. No DHT query is made.</p>
+      </div>
+      {% endif %}
+      {% endif %}
+    </section>
+    {% endif %}
   </div>
 
   <aside class="stack">

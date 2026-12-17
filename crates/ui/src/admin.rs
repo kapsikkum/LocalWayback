@@ -31,8 +31,6 @@ use localwayback_core::formats;
 use localwayback_core::repos::items::OriginCheckRecord;
 use localwayback_core::repos::notifications as notification_repo;
 use localwayback_core::repos::replicas::ReplicaRecord;
-use localwayback_torrent::gate::{self, TorrentsStatus};
-use localwayback_torrent::{dht, repo as torrent_repo};
 use rust_embed::RustEmbed;
 use serde::Deserialize;
 use serde_json::Value;
@@ -132,7 +130,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/admin/integrity/parity/{id}/verify", post(verify_parity))
         .route("/admin/integrity/parity/{id}/repair", post(repair_parity))
         .route("/admin/integrity/parity/{id}/delete", post(delete_parity))
-        .route("/admin/torrents", get(torrents))
+        .route("/admin/torrents", get(torrents_redirect))
         .route("/admin/takedowns", get(takedowns).post(create_takedown))
         .route("/admin/takedowns/{id}/apply", post(apply_takedown))
         .route("/admin/takedowns/{id}/reject", post(reject_takedown))
@@ -2693,82 +2691,8 @@ fn crawl_kv(key: &str, value: String) -> CrawlKvView {
     }
 }
 
-async fn torrents(State(app): State<Arc<AppState>>, Theme(theme): Theme) -> Response {
-    let status = match gate::status(&app.pool, &app.config).await {
-        Ok(status) => status,
-        Err(err) => return (StatusCode::INTERNAL_SERVER_ERROR, format!("{err}\n")).into_response(),
-    };
-    let mut page = TorrentsAdminPage {
-        theme,
-        nav: "admin",
-        active: "torrents",
-        status,
-        torrent_total: "0".to_string(),
-        torrent_indexed: "0".to_string(),
-        torrent_bytes: "0 B".to_string(),
-        torrents_held: "0 B".to_string(),
-        dht: None,
-        dht_runs: Vec::new(),
-        blocklist: Vec::new(),
-    };
-    if !page.status.effective {
-        return render(&page);
-    }
-    if let Ok(stats) = torrent_repo::stats(&app.pool).await {
-        page.torrent_total = format_count(stats.torrents);
-        page.torrent_indexed = format_count(stats.indexed);
-        page.torrent_bytes = format_bytes(stats.total_bytes);
-        page.torrents_held = format_bytes(stats.bytes_held);
-    }
-    if !page.status.dht_effective {
-        return render(&page);
-    }
-    if let Ok(summary) = dht::repo::summary(&app.pool).await {
-        page.dht = Some(DhtAdminView {
-            nodes: format_count(summary.nodes),
-            stale_nodes: format_count(summary.stale_nodes),
-            discoveries: format_count(summary.discoveries),
-            pending: format_count(summary.pending),
-            fetched: format_count(summary.fetched),
-            failed: format_count(summary.failed),
-            blocked: format_count(summary.blocked),
-            skipped: format_count(summary.skipped),
-            observations: format_count(summary.observations),
-            blocklist: format_count(summary.blocklist),
-            queue_depth: format_count(summary.queue_depth),
-            last_run: summary
-                .last_run_at
-                .map(format_datetime)
-                .unwrap_or_else(|| "never".to_string()),
-        });
-    }
-    if let Ok(runs) = dht::repo::recent_runs(&app.pool, 10).await {
-        page.dht_runs = runs
-            .iter()
-            .map(|run| DhtRunView {
-                id: run.id.clone(),
-                started: format_datetime(run.started_at),
-                finished: run
-                    .finished_at
-                    .map(format_datetime)
-                    .unwrap_or_else(|| "running".to_string()),
-                counters: run.counters_json.clone().unwrap_or_default(),
-                stopped: run.stopped_reason.clone().unwrap_or_default(),
-            })
-            .collect();
-    }
-    if let Ok(entries) = dht::repo::blocklist(&app.pool, 100).await {
-        page.blocklist = entries
-            .iter()
-            .map(|entry| DhtBlockView {
-                hash: entry.sha1_hex.clone(),
-                reason: entry.reason.clone().unwrap_or_default(),
-                added: format_datetime(entry.added_at),
-                source: entry.source.clone().unwrap_or_default(),
-            })
-            .collect();
-    }
-    render(&page)
+async fn torrents_redirect() -> Response {
+    Redirect::to("/torrents/setup").into_response()
 }
 
 #[derive(Deserialize)]
