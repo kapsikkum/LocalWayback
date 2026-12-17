@@ -10,11 +10,6 @@
 <h1 class="t-title">Crawler</h1>
 <p class="lede">Bounded, polite, resumable. The frontier lives in the database, so a killed run resumes at the URL, not at the beginning.</p>
 </div>
-<div class="row">
-{% if enabled %}
-<a class="btn" href="/admin/crawl#seeds">Seeds</a>
-{% endif %}
-</div>
 </div>
 {% if !enabled %}
 <div class="alert alert-warn" role="status">
@@ -35,6 +30,20 @@
 <h2><svg class="i"><use href="#i-network"/></svg>Seeds</h2>
 </div>
 <div class="panel-b stack">
+<form class="stack" method="post" action="/admin/crawl/seeds">
+  <div class="grid-2">
+    <div class="field"><label class="label-t" for="crawl-seed-url">Seed URL</label><input class="input mono" id="crawl-seed-url" name="url" type="text" placeholder="https://example.org/" maxlength="2048" required></div>
+    <div class="field"><label class="label-t" for="crawl-seed-name">Name</label><input class="input" id="crawl-seed-name" name="name" type="text" maxlength="120" placeholder="defaults to the host"></div>
+  </div>
+  <div class="grid-2">
+    <div class="field"><label class="label-t" for="crawl-seed-kind">Kind</label><select class="select" id="crawl-seed-kind" name="kind"><option value="url">URL</option><option value="sitemap">Sitemap</option><option value="feed">Feed</option><option value="ia_cdx">IA CDX query</option><option value="warc">WARC item</option></select></div>
+    <div class="field"><label class="label-t" for="crawl-seed-schedule">Schedule</label><input class="input mono" id="crawl-seed-schedule" name="schedule" type="text" maxlength="120" placeholder="optional cron, e.g. 0 3 * * *"></div>
+  </div>
+  <div class="spread">
+    <span class="hint">Adds a seed with a prefix scope. Use Dry run after adding before running it.</span>
+    <button class="btn btn-primary" type="submit">Add seed</button>
+  </div>
+</form>
 <div class="crawl-seeds">
 {% for s in seeds %}
 <div class="crawl-seed" id="seed-{{ s.id }}">
@@ -60,7 +69,7 @@
 </div>
 {% endfor %}
 {% if seeds.is_empty() %}
-<p class="t-sm t-2">No seeds yet. Add one with <code>localwayback crawl add</code>.</p>
+<p class="t-sm t-2">No seeds yet. Add one with the form above.</p>
 {% endif %}
 </div>
 </div>
@@ -75,7 +84,7 @@
 </div>
 <div class="panel-b stack">
 <div class="row-wrap mb-3">{% call ui::status(run.status_class, run.status_label) %}<span class="t-sm t-2">{{ run.seed }} · {{ run.pages }} pages · {{ run.frontier }} queued</span><span class="right row">
-<form method="post" action="/admin/crawl/runs/{{ run.id }}/pause"><button class="btn btn-sm" type="submit">Pause</button></form>
+{% if run.paused %}<form method="post" action="/admin/crawl/runs/{{ run.id }}/resume"><button class="btn btn-sm" type="submit">Resume</button></form>{% else %}<form method="post" action="/admin/crawl/runs/{{ run.id }}/pause"><button class="btn btn-sm" type="submit">Pause</button></form>{% endif %}
 <form method="post" action="/admin/crawl/runs/{{ run.id }}/cancel"><button class="btn btn-sm btn-danger" type="submit">Cancel</button></form>
 </span></div>
 {% if !run.current_url.is_empty() %}

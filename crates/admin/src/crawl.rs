@@ -8,7 +8,7 @@
 use std::sync::Arc;
 
 use localwayback_crawl::model::{CrawlRun, HostState, Seed};
-use localwayback_crawl::{CrawlService, DryRunReport, repo};
+use localwayback_crawl::{CrawlService, DryRunReport, NewSeed, repo};
 use serde::Serialize;
 
 use crate::error::{AdminError, Result};
@@ -68,6 +68,11 @@ fn service(state: &AdminState) -> Result<Arc<CrawlService>> {
         state.jobs.clone(),
     )?;
     Ok(service)
+}
+
+pub async fn add_seed(state: &AdminState, new: NewSeed) -> Result<String> {
+    let service = service(state)?;
+    service.add_seed(new).await.map_err(map_error)
 }
 
 pub async fn run_seed(state: &AdminState, seed_id: &str) -> Result<String> {

@@ -952,6 +952,74 @@ async fn account_posts_are_inert_when_auth_is_disabled() {
 }
 
 #[tokio::test]
+async fn export_form_is_post_with_injected_csrf_and_preview_gets() {
+    let fixture = fixture().await;
+    add_user(&fixture.state, "alice", "uploader").await;
+    let (_, body, cookie) = login(&fixture.app, "alice").await;
+    let csrf = body["csrf_token"].as_str().expect("csrf").to_string();
+
+    let response = request(
+        &fixture.app,
+        "GET",
+        "/export",
+        None,
+        &[(header::COOKIE.as_str(), cookie.clone())],
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let html = response_text(response).await;
+    let form_start = html.find("<form id=\"export-form\"").expect("export form");
+    let form_end = html[form_start..].find('>').expect("form tag end") + form_start;
+    let tag = &html[form_start..=form_end];
+    assert!(tag.contains("method=\"post\""), "{tag}");
+    assert!(tag.contains("action=\"/export\""), "{tag}");
+    let after_form = &html[form_end + 1..];
+    assert!(
+        after_form.starts_with("<input type=\"hidden\" name=\"csrf_token\""),
+        "csrf hidden field injected right after form tag"
+    );
+    assert!(html.contains("formmethod=\"get\""), "preview is a GET");
+
+    let response = request(
+        &fixture.app,
+        "POST",
+        "/export",
+        Some(Body::from("scope=archive&format=bagit")),
+        &[
+            (header::COOKIE.as_str(), cookie.clone()),
+            (
+                header::CONTENT_TYPE.as_str(),
+                "application/x-www-form-urlencoded".to_string(),
+            ),
+        ],
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+
+    let response = request(
+        &fixture.app,
+        "POST",
+        "/export",
+        Some(Body::from(format!(
+            "csrf_token={csrf}&scope=archive&format=bagit"
+        ))),
+        &[
+            (header::COOKIE.as_str(), cookie),
+            (
+                header::CONTENT_TYPE.as_str(),
+                "application/x-www-form-urlencoded".to_string(),
+            ),
+        ],
+    )
+    .await;
+    assert_eq!(
+        response.status(),
+        StatusCode::SERVICE_UNAVAILABLE,
+        "CSRF passes and the handler reports the missing queue"
+    );
+}
+
+#[tokio::test]
 async fn collection_form_post_needs_write_role_and_csrf() {
     let fixture = fixture().await;
     let _uploader_id = add_user(&fixture.state, "alice", "uploader").await;
