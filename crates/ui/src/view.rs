@@ -79,6 +79,58 @@ impl ItemView {
 }
 
 #[derive(Debug, Clone, Default)]
+pub struct CaptureCardView {
+    pub id: String,
+    pub title: String,
+    pub url: String,
+    pub display: String,
+    pub href: String,
+    pub thumb: Option<String>,
+    pub origin_label: String,
+    pub origin_css: String,
+    pub status: String,
+}
+
+impl CaptureCardView {
+    pub fn from_record(capture: &localwayback_ia::CaptureRecord) -> Self {
+        Self {
+            id: capture.id.clone(),
+            title: localwayback_ia::capture_display_title(capture),
+            url: capture.original_url.clone(),
+            display: capture.display_timestamp(),
+            href: localwayback_ia::replay_path(&capture.timestamp_14, &capture.original_url),
+            thumb: localwayback_ia::capture_thumb_url(capture),
+            origin_label: capture_origin_label(&capture.origin),
+            origin_css: capture_origin_css(&capture.origin),
+            status: capture
+                .status
+                .map(|status| status.to_string())
+                .unwrap_or_else(|| "—".to_string()),
+        }
+    }
+}
+
+fn capture_origin_label(origin: &str) -> String {
+    match origin {
+        "ia_wayback" => "IA · wayback".to_string(),
+        "ia_cdx" => "IA · CDX".to_string(),
+        "crawl" | "live_crawl" => "crawl".to_string(),
+        "warc_import" | "local_warc" => "WARC".to_string(),
+        other => other.replace('_', " "),
+    }
+}
+
+fn capture_origin_css(origin: &str) -> String {
+    match origin {
+        "ia_wayback" => "ia-wayback".to_string(),
+        "ia_cdx" => "ia-item".to_string(),
+        "crawl" | "live_crawl" => "crawl".to_string(),
+        "warc_import" | "local_warc" => "warc".to_string(),
+        _ => "ia-item".to_string(),
+    }
+}
+
+#[derive(Debug, Clone, Default)]
 pub struct ItemDetail {
     pub item: ItemView,
     pub provenance_json: Option<String>,

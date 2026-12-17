@@ -45,6 +45,7 @@ struct IndexPage {
     nav: &'static str,
     stats: view::Stats,
     recent: Vec<ItemView>,
+    recent_captures: Vec<view::CaptureCardView>,
     collections: Vec<view::CollectionView>,
     origins: Vec<view::OriginView>,
     tiers: Vec<view::TierView>,
@@ -179,10 +180,9 @@ async fn index(
             .unwrap_or(0);
         let mut recent = items::list(&state.pool, &Default::default(), None, 64, access).await?;
         recent.items.truncate(8);
-        // Crawl runs and manifests are real archived blobs, but they are
-        // plumbing; the user-facing crawl surface is /web. Keep the home
-        // "Recently added" strip for uploaded and imported content.
-        recent.items.retain(|item| item.origin != "crawl");
+        let recent_captures = localwayback_ia::repo::list_newest(&state.pool, 8)
+            .await
+            .unwrap_or_default();
         let all_collections = collections::list_with_counts(&state.pool, access).await?;
         let origins = items::count_by_origin_visible(&state.pool, access).await?;
         let mut tag_counts = tags::list_with_counts(&state.pool, None, 12, access).await?;
@@ -204,6 +204,7 @@ async fn index(
             capture_count,
             repo_count,
             recent,
+            recent_captures,
             all_collections,
             origins,
             tag_counts,
@@ -218,6 +219,7 @@ async fn index(
         capture_count,
         repo_count,
         recent,
+        recent_captures,
         all_collections,
         origins,
         tag_counts,
@@ -254,6 +256,10 @@ async fn index(
             bytes: view::format_bytes(bytes),
         },
         recent: item_views(&state, &recent.items).await,
+        recent_captures: recent_captures
+            .iter()
+            .map(view::CaptureCardView::from_record)
+            .collect(),
         collections,
         origins: origins
             .iter()

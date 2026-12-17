@@ -10,6 +10,8 @@ use localwayback_core::config::{Config, DatabaseConfig};
 use localwayback_core::db;
 use localwayback_core::jobs::JobQueue;
 use localwayback_core::repos::{collections, tags};
+use localwayback_ia::NewCapture;
+use localwayback_ia::repo as ia_repo;
 use localwayback_ingest::{IngestRequest, IngestService};
 use localwayback_preview::{BlobReader, PreviewConfig, PreviewRequest, PreviewService};
 use localwayback_storage::StorageRouter;
@@ -222,4 +224,61 @@ async fn listing_handlers_render_cached_thumbnails_and_enqueue_missing_once() {
         1,
         "second load must reuse the pending render"
     );
+}
+
+#[tokio::test]
+async fn home_shows_recent_captures_newest_first_with_thumbnails() {
+    let env = env().await;
+    let mut older = NewCapture::new(
+        "http://example.com/old",
+        "20000101000000",
+        "ia_cdx",
+        "ia_wayback",
+    );
+    older.status = Some(200);
+    older.mime = Some("text/html".to_string());
+    let (older_id, _) = ia_repo::insert_capture(&env.state.pool, &older)
+        .await
+        .expect("older");
+    ia_repo::set_capture_thumbnail(&env.state.pool, &older_id, Some("Older capture"), None)
+        .await
+        .expect("older title");
+
+    let mut newer = NewCapture::new(
+        "http://example.com/new",
+        "20030101000000",
+        "ia_cdx",
+        "ia_wayback",
+    );
+    newer.status = Some(200);
+    newer.mime = Some("text/html".to_string());
+    let (newer_id, _) = ia_repo::insert_capture(&env.state.pool, &newer)
+        .await
+        .expect("newer");
+    let hash = "a".repeat(64);
+    ia_repo::set_capture_thumbnail(
+        &env.state.pool,
+        &newer_id,
+        Some("Newest capture"),
+        Some(&hash),
+    )
+    .await
+    .expect("newer thumb");
+
+    let (status, home) = get(&env, "/").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(home.contains("Recent captures"), "capture strip missing");
+    assert!(home.contains("Newest capture"));
+    assert!(home.contains("Older capture"));
+    assert!(
+        home.contains(&format!("/api/v1/captures/{newer_id}/thumb")),
+        "capture thumb URL missing: {home}"
+    );
+    assert!(
+        home.contains("/web/20030101000000/http://example.com/new"),
+        "capture strip must link to replay: {home}"
+    );
+    let newer_pos = home.find("Newest capture").expect("newer");
+    let older_pos = home.find("Older capture").expect("older");
+    assert!(newer_pos < older_pos, "captures must be newest first");
 }

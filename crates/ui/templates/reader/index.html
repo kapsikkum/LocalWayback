@@ -47,6 +47,23 @@
   {% endif %}
 </section>
 
+<section aria-labelledby="h-captures">
+  <h2 class="section-title" id="h-captures">Recent captures <span class="t-xs"><a href="/web">All captures</a></span></h2>
+  {% if recent_captures.len() == 0 %}
+  <div class="panel"><div class="panel-b t-sm t-2">No web captures yet. Backfill from the Internet Archive or crawl a page from <a href="/web">Web</a>.</div></div>
+  {% else %}
+  <div class="grid-cards">
+    {% for capture in recent_captures %}
+    <a class="card-item o-{{ capture.origin_css }}" href="{{ capture.href }}">
+      <div class="thumb-box md">{% match capture.thumb %}{% when Some with (thumb) %}<img class="thumb" src="{{ thumb }}" alt="" loading="lazy">{% when None %}<svg class="thumb" aria-hidden="true"><use href="#i-globe"/></svg>{% endmatch %}</div>
+      <div><h3>{{ capture.title }}</h3><div class="meta">{{ capture.display }} · {{ capture.url }}</div></div>
+      <div class="foot"><span class="origin o-{{ capture.origin_css }}">{{ capture.origin_label }}</span><span class="status s-none">{{ capture.status }}</span></div>
+    </a>
+    {% endfor %}
+  </div>
+  {% endif %}
+</section>
+
 <section aria-labelledby="h-recent">
   <h2 class="section-title" id="h-recent">Recently added <span class="t-xs"><a href="/search">Search all items</a></span></h2>
   {% if recent.len() == 0 %}
