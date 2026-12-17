@@ -5,9 +5,7 @@
   var prefix = String(cfg.prefix || '/web/');
   var archivedOrigin = String(cfg.origin || '');
   if (!ts) return;
-
   var modeRe = /^(?:id_|if_|im_|cs_)/;
-
   function currentOriginal() {
     var path = location.pathname;
     var base = prefix + ts;
@@ -22,7 +20,6 @@
     }
     return archivedOrigin ? archivedOrigin + '/' : location.origin + '/';
   }
-
   function encodeArchived(abs) {
     var out = '';
     for (var i = 0; i < abs.length; i += 1) {
@@ -36,7 +33,6 @@
     }
     return out;
   }
-
   function rewriteUrl(input) {
     if (input === null || input === undefined) return input;
     var value;
@@ -46,11 +42,16 @@
     else return input;
     var trimmed = value.trim();
     if (!trimmed || trimmed.charAt(0) === '#') return input;
-    if (trimmed.indexOf(prefix + ts) === 0) return input;
-    if (trimmed.indexOf(prefix) === 0) {
-      var after = trimmed.slice(prefix.length);
+    var replayPath = trimmed;
+    if (location.origin && replayPath.indexOf(location.origin) === 0) {
+      replayPath = replayPath.slice(location.origin.length) || '/';
+    }
+    if (replayPath.indexOf(prefix + ts) === 0) return input;
+    if (replayPath.indexOf(prefix) === 0) {
+      var after = replayPath.slice(prefix.length);
       if (/^\d{14}/.test(after)) return input;
     }
+    if (replayPath !== trimmed) trimmed = replayPath;
     var scheme = /^([a-zA-Z][a-zA-Z0-9+.-]*):/.exec(trimmed);
     if (scheme && !/^https?$/i.test(scheme[1])) return input;
     var abs;
@@ -62,7 +63,6 @@
     if (!/^https?:/i.test(abs)) return input;
     return prefix + ts + '/' + encodeArchived(abs);
   }
-
   function rewriteSrcset(value) {
     if (typeof value !== 'string' || !value) return value;
     return value
@@ -77,7 +77,6 @@
       .filter(Boolean)
       .join(', ');
   }
-
   var nativeFetch = window.fetch;
   if (typeof nativeFetch === 'function') {
     window.fetch = function (input, init) {
@@ -94,7 +93,6 @@
       return nativeFetch.call(this, input, init);
     };
   }
-
   if (typeof XMLHttpRequest !== 'undefined') {
     var xhrOpen = XMLHttpRequest.prototype.open;
     XMLHttpRequest.prototype.open = function (method, url) {
@@ -103,7 +101,6 @@
       return xhrOpen.apply(this, args);
     };
   }
-
   if (typeof Element !== 'undefined') {
     var nativeSetAttribute = Element.prototype.setAttribute;
     Element.prototype.setAttribute = function (name, value) {
@@ -120,7 +117,6 @@
       return nativeSetAttribute.call(this, name, value);
     };
   }
-
   function patchProperty(ctor, prop) {
     if (typeof ctor === 'undefined' || !ctor) return;
     var desc = Object.getOwnPropertyDescriptor(ctor.prototype, prop);
@@ -134,18 +130,15 @@
       },
     });
   }
-
   if (typeof HTMLImageElement !== 'undefined') patchProperty(HTMLImageElement, 'src');
   if (typeof HTMLScriptElement !== 'undefined') patchProperty(HTMLScriptElement, 'src');
   if (typeof HTMLLinkElement !== 'undefined') patchProperty(HTMLLinkElement, 'href');
-
   var nativeOpen = window.open;
   window.open = function (url) {
     var args = Array.prototype.slice.call(arguments);
     if (args.length > 0) args[0] = rewriteUrl(url);
     return typeof nativeOpen === 'function' ? nativeOpen.apply(window, args) : null;
   };
-
   ['pushState', 'replaceState'].forEach(function (name) {
     var native = history[name];
     if (typeof native !== 'function') return;
@@ -154,7 +147,6 @@
       return native.call(history, state, title, url);
     };
   });
-
   var cookieJar = new Map();
   function setCookie(raw) {
     var parts = String(raw).split(';');
@@ -195,29 +187,15 @@
       });
     }
   } catch (_) {}
-
   function memoryStorage() {
     var data = new Map();
     return {
-      get length() {
-        return data.size;
-      },
-      key: function (index) {
-        return Array.from(data.keys())[index] || null;
-      },
-      getItem: function (key) {
-        key = String(key);
-        return data.has(key) ? data.get(key) : null;
-      },
-      setItem: function (key, value) {
-        data.set(String(key), String(value));
-      },
-      removeItem: function (key) {
-        data.delete(String(key));
-      },
-      clear: function () {
-        data.clear();
-      },
+      get length() { return data.size; },
+      key: function (index) { return Array.from(data.keys())[index] || null; },
+      getItem: function (key) { key = String(key); return data.has(key) ? data.get(key) : null; },
+      setItem: function (key, value) { data.set(String(key), String(value)); },
+      removeItem: function (key) { data.delete(String(key)); },
+      clear: function () { data.clear(); },
     };
   }
   var local = memoryStorage();
@@ -238,7 +216,6 @@
       },
     });
   } catch (_) {}
-
   function blocked(name) {
     return function () {
       throw new Error(name + ' is disabled in archived replay');
@@ -256,5 +233,62 @@
         return false;
       };
     } catch (_) {}
+    var swStub = {
+      register: function () {
+        return Promise.reject(new Error('serviceWorker is disabled in archived replay'));
+      },
+      getRegistration: function () {
+        return Promise.resolve(undefined);
+      },
+      getRegistrations: function () {
+        return Promise.resolve([]);
+      },
+      controller: null,
+    };
+    try {
+      Object.defineProperty(navigator, 'serviceWorker', {
+        configurable: true,
+        get: function () {
+          return swStub;
+        },
+      });
+    } catch (_) {
+      try {
+        if (navigator.serviceWorker) navigator.serviceWorker.register = swStub.register;
+      } catch (_) {}
+    }
   }
+  try {
+    Object.defineProperty(window, 'indexedDB', {
+      configurable: true,
+      get: function () {
+        return undefined;
+      },
+    });
+  } catch (_) {}
+  try {
+    var cacheStub = {
+      open: function () {
+        return Promise.reject(new Error('CacheStorage is disabled in archived replay'));
+      },
+      has: function () {
+        return Promise.resolve(false);
+      },
+      delete: function () {
+        return Promise.resolve(false);
+      },
+      keys: function () {
+        return Promise.resolve([]);
+      },
+      match: function () {
+        return Promise.resolve(undefined);
+      },
+    };
+    Object.defineProperty(window, 'caches', {
+      configurable: true,
+      get: function () {
+        return cacheStub;
+      },
+    });
+  } catch (_) {}
 })();

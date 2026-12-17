@@ -114,11 +114,12 @@ const REPLAY_CSP: &str = "sandbox allow-forms allow-same-origin allow-popups; \
      font-src 'self' data:; media-src 'self' data:; frame-src 'self'; frame-ancestors 'self'";
 /// CSP for rewritten archived documents served from the isolated replay origin.
 /// Scripts are allowed because the replay origin has no admin session.
-const REPLAY_ORIGIN_CSP: &str = "default-src 'self' data: blob:; \
-     script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; \
-     img-src 'self' data: blob:; font-src 'self' data:; media-src 'self' data: blob:; \
-     connect-src 'self'; form-action 'self'; object-src 'none'; frame-src 'self'; \
-     worker-src 'self' blob:; frame-ancestors ";
+const REPLAY_ORIGIN_CSP: &str = "sandbox allow-scripts allow-same-origin allow-forms; \
+     default-src 'self' data: blob:; script-src 'self' 'unsafe-inline' 'unsafe-eval'; \
+     style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; \
+     font-src 'self' data:; media-src 'self' data: blob:; connect-src 'self'; \
+     form-action 'self'; object-src 'none'; frame-src 'self'; worker-src 'none'; \
+     base-uri 'self'; frame-ancestors ";
 
 /// Marker inserted on requests served by the isolated replay listener.
 #[derive(Debug, Clone, Copy)]
@@ -150,8 +151,59 @@ fn ui_csp(app: &AppState) -> String {
     }
 }
 
+fn ui_csp_for(scripted: bool, app: &AppState) -> String {
+    if scripted {
+        ui_csp(app)
+    } else {
+        CSP.to_string()
+    }
+}
+
 fn replay_origin_csp(app: &AppState) -> String {
     format!("{REPLAY_ORIGIN_CSP}{}", server_origin(app))
+}
+
+/// Single source of truth for whether replay-origin tokens are required and
+/// minted for this process.
+fn replay_auth_enabled(app: &AppState) -> bool {
+    app.auth_enabled
+}
+
+fn request_host(headers: &HeaderMap) -> Option<String> {
+    let value = headers.get(header::HOST)?.to_str().ok()?.trim();
+    if value.is_empty() {
+        return None;
+    }
+    let host = if let Some(rest) = value.strip_prefix('[') {
+        let end = rest.find(']')?;
+        &rest[..end]
+    } else if value.matches(':').count() > 1 {
+        value
+    } else {
+        match value.rsplit_once(':') {
+            Some((host, port)) if port.chars().all(|ch| ch.is_ascii_digit()) => host,
+            _ => value,
+        }
+    };
+    Some(host.trim_end_matches('.').to_ascii_lowercase())
+}
+
+fn replay_host_from_url(base: &str) -> Option<String> {
+    let url = Url::parse(base).ok()?;
+    let host = url
+        .host_str()?
+        .trim_start_matches('[')
+        .trim_end_matches(']');
+    Some(host.trim_end_matches('.').to_ascii_lowercase())
+}
+
+/// Scripted replay is only emitted when the browser-facing request host is
+/// different from the replay host (cookies ignore ports).
+fn request_host_differs_from_replay(headers: &HeaderMap, replay_base: &str) -> bool {
+    let Some(replay_host) = replay_host_from_url(replay_base) else {
+        return false;
+    };
+    request_host(headers).is_some_and(|host| host != replay_host)
 }
 
 /// Build the content router (fixtures only; used by the shard tests).
@@ -164,7 +216,13 @@ pub fn router_with_state(app: Arc<AppState>) -> Router {
     build(Some(app))
 }
 
-fn replay_routes() -> Router<Arc<ContentState>> {
+fn ui_replay_routes() -> Router<Arc<ContentState>> {
+    Router::new()
+        .route("/web/timegate/{*url}", get(timegate))
+        .route("/web/{timestamp}/{*url}", get(web_replay))
+}
+
+fn replay_origin_routes() -> Router<Arc<ContentState>> {
     Router::new()
         .route("/web/timegate/{*url}", get(timegate))
         .route("/web/{timestamp}/{*url}", get(web_replay))
@@ -172,11 +230,12 @@ fn replay_routes() -> Router<Arc<ContentState>> {
         .route("/__lw/replay.js", get(replay_shim))
 }
 
-/// Replay-only router used by the separate replay listener (and merged into
-/// the UI router when replay stays same-origin).
+/// Replay-origin router used only by the separate replay listener. Never
+/// mount this on the UI origin: it exposes `/r/...`, the shim and scripted
+/// replay CSP.
 pub fn replay_router(app: Arc<AppState>) -> Router {
     let state = Arc::new(ContentState::live(app.clone()));
-    replay_routes()
+    replay_origin_routes()
         .layer(middleware::from_fn(with_theme))
         .layer(SetResponseHeaderLayer::overriding(
             header::X_CONTENT_TYPE_OPTIONS,
@@ -247,7 +306,7 @@ fn build(app: Option<Arc<AppState>>) -> Router {
             header::CONTENT_SECURITY_POLICY,
             HeaderValue::from_static(CSP),
         ));
-    let replay = replay_routes();
+    let replay = ui_replay_routes();
     let router = content
         .merge(replay)
         .layer(middleware::from_fn(with_theme))
@@ -3274,6 +3333,7 @@ fn payload_response(
     payload: &ia_replay::ReplayPayload,
     relation: ia_replay::NearestRelation,
     requested_timestamp: &str,
+    rewrite_timestamp: &str,
     content_type: &str,
     mode: ReplayMode,
     prefix: &str,
@@ -3310,7 +3370,7 @@ fn payload_response(
         && let Some(rewritten) = ia_replay::rewrite_redirect_location(
             location,
             &base,
-            &capture.timestamp_14,
+            rewrite_timestamp,
             prefix,
             mode.suffix(),
         )
@@ -3392,13 +3452,28 @@ impl ReplayOriginInfo {
     }
 }
 
-async fn replay_origin_info(app: &AppState, timestamp_14: &str) -> Option<ReplayOriginInfo> {
+async fn replay_origin_info(
+    app: &AppState,
+    timestamp_14: &str,
+    headers: Option<&HeaderMap>,
+) -> Option<ReplayOriginInfo> {
     if !app.config.wayback.replay_enabled() {
         return None;
     }
     let base = app.config.wayback.replay_base_url_trimmed()?.to_string();
-    let token = if app.auth_enabled || app.config.auth.enabled {
-        let secret = app.replay_secret().await;
+    if let Some(headers) = headers
+        && !request_host_differs_from_replay(headers, &base)
+    {
+        return None;
+    }
+    let token = if replay_auth_enabled(app) {
+        let secret = match app.replay_secret().await {
+            Ok(secret) => secret,
+            Err(err) => {
+                tracing::warn!(error = %err, "replay secret unavailable");
+                return None;
+            }
+        };
         let now_secs = u64::try_from(localwayback_core::ids::now_ms().max(0)).unwrap_or(0) / 1000;
         Some(ia_replay::mint_replay_token(
             &secret,
@@ -3439,6 +3514,7 @@ fn replay_rewrite_config(
     config
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn replay_missing(
     app: &AppState,
     theme: &'static str,
@@ -3446,6 +3522,7 @@ async fn replay_missing(
     requested_timestamp: &str,
     capture: Option<ia_repo::CaptureRecord>,
     error: String,
+    headers: Option<&HeaderMap>,
 ) -> Response {
     let keys = url_key_variants(url);
     let years = if keys.is_empty() {
@@ -3459,7 +3536,7 @@ async fn replay_missing(
             .collect()
     };
     let origin_info = match &capture {
-        Some(row) => replay_origin_info(app, &row.timestamp_14).await,
+        Some(row) => replay_origin_info(app, &row.timestamp_14, headers).await,
         None => None,
     };
     let capture = capture.map(|row| {
@@ -3612,9 +3689,17 @@ async fn web_replay(
 async fn web_replay_token(
     Extension(Theme(theme)): Extension<Theme>,
     app: Option<Extension<Arc<AppState>>>,
+    origin: Option<Extension<ReplayOrigin>>,
     Path((token, segment, url)): Path<(String, String, String)>,
     headers: HeaderMap,
 ) -> Response {
+    if origin.is_none() {
+        return error_page(
+            StatusCode::NOT_FOUND,
+            "Not found",
+            "The replay token route is only served by the replay origin.",
+        );
+    }
     let Some(Extension(app)) = app else {
         return error_page(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -3624,7 +3709,17 @@ async fn web_replay_token(
     };
     let (raw_timestamp, _) = split_replay_segment(&segment);
     let requested_timestamp = ia_replay::normalize_requested_timestamp(&raw_timestamp);
-    let secret = app.replay_secret().await;
+    let secret = match app.replay_secret().await {
+        Ok(secret) => secret,
+        Err(err) => {
+            tracing::warn!(error = %err, "replay secret unavailable");
+            return error_page(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Replay unavailable",
+                "The replay token signing key could not be loaded.",
+            );
+        }
+    };
     let now_secs = u64::try_from(localwayback_core::ids::now_ms().max(0)).unwrap_or(0) / 1000;
     if !ia_replay::verify_replay_token(&secret, &token, &requested_timestamp, now_secs) {
         return error_page(
@@ -3646,8 +3741,7 @@ async fn web_replay_inner(
     on_replay_origin: bool,
     token: Option<String>,
 ) -> Response {
-    let replay_enabled = app.config.wayback.replay_enabled();
-    if on_replay_origin && replay_enabled && app.auth_enabled && token.is_none() {
+    if on_replay_origin && replay_auth_enabled(&app) && token.is_none() {
         return error_page(
             StatusCode::FORBIDDEN,
             "Replay token required",
@@ -3662,7 +3756,7 @@ async fn web_replay_inner(
     if mode == ReplayMode::Frame && (iframe_dest || on_replay_origin) {
         mode = ReplayMode::Inner;
     }
-    let prefix = if on_replay_origin && replay_enabled {
+    let prefix = if on_replay_origin {
         match &token {
             Some(token) => format!("/r/{token}/"),
             None => "/web/".to_string(),
@@ -3670,7 +3764,9 @@ async fn web_replay_inner(
     } else {
         "/web/".to_string()
     };
-    let scripted = on_replay_origin && replay_enabled;
+    // Scripted replay is derived solely from the replay-origin marker, never
+    // from token or configuration alone.
+    let scripted = on_replay_origin;
     let replay_csp = if scripted {
         replay_origin_csp(&app)
     } else {
@@ -3686,6 +3782,7 @@ async fn web_replay_inner(
             &requested_timestamp,
             None,
             format!("{url:?} is not an http(s) URL, so it cannot be replayed."),
+            Some(&headers),
         )
         .await;
     }
@@ -3700,6 +3797,7 @@ async fn web_replay_inner(
                 &requested_timestamp,
                 None,
                 format!("No capture of {url} is indexed at or near {requested_timestamp}."),
+                Some(&headers),
             )
             .await;
         }
@@ -3714,6 +3812,14 @@ async fn web_replay_inner(
     };
     let relation = ia_replay::nearest_relation(&capture.timestamp_14, &requested_timestamp);
     let max_payload = app.config.wayback.max_payload_bytes;
+    // Token URLs are bound to the requested timestamp; every rewritten link
+    // (including nested assets whose nearest capture differs) must keep it so
+    // the token stays valid.
+    let link_timestamp = if token.is_some() {
+        requested_timestamp.clone()
+    } else {
+        capture.timestamp_14.clone()
+    };
 
     if capture.status == Some(304) {
         return missing_asset_response(
@@ -3728,6 +3834,8 @@ async fn web_replay_inner(
             &prefix,
             scripted,
             &replay_csp,
+            &link_timestamp,
+            &headers,
         )
         .await;
     }
@@ -3745,6 +3853,8 @@ async fn web_replay_inner(
             &prefix,
             scripted,
             &replay_csp,
+            &link_timestamp,
+            &headers,
         )
         .await;
     }
@@ -3765,6 +3875,8 @@ async fn web_replay_inner(
                     &prefix,
                     scripted,
                     &replay_csp,
+                    &link_timestamp,
+                    &headers,
                 )
                 .await;
             }
@@ -3826,6 +3938,7 @@ async fn web_replay_inner(
             relation,
             &content_type,
             payload.body.len() as u64,
+            &headers,
         )
         .await;
     }
@@ -3838,6 +3951,7 @@ async fn web_replay_inner(
             &payload,
             relation,
             &requested_timestamp,
+            &link_timestamp,
             &content_type,
             mode,
             &prefix,
@@ -3850,8 +3964,7 @@ async fn web_replay_inner(
         let max_rewrite = app.config.wayback.max_rewrite_bytes as usize;
         let raw_body = std::mem::take(&mut payload.body);
         let decoded = ia_replay::decode_html(&raw_body, Some(&content_type));
-        let rewrite_config =
-            replay_rewrite_config(&page_url, &capture.timestamp_14, &prefix, scripted);
+        let rewrite_config = replay_rewrite_config(&page_url, &link_timestamp, &prefix, scripted);
         let body = if decoded.len() > max_rewrite {
             let stream = ia_replay::rewrite_html_stream_with_config(
                 decoded.into_bytes(),
@@ -3872,6 +3985,7 @@ async fn web_replay_inner(
             &payload,
             relation,
             &requested_timestamp,
+            &link_timestamp,
             &content_type,
             mode,
             &prefix,
@@ -3883,7 +3997,7 @@ async fn web_replay_inner(
     if is_css {
         let text = ia_replay::decode_css(&payload.body, Some(&content_type));
         let rewritten =
-            ia_replay::rewrite_css_with_prefix(&text, &page_url, &capture.timestamp_14, &prefix);
+            ia_replay::rewrite_css_with_prefix(&text, &page_url, &link_timestamp, &prefix);
         let content_type = utf8_content_type(&content_type);
         let css_csp = if scripted {
             replay_csp.as_str()
@@ -3896,6 +4010,7 @@ async fn web_replay_inner(
             &payload,
             relation,
             &requested_timestamp,
+            &link_timestamp,
             &content_type,
             mode,
             &prefix,
@@ -3911,6 +4026,7 @@ async fn web_replay_inner(
         &payload,
         relation,
         &requested_timestamp,
+        &link_timestamp,
         &content_type,
         mode,
         &prefix,
@@ -3932,6 +4048,8 @@ async fn missing_asset_response(
     prefix: &str,
     scripted: bool,
     replay_csp: &str,
+    rewrite_timestamp: &str,
+    headers: &HeaderMap,
 ) -> Response {
     use localwayback_core::config::MissingAssetPolicy;
     match app.config.wayback.missing_asset {
@@ -3940,7 +4058,16 @@ async fn missing_asset_response(
                 "{reason} Missing-asset policy is \u{201c}offline\u{201d}, so no live request was made. \
                  The capture is known; only its payload is absent."
             );
-            replay_missing(app, theme, url, requested_timestamp, Some(capture), message).await
+            replay_missing(
+                app,
+                theme,
+                url,
+                requested_timestamp,
+                Some(capture),
+                message,
+                Some(headers),
+            )
+            .await
         }
         MissingAssetPolicy::Passthrough => {
             match ia_replay::fetch_live(
@@ -3966,7 +4093,8 @@ async fn missing_asset_response(
                     let essence = essence_of(&content_type);
                     let html = essence == "text/html" || essence == "application/xhtml+xml";
                     if mode == ReplayMode::Frame && html {
-                        let origin_info = replay_origin_info(app, &capture.timestamp_14).await;
+                        let origin_info =
+                            replay_origin_info(app, &capture.timestamp_14, Some(headers)).await;
                         let mut view = replay_view_for(
                             &capture,
                             url,
@@ -3992,7 +4120,7 @@ async fn missing_asset_response(
                         });
                         response.headers_mut().insert(
                             header::CONTENT_SECURITY_POLICY,
-                            HeaderValue::from_str(&ui_csp(app))
+                            HeaderValue::from_str(&ui_csp_for(origin_info.is_some(), app))
                                 .unwrap_or_else(|_| HeaderValue::from_static(CSP)),
                         );
                         response.headers_mut().insert(
@@ -4012,12 +4140,8 @@ async fn missing_asset_response(
                         .unwrap_or_else(|_| Url::parse("http://invalid.local/").expect("url"));
                     let body = if html {
                         let text = ia_replay::decode_html(&payload.body, Some(&content_type));
-                        let config = replay_rewrite_config(
-                            &page_url,
-                            &capture.timestamp_14,
-                            prefix,
-                            scripted,
-                        );
+                        let config =
+                            replay_rewrite_config(&page_url, rewrite_timestamp, prefix, scripted);
                         let rewritten =
                             ia_replay::rewrite_html_with_config(&text, &page_url, &config);
                         Body::from(rewritten)
@@ -4026,7 +4150,7 @@ async fn missing_asset_response(
                         Body::from(ia_replay::rewrite_css_with_prefix(
                             &text,
                             &page_url,
-                            &capture.timestamp_14,
+                            rewrite_timestamp,
                             prefix,
                         ))
                     } else {
@@ -4043,6 +4167,7 @@ async fn missing_asset_response(
                         &payload,
                         ia_replay::NearestRelation::Exact,
                         requested_timestamp,
+                        rewrite_timestamp,
                         &response_type,
                         mode,
                         prefix,
@@ -4081,7 +4206,8 @@ async fn missing_asset_response(
                         .unwrap_or_else(|| "text/html".to_string());
                     let html = essence_of(&content_type) == "text/html";
                     if mode == ReplayMode::Frame && html {
-                        let origin_info = replay_origin_info(app, &capture.timestamp_14).await;
+                        let origin_info =
+                            replay_origin_info(app, &capture.timestamp_14, Some(headers)).await;
                         let mut view = replay_view_for(
                             &capture,
                             url,
@@ -4106,7 +4232,7 @@ async fn missing_asset_response(
                         });
                         response.headers_mut().insert(
                             header::CONTENT_SECURITY_POLICY,
-                            HeaderValue::from_str(&ui_csp(app))
+                            HeaderValue::from_str(&ui_csp_for(origin_info.is_some(), app))
                                 .unwrap_or_else(|_| HeaderValue::from_static(CSP)),
                         );
                         response.headers_mut().insert(
@@ -4119,12 +4245,8 @@ async fn missing_asset_response(
                         .unwrap_or_else(|_| Url::parse("http://invalid.local/").expect("url"));
                     let body = if html {
                         let text = ia_replay::decode_html(&payload.body, Some(&content_type));
-                        let config = replay_rewrite_config(
-                            &page_url,
-                            &capture.timestamp_14,
-                            prefix,
-                            scripted,
-                        );
+                        let config =
+                            replay_rewrite_config(&page_url, rewrite_timestamp, prefix, scripted);
                         Body::from(ia_replay::rewrite_html_with_config(
                             &text, &page_url, &config,
                         ))
@@ -4142,6 +4264,7 @@ async fn missing_asset_response(
                         &payload,
                         ia_replay::NearestRelation::Exact,
                         requested_timestamp,
+                        rewrite_timestamp,
                         &response_type,
                         mode,
                         prefix,
@@ -4163,6 +4286,7 @@ async fn missing_asset_response(
                         requested_timestamp,
                         Some(capture),
                         format!("The Internet Archive copy could not be fetched: {err}"),
+                        Some(headers),
                     )
                     .await
                 }
@@ -4181,8 +4305,9 @@ async fn render_replay_frame(
     relation: ia_replay::NearestRelation,
     content_type: &str,
     payload_bytes: u64,
+    headers: &HeaderMap,
 ) -> Response {
-    let origin_info = replay_origin_info(app, &capture.timestamp_14).await;
+    let origin_info = replay_origin_info(app, &capture.timestamp_14, Some(headers)).await;
     let mut view = replay_view_for(
         &capture,
         requested_url,
@@ -4224,13 +4349,21 @@ async fn render_replay_frame(
     }
     response.headers_mut().insert(
         header::CONTENT_SECURITY_POLICY,
-        HeaderValue::from_str(&ui_csp(app)).unwrap_or_else(|_| HeaderValue::from_static(CSP)),
+        HeaderValue::from_str(&ui_csp_for(origin_info.is_some(), app))
+            .unwrap_or_else(|_| HeaderValue::from_static(CSP)),
     );
     response
 }
 
 /// Serve the replay-origin runtime shim (`/__lw/replay.js`).
-pub async fn replay_shim() -> Response {
+pub async fn replay_shim(origin: Option<Extension<ReplayOrigin>>) -> Response {
+    if origin.is_none() {
+        return error_page(
+            StatusCode::NOT_FOUND,
+            "Not found",
+            "The replay shim is only served by the replay origin.",
+        );
+    }
     let Some(file) = asset("replay.js") else {
         return error_page(
             StatusCode::NOT_FOUND,
@@ -4492,6 +4625,7 @@ async fn timegate(
             &requested,
             None,
             format!("No capture of {url} is indexed."),
+            None,
         )
         .await;
     };

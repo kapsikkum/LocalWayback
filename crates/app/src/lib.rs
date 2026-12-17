@@ -36,7 +36,7 @@ pub struct AppState {
     pub jobs: Option<Arc<JobQueue>>,
     /// Cached derivative previews, when `preview.enabled` is true.
     pub previews: Option<Arc<PreviewService>>,
-    replay_secret: tokio::sync::OnceCell<[u8; 32]>,
+    replay_secret: tokio::sync::OnceCell<Result<[u8; 32], String>>,
 }
 
 impl AppState {
@@ -74,47 +74,59 @@ impl AppState {
     }
 
     /// Persistent HMAC key for replay-origin tokens, stored in `schema_meta`
-    /// so restarts and multiple web nodes agree on the same secret.
-    pub async fn replay_secret(&self) -> [u8; 32] {
-        *self
-            .replay_secret
+    /// so restarts and multiple web nodes agree on the same secret. Database
+    /// errors are returned rather than falling back to a per-node random key.
+    pub async fn replay_secret(&self) -> Result<[u8; 32], String> {
+        self.replay_secret
             .get_or_init(|| async {
                 const KEY: &str = "replay_token_secret";
-                let query = || {
+                let read = || {
                     localwayback_core::db::query_scalar::<String>(
                         "SELECT value FROM schema_meta WHERE key = ?",
                     )
                     .bind(KEY)
                     .fetch_optional(&self.pool)
                 };
-                if let Ok(Some(value)) = query().await
-                    && let Ok(bytes) = hex::decode(value.trim())
-                    && bytes.len() == 32
-                {
+                let parse = |value: String| -> Result<[u8; 32], String> {
+                    let bytes = hex::decode(value.trim()).map_err(|err| {
+                        format!("schema_meta replay_token_secret is not valid hex: {err}")
+                    })?;
+                    if bytes.len() != 32 {
+                        return Err(format!(
+                            "schema_meta replay_token_secret has {} bytes, expected 32",
+                            bytes.len()
+                        ));
+                    }
                     let mut secret = [0u8; 32];
                     secret.copy_from_slice(&bytes);
-                    return secret;
+                    Ok(secret)
+                };
+                let existing = read()
+                    .await
+                    .map_err(|err| format!("could not read replay_token_secret: {err}"))?;
+                if let Some(value) = existing {
+                    return parse(value);
                 }
                 let candidate = hex::encode(rand::random::<[u8; 32]>());
-                let _ = localwayback_core::db::query(
+                localwayback_core::db::query(
                     "INSERT INTO schema_meta (key, value) VALUES (?, ?) \
                      ON CONFLICT (key) DO NOTHING",
                 )
                 .bind(KEY)
                 .bind(&candidate)
                 .execute(&self.pool)
-                .await;
-                if let Ok(Some(value)) = query().await
-                    && let Ok(bytes) = hex::decode(value.trim())
-                    && bytes.len() == 32
-                {
-                    let mut secret = [0u8; 32];
-                    secret.copy_from_slice(&bytes);
-                    return secret;
-                }
-                rand::random()
+                .await
+                .map_err(|err| format!("could not store replay_token_secret: {err}"))?;
+                let stored = read()
+                    .await
+                    .map_err(|err| format!("could not read replay_token_secret: {err}"))?
+                    .ok_or_else(|| {
+                        "replay_token_secret was not stored in schema_meta".to_string()
+                    })?;
+                parse(stored)
             })
             .await
+            .clone()
     }
 
     pub fn tier_count(&self) -> usize {

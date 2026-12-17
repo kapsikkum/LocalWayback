@@ -450,24 +450,44 @@ re-run `ensure_public_url` on every redirect hop.
 second listener that mounts only `content::replay_router`: no auth middleware,
 the request `Cookie` header is stripped, `Set-Cookie` is never emitted, and
 `ReplayOrigin` is attached to each request. Validation requires both keys and
-requires the replay host to differ from `server.base_url`'s host because
-browsers scope cookies by host, not port (e.g. UI `localhost:8420`, replay
-`127.0.0.1:8421`). The chrome banner stays on the UI origin, loads the iframe
-from the absolute replay origin with
-`sandbox="allow-scripts allow-same-origin allow-forms allow-popups"`, and adds
-`frame-src <replay origin>` to the UI CSP. Rewritten documents on the replay
-origin get the script-allowing CSP with `frame-ancestors <UI origin>`. The
-chrome page mints a 12-hour HMAC-SHA256 token (key persisted in `schema_meta`)
-bound to the capture timestamp; replay URLs become
+requires the replay host to be a different site from `server.base_url`'s host:
+equal hosts, dot-suffix parents/siblings, and hosts sharing the same
+registrable site (conservatively the last two labels for non-IP,
+non-localhost hosts) are rejected; IP addresses and `localhost` are distinct
+from each other, and an unparseable `server.base_url` is an error. A
+non-loopback `replay_bind` is rejected when `auth.enabled = false`. The route
+split is strict: `ui_replay_routes` (`/web/...` and timegate) is mounted on the
+UI router, while `replay_origin_routes` (`/r/...`, `/__lw/replay.js`, and the
+scripted `/web/...` handler) is mounted only on the replay listener; the token
+route and shim return 404 without the `ReplayOrigin` request marker. The chrome
+banner stays on the UI origin, loads the iframe from the absolute replay origin
+with `sandbox="allow-scripts allow-same-origin allow-forms"` only when the
+request Host header differs from the replay host (otherwise it falls back to
+the unscripted same-origin iframe), and adds `frame-src <replay origin>` to
+the UI CSP for scripted frames only. Rewritten documents on the replay origin
+get the script-allowing CSP with `sandbox allow-scripts allow-same-origin
+allow-forms`, `base-uri 'self'`, `worker-src 'none'` and `frame-ancestors <UI
+origin>`. The chrome page mints a 12-hour HMAC-SHA256 token (key persisted in
+`schema_meta`, initialized at startup so a DB error fails startup rather than
+falling back to a per-node random key) bound to the capture timestamp plus a
+per-page nonce; replay URLs become
 `{replay_base_url}/r/{token}/{ts}[mode_]/{url}` and the rewriter emits
-token-prefixed URLs, while auth-disabled deployments use `/web/` paths with no
-token. The replay listener serves the embedded `static/replay.js` shim at
-`/__lw/replay.js`, injected first in `<head>` with `window.__LW={ts,prefix,origin}`;
-the shim patches `fetch`, XHR, `setAttribute`, img/script/link src/href,
-`window.open`, History API, in-memory `document.cookie` and storage, and blocks
-WebSocket/EventSource/sendBeacon. Unmatched root-relative paths on the replay
-origin redirect (307) to the replay URL for the same timestamp and archived
-origin derived from the `Referer`.
+token-prefixed URLs using the requested token timestamp (so nested captures
+resolved at a different nearest timestamp still keep a valid token), while
+auth-disabled deployments use `/web/` paths with no token. The replay listener
+serves the embedded `static/replay.js` shim at `/__lw/replay.js`, injected
+first in `<head>` (or after doctype/`<html>` with a synthesized `<head>` when
+the document has no head, including the streaming path) with
+`window.__LW={ts,prefix,origin}`; the shim patches `fetch`, XHR,
+`setAttribute`, img/script/link src/href, `window.open`, History API, in-memory
+`document.cookie` and storage, shadows IndexedDB/CacheStorage/ServiceWorker,
+and blocks WebSocket/EventSource/sendBeacon. Unmatched root-relative paths on
+the replay origin redirect (307) to the replay URL for the same timestamp and
+archived origin derived from the `Referer`. Residual risk: a minted token is a
+bearer credential for archived reads at that timestamp (nested cross-host
+resources share it), and archived scripts can still navigate their own frame
+to the live web; CSP does not restrict navigation, so enable scripted replay
+only where that exposure is acceptable.
 
 ## D042 — Item visibility is one predicate, enforced where the rows are read
 

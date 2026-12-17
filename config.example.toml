@@ -199,8 +199,10 @@ passthrough_hosts = []
 # Optional separate replay origin for running archived JavaScript safely.
 # Empty (both keys) keeps replay on server.base_url with scripts blocked.
 # Set both keys to serve rewritten archived pages from a second listener on a
-# different HOST (cookies ignore ports). Example: UI localhost:8420 and replay
-# 127.0.0.1:8421.
+# different site. Replay host must not equal, parent/sibling-share, or share
+# the registrable site (conservatively last two labels) with server.base_url;
+# IPs and localhost count as distinct hosts. A non-loopback replay_bind
+# requires auth.enabled = true. Example: UI localhost:8420, replay 127.0.0.1:8421.
 replay_bind = ""
 replay_base_url = ""
 

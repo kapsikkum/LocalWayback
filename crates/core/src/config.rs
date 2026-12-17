@@ -202,6 +202,16 @@ impl Config {
                 self.server.bind
             )));
         }
+        if !self.auth.enabled
+            && self.wayback.replay_enabled()
+            && let Some(addr) = self.wayback.replay_bind_addr()
+            && !addr.ip().is_loopback()
+        {
+            return Err(CoreError::Config(format!(
+                "wayback.replay_bind {addr} must be a loopback address when \
+                 auth.enabled = false"
+            )));
+        }
         if self.uploads.max_chunk_bytes.saturating_add(1_048_576)
             > self.server.request_body_limit_bytes
         {
@@ -1215,6 +1225,54 @@ impl Default for WaybackConfig {
     }
 }
 
+fn normalized_host(host: &str) -> String {
+    host.trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .trim_end_matches('.')
+        .to_ascii_lowercase()
+}
+
+fn host_is_ip(host: &str) -> bool {
+    let trimmed = host.trim_start_matches('[').trim_end_matches(']');
+    trimmed.parse::<std::net::IpAddr>().is_ok()
+}
+
+fn host_is_localhost(host: &str) -> bool {
+    let host = host.trim_end_matches('.');
+    host.eq_ignore_ascii_case("localhost")
+}
+
+/// Browser cookies are scoped by host and parent/sibling subdomains can share
+/// them (and "site" cookies), so the replay host must be a different site.
+/// IP addresses and `localhost` are all distinct from each other.
+fn replay_hosts_conflict(server_host: &str, replay_host: &str) -> bool {
+    let server_host = normalized_host(server_host);
+    let replay_host = normalized_host(replay_host);
+    if server_host.is_empty() || replay_host.is_empty() || server_host == replay_host {
+        return true;
+    }
+    if host_is_ip(&server_host)
+        || host_is_ip(&replay_host)
+        || host_is_localhost(&server_host)
+        || host_is_localhost(&replay_host)
+    {
+        return false;
+    }
+    if server_host.ends_with(&format!(".{replay_host}"))
+        || replay_host.ends_with(&format!(".{server_host}"))
+    {
+        return true;
+    }
+    let server_labels: Vec<&str> = server_host.split('.').filter(|l| !l.is_empty()).collect();
+    let replay_labels: Vec<&str> = replay_host.split('.').filter(|l| !l.is_empty()).collect();
+    // Conservative registrable-site approximation without a public suffix list:
+    // reject non-IP, non-localhost hosts that share their last two labels.
+    server_labels.len() >= 2
+        && replay_labels.len() >= 2
+        && server_labels[server_labels.len() - 2..] == replay_labels[replay_labels.len() - 2..]
+}
+
 impl WaybackConfig {
     fn validate(&self, server_base_url: &str) -> Result<()> {
         if self.max_rewrite_bytes == 0 {
@@ -1289,15 +1347,23 @@ impl WaybackConfig {
                     "wayback.replay_base_url must not contain a query or fragment".to_string(),
                 ));
             }
-            let server_host = url::Url::parse(server_base_url)
-                .ok()
-                .and_then(|url| url.host_str().map(str::to_string))
-                .unwrap_or_default();
+            let server = url::Url::parse(server_base_url).map_err(|_| {
+                CoreError::Config(format!(
+                    "server.base_url {server_base_url:?} could not be parsed for replay \
+                     host comparison"
+                ))
+            })?;
+            let server_host = server.host_str().ok_or_else(|| {
+                CoreError::Config(
+                    "server.base_url must name a host when replay is configured".to_string(),
+                )
+            })?;
             let replay_host = replay.host_str().unwrap_or_default();
-            if !server_host.is_empty() && replay_host.eq_ignore_ascii_case(&server_host) {
+            if replay_hosts_conflict(server_host, replay_host) {
                 return Err(CoreError::Config(format!(
-                    "wayback.replay_base_url host {replay_host:?} must differ from \
-                     server.base_url host {server_host:?}; cookies ignore ports"
+                    "wayback.replay_base_url host {replay_host:?} must not equal, be a \
+                     parent/sibling of, or share a registrable site with server.base_url \
+                     host {server_host:?}; cookies ignore ports and share domains"
                 )));
             }
         }
@@ -2233,5 +2299,31 @@ default = { write = ["hot"], replicate = [], mode = "hot_then_replicate" }
         assert!(config.validate().is_ok());
         config.wayback.replay_base_url = "http://localhost:8421/path".to_string();
         assert!(config.validate().is_err());
+
+        // Same site/parent/sibling domains are rejected; distinct sites and IPs pass.
+        let mut site = Config::from_toml_str(MINIMAL).expect("valid");
+        site.server.base_url = "https://example.com".to_string();
+        site.wayback.replay_bind = "127.0.0.1:8421".to_string();
+        site.wayback.replay_base_url = "https://a.example.com".to_string();
+        assert!(site.validate().is_err());
+        site.wayback.replay_base_url = "https://b.example.com".to_string();
+        assert!(site.validate().is_err());
+        site.wayback.replay_base_url = "https://example.org".to_string();
+        assert!(site.validate().is_ok());
+        site.server.base_url = "not a url".to_string();
+        site.wayback.replay_base_url = "http://localhost:8421".to_string();
+        assert!(site.validate().is_err());
+        let mut ips = Config::from_toml_str(MINIMAL).expect("valid");
+        ips.server.base_url = "http://127.0.0.1:8420".to_string();
+        ips.wayback.replay_bind = "127.0.0.1:8421".to_string();
+        ips.wayback.replay_base_url = "http://127.0.0.2:8421".to_string();
+        assert!(ips.validate().is_ok());
+        ips.wayback.replay_base_url = "http://localhost:8421".to_string();
+        assert!(ips.validate().is_ok());
+        // Non-loopback replay listener with auth disabled is refused.
+        let mut exposed = Config::from_toml_str(MINIMAL).expect("valid");
+        exposed.wayback.replay_bind = "0.0.0.0:8421".to_string();
+        exposed.wayback.replay_base_url = "http://localhost:8421".to_string();
+        assert!(exposed.validate().is_err());
     }
 }

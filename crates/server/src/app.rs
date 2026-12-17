@@ -250,6 +250,13 @@ pub async fn serve(
     settings: ServeSettings,
     shutdown: CancellationToken,
 ) -> crate::Result<()> {
+    if state.config.wayback.replay_enabled() {
+        state.replay_secret().await.map_err(|err| {
+            crate::ServerError::Io(std::io::Error::other(format!(
+                "replay secret initialization failed: {err}"
+            )))
+        })?;
+    }
     let app = build_app(state.clone(), &settings);
     let listener = TcpListener::bind(addr)
         .await
@@ -386,7 +393,7 @@ async fn serve_connections(
 mod tests {
     use super::*;
     use axum::body::Body;
-    use axum::http::Request;
+    use axum::http::{HeaderMap, Request};
     use localwayback_core::config::{Config, DatabaseConfig};
     use localwayback_storage::StorageRouter;
     use tower::ServiceExt;
@@ -477,5 +484,138 @@ mod tests {
             .expect("body");
         let text = String::from_utf8(body.to_vec()).expect("utf8");
         assert!(text.contains("localwayback_db_up 1"), "{text}");
+    }
+
+    async fn probe_cookie_and_origin(
+        headers: HeaderMap,
+        origin: Option<axum::Extension<localwayback_ui::content::ReplayOrigin>>,
+    ) -> Response {
+        let cookie = headers
+            .get(header::COOKIE)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or("none");
+        let mut response = format!("cookie={cookie};origin={}", origin.is_some()).into_response();
+        response
+            .headers_mut()
+            .insert(header::SET_COOKIE, HeaderValue::from_static("a=b"));
+        response.headers_mut().insert(
+            axum::http::HeaderName::from_static("set-cookie2"),
+            HeaderValue::from_static("c=d"),
+        );
+        response
+    }
+
+    #[tokio::test]
+    async fn replay_middleware_strips_request_cookie_and_response_set_cookie() {
+        let app = Router::new()
+            .route("/probe", get(probe_cookie_and_origin))
+            .layer(middleware::from_fn(replay_origin_isolation));
+        let response = app
+            .oneshot(
+                Request::get("/probe")
+                    .header("cookie", "session=secret")
+                    .body(Body::empty())
+                    .expect("request"),
+            )
+            .await
+            .expect("response");
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(response.headers().get(header::SET_COOKIE).is_none());
+        assert!(
+            response.headers().get("set-cookie2").is_none(),
+            "Set-Cookie2 must be stripped"
+        );
+        let body = axum::body::to_bytes(response.into_body(), 1024)
+            .await
+            .expect("body");
+        assert_eq!(
+            String::from_utf8_lossy(&body),
+            "cookie=none;origin=true",
+            "cookie header must be stripped and ReplayOrigin attached"
+        );
+    }
+
+    #[tokio::test]
+    async fn replay_app_rejects_forged_and_expired_tokens() {
+        let (_dir, state) = state().await;
+        let settings = ServeSettings::from_config(&ServerConfig::default());
+        let app = build_replay_app(state.clone(), &settings);
+        let forged = Request::get("/r/forged/20000101000000if_/http://example.com/page")
+            .body(Body::empty())
+            .expect("request");
+        let response = app.clone().oneshot(forged).await.expect("response");
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+
+        let secret = state.replay_secret().await.expect("secret");
+        let expired = localwayback_ia::mint_replay_token(&secret, "20000101000000", 0);
+        let uri = format!("/r/{expired}/20000101000000if_/http://example.com/page");
+        let response = app
+            .oneshot(Request::get(uri).body(Body::empty()).expect("request"))
+            .await
+            .expect("response");
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn replay_app_fallback_requires_a_valid_archive_referer() {
+        let (_dir, state) = state().await;
+        let settings = ServeSettings::from_config(&ServerConfig::default());
+        let app = build_replay_app(state, &settings);
+        for (uri, referer) in [
+            ("/api/data.json", None),
+            ("/api/data.json", Some("http://evil.example/not-replay")),
+            (
+                "/api/data.json",
+                Some("http://localhost:18421/web/not-a-ts/http://example.com/page"),
+            ),
+        ] {
+            let mut builder = Request::get(uri);
+            if let Some(referer) = referer {
+                builder = builder.header("referer", referer);
+            }
+            let response = app
+                .clone()
+                .oneshot(builder.body(Body::empty()).expect("request"))
+                .await
+                .expect("response");
+            assert_eq!(response.status(), StatusCode::NOT_FOUND, "{referer:?}");
+        }
+        let response = app
+            .oneshot(
+                Request::get("/api/data.json?x=1")
+                    .header(
+                        "referer",
+                        "http://localhost:18421/web/20000101000000if_/http://example.com/page",
+                    )
+                    .body(Body::empty())
+                    .expect("request"),
+            )
+            .await
+            .expect("response");
+        assert_eq!(response.status(), StatusCode::TEMPORARY_REDIRECT);
+        assert_eq!(
+            response
+                .headers()
+                .get(header::LOCATION)
+                .and_then(|value| value.to_str().ok()),
+            Some("/web/20000101000000if_/http://example.com/api/data.json%3Fx=1")
+        );
+    }
+
+    #[tokio::test]
+    async fn ui_router_has_no_replay_origin_routes() {
+        let (_dir, state) = state().await;
+        let ui = localwayback_ui::router(state);
+        for uri in [
+            "/r/token/20000101000000if_/http://example.com/page",
+            "/__lw/replay.js",
+        ] {
+            let response = ui
+                .clone()
+                .oneshot(Request::get(uri).body(Body::empty()).expect("request"))
+                .await
+                .expect("response");
+            assert_eq!(response.status(), StatusCode::NOT_FOUND, "{uri}");
+        }
     }
 }

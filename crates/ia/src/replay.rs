@@ -365,14 +365,26 @@ pub fn sanitize_headers(headers: &[(String, String)]) -> Vec<(String, String)> {
         "link",
         "refresh",
         "location",
+        "service-worker-allowed",
+        "permissions-policy",
+        "referrer-policy",
+        "clear-site-data",
+        "cross-origin-opener-policy",
+        "cross-origin-embedder-policy",
+        "cross-origin-resource-policy",
     ];
     headers
         .iter()
         .filter(|(name, value)| {
-            !name.is_empty()
-                && !DROP.iter().any(|drop| name.eq_ignore_ascii_case(drop))
-                && !name.to_ascii_lowercase().starts_with("x-archive-")
-                && !name.to_ascii_lowercase().starts_with("x-lw-")
+            if name.is_empty() {
+                return false;
+            }
+            let lower = name.to_ascii_lowercase();
+            !DROP.iter().any(|drop| lower == *drop)
+                && !lower.starts_with("access-control-")
+                && !lower.starts_with("cross-origin-")
+                && !lower.starts_with("x-archive-")
+                && !lower.starts_with("x-lw-")
                 && !value.contains('\r')
                 && !value.contains('\n')
         })
@@ -408,6 +420,16 @@ fn decode_bytes(bytes: &[u8], encoding: &'static encoding_rs::Encoding) -> Strin
     encoding.decode(bytes).0.into_owned()
 }
 
+/// WHATWG treats a meta-declared `utf-16*` label as UTF-8 (UTF-16 meta tags
+/// are only readable if the document was already decoded as ASCII-compatible).
+fn meta_encoding_for_label(label: &str) -> Option<&'static encoding_rs::Encoding> {
+    let trimmed = label.trim().trim_matches('"').trim_matches('\'');
+    if trimmed.to_ascii_lowercase().starts_with("utf-16") {
+        return Some(encoding_rs::UTF_8);
+    }
+    encoding_for_label(trimmed)
+}
+
 /// Sniff a charset declaration from the first few KiB of an HTML document:
 /// `<meta charset=...>` or `<meta http-equiv="content-type" content="...">`.
 fn prescan_html_charset(bytes: &[u8]) -> Option<&'static encoding_rs::Encoding> {
@@ -420,7 +442,7 @@ fn prescan_html_charset(bytes: &[u8]) -> Option<&'static encoding_rs::Encoding> 
         let end = find_tag_end(&text, start).unwrap_or(text.len());
         let tag = &text[start..end];
         if let Some(charset) = extract_attribute(tag, "charset")
-            && let Some(encoding) = encoding_for_label(&charset)
+            && let Some(encoding) = meta_encoding_for_label(&charset)
         {
             return Some(encoding);
         }
@@ -428,7 +450,7 @@ fn prescan_html_charset(bytes: &[u8]) -> Option<&'static encoding_rs::Encoding> 
             && http_equiv.trim().eq_ignore_ascii_case("content-type")
             && let Some(content) = extract_attribute(tag, "content")
             && let Some(charset) = charset_from_content_type(&content)
-            && let Some(encoding) = encoding_for_label(charset)
+            && let Some(encoding) = meta_encoding_for_label(charset)
         {
             return Some(encoding);
         }
@@ -552,8 +574,8 @@ fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
     result
 }
 
-fn replay_token_message(timestamp_14: &str, expires_at: u64) -> String {
-    format!("lw-replay:{timestamp_14}:{expires_at:x}")
+fn replay_token_message(timestamp_14: &str, expires_at: u64, nonce_hex: &str) -> String {
+    format!("lw-replay:{timestamp_14}:{expires_at:x}:{nonce_hex}")
 }
 
 fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
@@ -566,14 +588,16 @@ fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
         == 0
 }
 
-/// Mint a replay-origin token bound to the capture timestamp and a 12-hour expiry.
+/// Mint a replay-origin token bound to the capture timestamp, a per-page
+/// nonce and a 12-hour expiry.
 pub fn mint_replay_token(secret: &[u8; 32], timestamp_14: &str, now_secs: u64) -> String {
     let expires_at = now_secs.saturating_add(REPLAY_TOKEN_TTL_SECS);
+    let nonce = hex::encode(rand::random::<[u8; 16]>());
     let signature = hmac_sha256(
         secret,
-        replay_token_message(timestamp_14, expires_at).as_bytes(),
+        replay_token_message(timestamp_14, expires_at, &nonce).as_bytes(),
     );
-    format!("{expires_at:x}-{}", hex::encode(signature))
+    format!("{expires_at:x}-{nonce}-{}", hex::encode(signature))
 }
 
 /// Verify a replay-origin token for `timestamp_14` at `now_secs`.
@@ -583,10 +607,23 @@ pub fn verify_replay_token(
     timestamp_14: &str,
     now_secs: u64,
 ) -> bool {
-    let Some((expires_hex, signature_hex)) = token.split_once('-') else {
+    let mut parts = token.split('-');
+    let Some(expires_hex) = parts.next() else {
         return false;
     };
-    if expires_hex.is_empty() || signature_hex.len() != 64 {
+    let Some(nonce) = parts.next() else {
+        return false;
+    };
+    let Some(signature_hex) = parts.next() else {
+        return false;
+    };
+    if parts.next().is_some() {
+        return false;
+    }
+    if expires_hex.is_empty() || nonce.len() != 32 || signature_hex.len() != 64 {
+        return false;
+    }
+    if hex::decode(nonce).is_err() {
         return false;
     }
     let Ok(expires_at) = u64::from_str_radix(expires_hex, 16) else {
@@ -600,7 +637,7 @@ pub fn verify_replay_token(
     };
     let expected = hmac_sha256(
         secret,
-        replay_token_message(timestamp_14, expires_at).as_bytes(),
+        replay_token_message(timestamp_14, expires_at, nonce).as_bytes(),
     );
     constant_time_eq(&supplied, &expected)
 }
@@ -744,6 +781,11 @@ pub fn rewrite_url_with_prefix(
     prefix: &str,
 ) -> Option<String> {
     let trimmed = raw.trim();
+    // Reserved runtime path injected by the replay-origin shim; never rewrite
+    // it into an archived URL.
+    if trimmed == "/__lw/replay.js" {
+        return None;
+    }
     if trimmed.is_empty() || trimmed.starts_with('#') || is_rewritten_replay_path(trimmed, prefix) {
         return None;
     }
@@ -901,7 +943,8 @@ fn rewrite_image_set(
     let mut segment_start = at;
     let mut i = at;
     let mut depth = 1usize;
-    while i < bytes.len() {
+    let scan_end = bytes.len().min(at.saturating_add(4096));
+    while i < scan_end {
         if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'*') {
             i = find_bytes(bytes, i + 2, b"*/").map_or(bytes.len(), |pos| pos + 2);
             continue;
@@ -1183,15 +1226,103 @@ pub fn rewrite_html(html: &str, page_url: &Url, timestamp_14: &str) -> String {
     rewrite_html_with_config(html, page_url, &RewriteConfig::standard(timestamp_14))
 }
 
+fn render_shim_html(shim: &ReplayShim) -> String {
+    let value = serde_json::json!({
+        "ts": shim.timestamp,
+        "prefix": shim.prefix,
+        "origin": shim.origin,
+    });
+    format!("<script>window.__LW={value};</script><script src=\"/__lw/replay.js\"></script>")
+}
+
+fn find_head_open_end(html: &str) -> Option<usize> {
+    let bytes = html.as_bytes();
+    let mut from = 0usize;
+    while let Some(pos) = find_bytes_ci(bytes, from, b"<head") {
+        let after = pos + 5;
+        let boundary = bytes.get(after).copied();
+        if matches!(
+            boundary,
+            Some(byte) if byte.is_ascii_whitespace() || byte == b'>' || byte == b'/'
+        ) && let Some(end) = find_tag_end(html, pos)
+        {
+            return Some(end);
+        }
+        from = pos + 1;
+    }
+    None
+}
+
+fn root_insert_offset(html: &str) -> usize {
+    let bytes = html.as_bytes();
+    let mut pos = 0usize;
+    if html.starts_with('\u{feff}') {
+        pos += 3;
+    }
+    loop {
+        while pos < bytes.len() && bytes[pos].is_ascii_whitespace() {
+            pos += 1;
+        }
+        if html[pos..].starts_with("<!--") {
+            match find_bytes(bytes, pos + 4, b"-->") {
+                Some(end) => {
+                    pos = end + 3;
+                    continue;
+                }
+                None => return pos,
+            }
+        }
+        break;
+    }
+    if html[pos..].len() >= 9
+        && html[pos..pos + 9].eq_ignore_ascii_case("<!doctype")
+        && let Some(end) = find_tag_end(html, pos)
+    {
+        pos = end;
+        while pos < bytes.len() && bytes[pos].is_ascii_whitespace() {
+            pos += 1;
+        }
+    }
+    if html[pos..].len() >= 5
+        && html[pos..pos + 5].eq_ignore_ascii_case("<html")
+        && let Some(end) = find_tag_end(html, pos)
+    {
+        pos = end;
+    }
+    pos
+}
+
+fn inject_shim_into_html(html: &str, shim_html: &str) -> String {
+    if let Some(end) = find_head_open_end(html) {
+        let mut out = String::with_capacity(html.len() + shim_html.len());
+        out.push_str(&html[..end]);
+        out.push_str(shim_html);
+        out.push_str(&html[end..]);
+        return out;
+    }
+    let at = root_insert_offset(html);
+    let synthesized = format!("<head>{shim_html}</head>");
+    let mut out = String::with_capacity(html.len() + synthesized.len());
+    out.push_str(&html[..at]);
+    out.push_str(&synthesized);
+    out.push_str(&html[at..]);
+    out
+}
+
 /// Rewrite an HTML document with an explicit prefix and optional shim.
 pub fn rewrite_html_with_config(html: &str, page_url: &Url, config: &RewriteConfig) -> String {
-    let base = effective_base(html.as_bytes(), page_url);
-    let mut rewriter = HtmlRewriter::new(base, config.clone());
-    let mut out = rewriter.feed(html);
+    let (html_owned, effective_config) = if let Some(shim) = &config.shim {
+        let injected = inject_shim_into_html(html, &render_shim_html(shim));
+        let mut cfg = config.clone();
+        cfg.shim = None;
+        (injected, cfg)
+    } else {
+        (html.to_string(), config.clone())
+    };
+    let base = effective_base(html_owned.as_bytes(), page_url);
+    let mut rewriter = HtmlRewriter::new(base, effective_config);
+    let mut out = rewriter.feed(&html_owned);
     out.push_str(&rewriter.finish());
-    if config.shim.is_some() && !rewriter.shim_injected {
-        out.insert_str(0, &rewriter.shim_html());
-    }
     out
 }
 
@@ -1210,11 +1341,20 @@ pub fn rewrite_html_stream(
 
 /// Stream a rewritten HTML body with an explicit prefix and optional shim.
 pub fn rewrite_html_stream_with_config(
-    body: Vec<u8>,
+    mut body: Vec<u8>,
     page_url: Url,
     config: RewriteConfig,
     chunk_size: usize,
 ) -> impl Stream<Item = std::io::Result<Bytes>> {
+    let config = if let Some(shim) = &config.shim {
+        let html = String::from_utf8_lossy(&body).into_owned();
+        body = inject_shim_into_html(&html, &render_shim_html(shim)).into_bytes();
+        let mut cfg = config;
+        cfg.shim = None;
+        cfg
+    } else {
+        config
+    };
     let base = effective_base(&body, &page_url);
     let state = StreamState {
         body,
@@ -1344,7 +1484,6 @@ struct HtmlRewriter {
     script: bool,
     style: bool,
     comment: bool,
-    shim_injected: bool,
 }
 
 impl HtmlRewriter {
@@ -1356,7 +1495,6 @@ impl HtmlRewriter {
             script: false,
             style: false,
             comment: false,
-            shim_injected: false,
         }
     }
 
@@ -1366,18 +1504,6 @@ impl HtmlRewriter {
 
     fn prefix(&self) -> &str {
         &self.config.prefix
-    }
-
-    fn shim_html(&self) -> String {
-        let Some(shim) = &self.config.shim else {
-            return String::new();
-        };
-        let value = serde_json::json!({
-            "ts": shim.timestamp,
-            "prefix": shim.prefix,
-            "origin": shim.origin,
-        });
-        format!("<script>window.__LW={value};</script><script src=\"/__lw/replay.js\"></script>")
     }
 
     fn feed(&mut self, chunk: &str) -> String {
@@ -1503,10 +1629,6 @@ impl HtmlRewriter {
                 self.style = true;
             } else {
                 out.push_str(&self.rewrite_tag(&tag, &name));
-                if name == "head" && !self.shim_injected && self.config.shim.is_some() {
-                    out.push_str(&self.shim_html());
-                    self.shim_injected = true;
-                }
             }
         }
         out
@@ -2381,6 +2503,74 @@ mod tests {
             "20200101000000",
             1_000
         ));
+    }
+
+    #[test]
+    fn sanitize_headers_drops_new_browser_policy_headers() {
+        let headers = vec![
+            ("Service-Worker-Allowed".to_string(), "/".to_string()),
+            ("Access-Control-Allow-Origin".to_string(), "*".to_string()),
+            (
+                "Permissions-Policy".to_string(),
+                "geolocation=()".to_string(),
+            ),
+            (
+                "Cross-Origin-Opener-Policy".to_string(),
+                "same-origin".to_string(),
+            ),
+            ("Referrer-Policy".to_string(), "unsafe-url".to_string()),
+            ("Set-Cookie".to_string(), "a=b".to_string()),
+            ("X-Keep".to_string(), "yes".to_string()),
+        ];
+        let out: Vec<String> = sanitize_headers(&headers)
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect();
+        assert_eq!(out, vec!["X-Keep".to_string()]);
+    }
+
+    #[test]
+    fn meta_utf16_is_decoded_as_utf8() {
+        let html = b"<html><head><meta charset=\"utf-16\"></head><body>caf\xc3\xa9</body></html>";
+        assert!(decode_html(html, Some("text/html")).contains("café"));
+    }
+
+    #[test]
+    fn shim_is_injected_after_doctype_or_html_when_head_is_missing() {
+        let page = Url::parse("https://example.com/page").expect("url");
+        let config =
+            RewriteConfig::with_prefix("20200101000000", "/web/").with_shim("https://example.com");
+        let out = rewrite_html_with_config("<!doctype html><p>hi</p>", &page, &config);
+        assert!(
+            out.starts_with("<!doctype html><head><script>window.__LW="),
+            "{out}"
+        );
+        assert!(out.contains("</head><p>hi</p>"), "{out}");
+        let out = rewrite_html_with_config("<html><body>hi</body></html>", &page, &config);
+        assert!(out.starts_with("<html><head><script>window.__LW="), "{out}");
+        assert!(out.contains("</head><body>hi</body>"), "{out}");
+
+        // Streaming path must also inject the shim when there is no <head>.
+        let stream =
+            rewrite_html_stream_with_config(b"<!doctype html><p>hi</p>".to_vec(), page, config, 8);
+        let body: Vec<u8> = futures::executor::block_on(futures::StreamExt::collect::<
+            Vec<std::io::Result<Bytes>>,
+        >(stream))
+        .into_iter()
+        .flat_map(|chunk| chunk.expect("chunk").to_vec())
+        .collect();
+        let text = String::from_utf8(body).expect("utf8");
+        assert!(
+            text.starts_with("<!doctype html><head><script>window.__LW="),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn unterminated_image_set_is_not_rewritten_forever() {
+        let css = ".a{background-image:image-set(\"a.png\" 1x";
+        let out = rewrite_css(css, &base(), "20200101000000");
+        assert!(out.contains("a.png"), "{out}");
     }
 
     #[test]
