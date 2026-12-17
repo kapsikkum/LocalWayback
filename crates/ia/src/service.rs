@@ -861,32 +861,47 @@ impl IaService {
         let filename = filename.to_string();
         let item_id = item_id.to_string();
         let blob_hash = blob_hash.to_string();
-        let parsed = tokio::task::spawn_blocking(move || {
-            parse_warc_records(&path, &filename, &item_id, &blob_hash)
-        })
-        .await
-        .map_err(|err| {
+        let (tx, mut rx) = tokio::sync::mpsc::channel::<Vec<NewCapture>>(2);
+        let producer = tokio::task::spawn_blocking(move || {
+            parse_warc_batches(&path, &filename, &item_id, &blob_hash, tx)
+        });
+        let mut insert_result = Ok(());
+        while let Some(batch) = rx.recv().await {
+            for capture in batch {
+                if let Err(err) = repo::insert_capture(&self.pool, &capture).await {
+                    insert_result = Err(err);
+                    break;
+                }
+            }
+            if insert_result.is_err() {
+                break;
+            }
+        }
+        drop(rx);
+        let joined = producer.await.map_err(|err| {
             IaError::Io(std::io::Error::other(format!(
                 "WARC parse task failed: {err}"
             )))
-        })??;
-        let (records, responses, captures) = parsed;
-        for capture in captures {
-            repo::insert_capture(&self.pool, &capture).await?;
+        })?;
+        if let Err(err) = insert_result {
+            return Err(err.into());
         }
+        let (records, responses) = joined?;
         Ok((records, responses))
     }
 }
 
-fn parse_warc_records(
+fn parse_warc_batches(
     path: &Path,
     filename: &str,
     item_id: &str,
     blob_hash: &str,
-) -> Result<(usize, usize, Vec<NewCapture>)> {
+    tx: tokio::sync::mpsc::Sender<Vec<NewCapture>>,
+) -> Result<(usize, usize)> {
+    const BATCH_SIZE: usize = 1000;
     let mut records = 0usize;
     let mut responses = 0usize;
-    let mut captures = Vec::new();
+    let mut captures = Vec::with_capacity(BATCH_SIZE);
     let mut reader = warc::WarcReader::new(warc::open_reader(path)?);
     while let Some(record) = reader.next_record()? {
         records += 1;
@@ -930,8 +945,17 @@ fn parse_warc_records(
             .to_string(),
         );
         captures.push(capture);
+        if captures.len() >= BATCH_SIZE {
+            if tx.blocking_send(std::mem::take(&mut captures)).is_err() {
+                return Ok((records, responses));
+            }
+            captures.reserve(BATCH_SIZE);
+        }
     }
-    Ok((records, responses, captures))
+    if !captures.is_empty() {
+        let _ = tx.blocking_send(captures);
+    }
+    Ok((records, responses))
 }
 
 struct CdxOutcome {

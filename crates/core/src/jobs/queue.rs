@@ -92,6 +92,63 @@ impl JobQueue {
         Ok(id)
     }
 
+    /// Enqueue a job bound to an upload row, replacing only a missing or
+    /// terminal-failed previous job. The conditional update and insert share
+    /// one transaction so concurrent callers never create two active jobs.
+    pub async fn enqueue_unique_upload_job(
+        &self,
+        upload_id: &str,
+        kind: &str,
+        payload: &Value,
+        priority: i64,
+    ) -> Result<Option<String>> {
+        if kind.trim().is_empty() {
+            return Err(CoreError::InvalidInput(
+                "job kind must not be empty".to_string(),
+            ));
+        }
+        let payload_json = serde_json::to_string(payload)?;
+        let id = new_id();
+        let now = now_ms();
+        let mut tx = self.pool.begin().await?;
+        let claimed = crate::db::query(
+            "UPDATE uploads SET warc_job_id = ?, updated_at = ?
+             WHERE id = ?
+               AND (warc_job_id IS NULL
+                    OR NOT EXISTS (
+                        SELECT 1 FROM jobs
+                        WHERE jobs.id = uploads.warc_job_id
+                          AND jobs.status IN ('queued', 'running', 'succeeded')
+                    ))",
+        )
+        .bind(&id)
+        .bind(now)
+        .bind(upload_id)
+        .execute(&mut *tx)
+        .await?;
+        if claimed.rows_affected() != 1 {
+            tx.rollback().await?;
+            return Ok(None);
+        }
+        crate::db::query(
+            "INSERT INTO jobs
+                 (id, kind, payload_json, status, priority, attempts, max_attempts,
+                  run_after, progress_json, last_error, parent_job_id, created_at, updated_at)
+             VALUES (?, ?, ?, 'queued', ?, 0, 5, ?, NULL, NULL, NULL, ?, ?)",
+        )
+        .bind(&id)
+        .bind(kind)
+        .bind(&payload_json)
+        .bind(priority)
+        .bind(now)
+        .bind(now)
+        .bind(now)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(Some(id))
+    }
+
     pub async fn get(&self, id: &str) -> Result<Option<JobRecord>> {
         let sql = format!("SELECT {JOB_COLUMNS} FROM jobs WHERE id = ?");
         let row = crate::db::query_as::<JobRecord>(&sql)

@@ -22,6 +22,7 @@ pub struct UploadRecord {
     pub state: String,
     pub error: Option<String>,
     pub item_id: Option<String>,
+    pub warc_job_id: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
     pub expires_at: i64,
@@ -29,7 +30,7 @@ pub struct UploadRecord {
 
 const UPLOAD_COLUMNS: &str = "id, user_id, filename, filename_raw, claimed_mime, size_hint,
      received_bytes, chunk_size, temp_path, collection_id, tags_json, state, error,
-     item_id, created_at, updated_at, expires_at";
+     item_id, warc_job_id, created_at, updated_at, expires_at";
 
 #[derive(Debug, Clone)]
 pub struct NewUpload {
@@ -86,6 +87,16 @@ pub async fn get(pool: &AnyPool, id: &str) -> Result<Option<UploadRecord>> {
         .fetch_optional(pool)
         .await?;
     Ok(row)
+}
+
+/// Ids of the last WARC indexing job for an upload.
+pub async fn warc_job_id(pool: &AnyPool, id: &str) -> Result<Option<String>> {
+    let job: Option<Option<String>> =
+        crate::db::query_scalar("SELECT warc_job_id FROM uploads WHERE id = ?")
+            .bind(id)
+            .fetch_optional(pool)
+            .await?;
+    Ok(job.flatten())
 }
 
 /// Compare-and-set the received byte offset. Returns false when another writer

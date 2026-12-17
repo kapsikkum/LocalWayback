@@ -166,6 +166,23 @@ pub async fn insert_capture(pool: &AnyPool, capture: &NewCapture) -> Result<(Str
     .bind(&digest)
     .fetch_one(pool)
     .await?;
+    if let Some(item_id) = capture.warc_item_id.as_deref() {
+        localwayback_core::db::query(
+            "UPDATE web_captures
+             SET warc_item_id = ?, warc_blob_hash = ?, source_ref = ?,
+                 provenance_json = ?, updated_at = ?
+             WHERE id = ? AND (warc_item_id IS NULL OR warc_item_id <> ?)",
+        )
+        .bind(item_id)
+        .bind(&capture.warc_blob_hash)
+        .bind(&capture.source_ref)
+        .bind(&capture.provenance_json)
+        .bind(now)
+        .bind(&existing)
+        .bind(item_id)
+        .execute(pool)
+        .await?;
+    }
     Ok((existing, false))
 }
 

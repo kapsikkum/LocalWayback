@@ -182,6 +182,30 @@ impl JobHandler for WarcIndexHandler {
         if let (Some(blob_hash), Some(item_id)) =
             (payload.blob_hash.as_deref(), payload.item_id.as_deref())
         {
+            let item = match localwayback_core::repos::items::get(ctx.pool(), item_id).await {
+                Ok(Some(item)) => item,
+                Ok(None) => {
+                    return JobOutcome::Fail {
+                        error: format!("WARC item {item_id} no longer exists"),
+                    };
+                }
+                Err(err) => {
+                    return JobOutcome::Retry {
+                        error: format!("could not load WARC item: {err}"),
+                        after: None,
+                    };
+                }
+            };
+            if item.deleted_at.is_some() {
+                return JobOutcome::Fail {
+                    error: format!("WARC item {item_id} was deleted"),
+                };
+            }
+            if item.primary_blob_hash.as_deref() != Some(blob_hash) {
+                return JobOutcome::Fail {
+                    error: format!("WARC item {item_id} does not point at the job blob"),
+                };
+            }
             let filename = payload
                 .filename
                 .clone()

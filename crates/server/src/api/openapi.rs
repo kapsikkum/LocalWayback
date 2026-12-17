@@ -621,7 +621,8 @@ pub fn document() -> Value {
                                         "job_id": { "type": "string" },
                                         "item_id": { "type": "string" },
                                         "blob_hash": { "type": "string" },
-                                        "filename": { "type": "string" }
+                                        "filename": { "type": "string" },
+                                        "message": { "type": "string", "nullable": true }
                                     }
                                 }
                             }

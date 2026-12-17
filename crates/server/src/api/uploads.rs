@@ -11,10 +11,11 @@ use futures::StreamExt;
 use serde::Deserialize;
 use serde_json::json;
 
-use localwayback_auth::{AuthPrincipal, Caller};
+use localwayback_auth::{AuthPrincipal, Caller, RequiredAccess};
 use localwayback_core::CoreError;
 use localwayback_core::jobs::JobRecord;
-use localwayback_core::repos::tags;
+use localwayback_core::repos::uploads::UploadRecord;
+use localwayback_core::repos::{audit, collections, items, tags};
 use localwayback_ia::IaError;
 use localwayback_ingest::service::{AppendResult, CompletedUpload, UploadCreated};
 use localwayback_ingest::{CreateUploadRequest, UploadActor};
@@ -148,45 +149,17 @@ const JOB_COLUMNS: &str = "id, kind, payload_json, status, priority, attempts,
      max_attempts, run_after, in_flight_until, locked_by, locked_at, progress_json,
      last_error, parent_job_id, created_at, updated_at";
 
-async fn warc_job_for_upload(state: &AppState, upload_id: &str) -> ApiResult<Option<JobRecord>> {
-    let pattern = format!("%\"upload_id\":\"{upload_id}\"%");
-    let sql = format!(
-        "SELECT {JOB_COLUMNS} FROM jobs
-         WHERE kind = ? AND payload_json LIKE ?
-         ORDER BY created_at ASC LIMIT 1"
-    );
+fn job_is_reusable(status: &str) -> bool {
+    matches!(status, "queued" | "running" | "succeeded")
+}
+
+async fn job_by_id(state: &AppState, job_id: &str) -> ApiResult<Option<JobRecord>> {
+    let sql = format!("SELECT {JOB_COLUMNS} FROM jobs WHERE id = ?");
     localwayback_core::db::query_as::<JobRecord>(&sql)
-        .bind(localwayback_ia::WARC_INDEX)
-        .bind(pattern)
+        .bind(job_id)
         .fetch_optional(&state.pool)
         .await
         .map_err(|err| ApiError::from(CoreError::from(err)))
-}
-
-async fn enqueue_warc_job(
-    state: &AppState,
-    upload_id: &str,
-    filename: &str,
-    item_id: &str,
-    blob_hash: &str,
-) -> ApiResult<String> {
-    let Some(queue) = state.jobs.as_ref() else {
-        return Err(ApiError::new(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "Service Unavailable",
-            "the job queue is not running",
-        ));
-    };
-    let payload = json!({
-        "upload_id": upload_id,
-        "filename": filename,
-        "item_id": item_id,
-        "blob_hash": blob_hash,
-    });
-    queue
-        .enqueue(localwayback_ia::WARC_INDEX, &payload, 20)
-        .await
-        .map_err(ApiError::from)
 }
 
 fn upload_error(err: localwayback_ingest::IngestError) -> ApiError {
@@ -212,6 +185,26 @@ fn ia_error(err: IaError) -> ApiError {
     }
 }
 
+async fn apply_upload_metadata(
+    state: &AppState,
+    upload: &UploadRecord,
+    item_id: &str,
+) -> ApiResult<()> {
+    if let Some(collection_id) = upload.collection_id.as_deref() {
+        collections::attach_item(&state.pool, item_id, collection_id).await?;
+    }
+    let upload_tags: Vec<String> = upload
+        .tags_json
+        .as_deref()
+        .and_then(|json| serde_json::from_str(json).ok())
+        .unwrap_or_default();
+    for tag in upload_tags {
+        tags::tag_item(&state.pool, item_id, &tag).await?;
+    }
+    tags::tag_item(&state.pool, item_id, "source:warc").await?;
+    Ok(())
+}
+
 /// Finish a resumable upload as a WARC import and queue indexing.
 pub async fn warc_import(
     State(state): State<Arc<AppState>>,
@@ -229,14 +222,17 @@ pub async fn warc_import(
             format!("{filename:?} is not a .warc or .warc.gz file"),
         ));
     }
-    if state.jobs.is_none() {
+    let Some(queue) = state.jobs.as_ref() else {
         return Err(ApiError::new(
             StatusCode::SERVICE_UNAVAILABLE,
             "Service Unavailable",
             "the job queue is not running",
         ));
-    }
-    if let Some(job) = warc_job_for_upload(&state, &id).await? {
+    };
+    if let Some(job_id) = upload.warc_job_id.as_deref()
+        && let Some(job) = job_by_id(&state, job_id).await?
+        && job_is_reusable(&job.status)
+    {
         return Ok(Json(json!({
             "upload_id": id,
             "job_id": job.id,
@@ -245,7 +241,7 @@ pub async fn warc_import(
         })));
     }
 
-    let (item_id, blob_hash) = match upload.state.as_str() {
+    let (item_id, blob_hash, message) = match upload.state.as_str() {
         "complete" => {
             let item_id = upload.item_id.clone().ok_or_else(|| {
                 ApiError::new(
@@ -254,16 +250,15 @@ pub async fn warc_import(
                     "completed upload has no item",
                 )
             })?;
-            let item = localwayback_core::repos::items::get(&state.pool, &item_id)
-                .await?
-                .ok_or_else(|| {
-                    ApiError::new(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        "Internal",
-                        "completed upload item is missing",
-                    )
-                })?;
-            if item.origin != "warc_import" || item.source_type != "warc_import" {
+            let item = items::get(&state.pool, &item_id).await?.ok_or_else(|| {
+                ApiError::new(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Internal",
+                    "completed upload item is missing",
+                )
+            })?;
+            let expected_ref = format!("upload:{id}");
+            if item.source_type == "upload" && item.source_ref.as_deref() == Some(&expected_ref) {
                 localwayback_core::db::query(
                     "UPDATE items SET origin = 'warc_import', source_type = 'warc_import',
                      source_ref = ?, updated_at = ? WHERE id = ?",
@@ -274,10 +269,26 @@ pub async fn warc_import(
                 .execute(&state.pool)
                 .await
                 .map_err(|err| ApiError::from(CoreError::from(err)))?;
+                let detail = json!({
+                    "upload_id": id,
+                    "from_source_type": "upload",
+                    "from_source_ref": expected_ref,
+                })
+                .to_string();
+                audit::append(
+                    &state.pool,
+                    &principal.actor_name(),
+                    "warc.repair_item",
+                    Some("item"),
+                    Some(&item_id),
+                    Some(&detail),
+                    None,
+                )
+                .await?;
             }
             tags::tag_item(&state.pool, &item_id, "source:warc").await?;
             let blob_hash = item.primary_blob_hash.unwrap_or_default();
-            (item_id, blob_hash)
+            (item_id, blob_hash, None)
         }
         "open" => {
             let path = std::path::PathBuf::from(&upload.temp_path);
@@ -307,29 +318,76 @@ pub async fn warc_import(
             localwayback_ia::validate_warc_file(&path, &filename).map_err(|message| {
                 ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, "Invalid WARC", message)
             })?;
+            // Dedupe needs the content hash before the item exists, so this
+            // streaming digest stays here; parsing and capture writes run in
+            // the background job.
             let digests = localwayback_ia::checksums::digest_file(&path)
                 .await
                 .map_err(ia_error)?;
             let existing =
                 localwayback_ia::repo::warc_import_get(&state.pool, &filename, &digests.sha256)
                     .await?;
-            if let Some(existing) = existing
-                && let Some(existing_item) = existing.item_id
-            {
+            let reusable = if let Some(existing_item) = existing
+                .as_ref()
+                .and_then(|record| record.item_id.as_deref())
+                .filter(|_| {
+                    existing
+                        .as_ref()
+                        .is_some_and(|record| record.blob_hash.is_some())
+                }) {
+                match items::get(&state.pool, existing_item).await? {
+                    Some(item) if item.deleted_at.is_none() => {
+                        let owner = items::created_by(&state.pool, existing_item).await?;
+                        let is_owner =
+                            owner.is_some() && owner.as_deref() == principal.user_id.as_deref();
+                        let can_access =
+                            principal.is_admin() || is_owner || principal.access().can_read(&item);
+                        can_access.then_some((
+                            existing_item.to_string(),
+                            existing
+                                .as_ref()
+                                .and_then(|record| record.blob_hash.clone())
+                                .unwrap_or_default(),
+                            is_owner,
+                        ))
+                    }
+                    _ => None,
+                }
+            } else {
+                None
+            };
+            if let Some((existing_item, existing_blob, is_owner)) = reusable {
                 let completed = state
                     .ingest
                     .complete_upload_into_item_for(&id, &actor, &existing_item)
                     .await
                     .map_err(upload_error)?;
-                let blob_hash = existing.blob_hash.unwrap_or(completed.blob_hash);
-                (existing_item, blob_hash)
+                let blob_hash = if existing_blob.is_empty() {
+                    completed.blob_hash
+                } else {
+                    existing_blob
+                };
+                let can_edit =
+                    principal.is_admin() || principal.allows(RequiredAccess::Curate) || is_owner;
+                if can_edit {
+                    apply_upload_metadata(&state, &upload, &existing_item).await?;
+                    (existing_item, blob_hash, None)
+                } else {
+                    (
+                        existing_item,
+                        blob_hash,
+                        Some(
+                            "The existing item was reused; this upload's collection and tags were ignored because you cannot edit that item.".to_string(),
+                        ),
+                    )
+                }
             } else {
                 let completed = state
                     .ingest
                     .complete_warc_upload_for(&id, &actor)
                     .await
                     .map_err(upload_error)?;
-                (completed.item_id, completed.blob_hash)
+                (completed.item_id, completed.blob_hash, None)
             }
         }
         "aborted" | "expired" => {
@@ -343,7 +401,7 @@ pub async fn warc_import(
                 .complete_warc_upload_for(&id, &actor)
                 .await
                 .map_err(upload_error)?;
-            (completed.item_id, completed.blob_hash)
+            (completed.item_id, completed.blob_hash, None)
         }
         other => {
             return Err(ApiError::new(
@@ -353,14 +411,38 @@ pub async fn warc_import(
             ));
         }
     };
-    let job_id = enqueue_warc_job(&state, &id, &filename, &item_id, &blob_hash).await?;
-    Ok(Json(json!({
+    let payload = json!({
+        "upload_id": id,
+        "filename": filename,
+        "item_id": item_id,
+        "blob_hash": blob_hash,
+    });
+    let job_id = match queue
+        .enqueue_unique_upload_job(&id, localwayback_ia::WARC_INDEX, &payload, 20)
+        .await?
+    {
+        Some(job_id) => job_id,
+        None => localwayback_core::repos::uploads::warc_job_id(&state.pool, &id)
+            .await?
+            .ok_or_else(|| {
+                ApiError::new(
+                    StatusCode::CONFLICT,
+                    "Conflict",
+                    "another WARC indexing job is already active for this upload",
+                )
+            })?,
+    };
+    let mut body = json!({
         "upload_id": id,
         "job_id": job_id,
         "item_id": item_id,
         "blob_hash": blob_hash,
         "filename": filename,
-    })))
+    });
+    if let Some(message) = message {
+        body["message"] = json!(message);
+    }
+    Ok(Json(body))
 }
 
 /// Poll the WARC indexing job for an upload owned by the caller (or an admin).
@@ -371,7 +453,11 @@ pub async fn warc_status(
 ) -> ApiResult<Json<serde_json::Value>> {
     let actor = upload_actor(&principal);
     let upload = state.ingest.upload_for(&id, &actor).await?;
-    let job = warc_job_for_upload(&state, &id)
+    let job_id = upload
+        .warc_job_id
+        .clone()
+        .ok_or_else(|| ApiError::not_found("WARC indexing job"))?;
+    let job = job_by_id(&state, &job_id)
         .await?
         .ok_or_else(|| ApiError::not_found("WARC indexing job"))?;
     let progress: Option<serde_json::Value> = job
@@ -393,7 +479,11 @@ pub async fn warc_status(
         .and_then(|value| value.get("responses"))
         .and_then(|value| value.as_u64());
     let error = if matches!(job.status.as_str(), "failed" | "dead" | "cancelled") {
-        job.last_error.clone()
+        if principal.is_admin() {
+            job.last_error.clone()
+        } else {
+            Some("WARC indexing failed; see the server log".to_string())
+        }
     } else {
         None
     };
