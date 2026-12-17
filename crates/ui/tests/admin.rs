@@ -695,38 +695,54 @@ async fn old_admin_urls_redirect_to_new_locations() {
             .await
             .expect("created user");
     let hash = "a".repeat(64);
+    let too_long = format!("/admin/blobs/{}", "a".repeat(65));
     for bad in [
-        "/admin/blobs/latest",
-        "/admin/blobs/deadbeef",
-        "/admin/blobs/not-hex",
+        "/admin/blobs/abc".to_string(),
+        "/admin/blobs/not-hex".to_string(),
+        too_long,
     ] {
-        let (status, body, _) = get(&app, bad).await;
+        let (status, body, _) = get(&app, &bad).await;
         assert_eq!(status, StatusCode::NOT_FOUND, "{bad}: {body}");
     }
-    let (status, _, headers) = get(&app, &format!("/admin/blobs/{hash}")).await;
-    assert!(status.is_redirection());
-    assert_eq!(
-        headers.get(header::LOCATION).and_then(|v| v.to_str().ok()),
-        Some(format!("/admin/integrity/blobs/{hash}").as_str())
-    );
     for (old, new) in [
-        ("/admin/blobs", "/admin/integrity/blobs"),
         (
-            "/admin/at-risk?format=flash",
-            "/admin/integrity/at-risk?format=flash",
+            "/admin/blobs".to_string(),
+            "/admin/integrity/blobs".to_string(),
         ),
-        ("/admin/notifications", "/admin/integrity/notifications"),
-        ("/admin/torrents", "/torrents/setup"),
-        ("/jobs?status=failed", "/admin/jobs?status=failed"),
+        (
+            "/admin/at-risk?format=flash".to_string(),
+            "/admin/integrity/at-risk?format=flash".to_string(),
+        ),
+        (
+            "/admin/notifications".to_string(),
+            "/admin/integrity/notifications".to_string(),
+        ),
+        ("/admin/torrents".to_string(), "/torrents/setup".to_string()),
+        (
+            "/jobs?status=failed".to_string(),
+            "/admin/jobs?status=failed".to_string(),
+        ),
+        (
+            "/admin/blobs/latest".to_string(),
+            "/admin/integrity/blobs/latest".to_string(),
+        ),
+        (
+            "/admin/blobs/deadbeef".to_string(),
+            "/admin/integrity/blobs/deadbeef".to_string(),
+        ),
+        (
+            format!("/admin/blobs/{hash}"),
+            format!("/admin/integrity/blobs/{hash}"),
+        ),
     ] {
-        let (status, body, headers) = get(&app, old).await;
+        let (status, body, headers) = get(&app, &old).await;
         assert!(
             status.is_redirection(),
             "{old} should redirect, got {status}"
         );
         assert_eq!(
             headers.get(header::LOCATION).and_then(|v| v.to_str().ok()),
-            Some(new),
+            Some(new.as_str()),
             "{old} -> {new}: {body}"
         );
     }

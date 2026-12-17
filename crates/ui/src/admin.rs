@@ -3040,12 +3040,17 @@ async fn blob_index_redirect(OriginalUri(uri): OriginalUri) -> Response {
     redirect_with_query(&uri, "/admin/integrity/blobs")
 }
 
+fn valid_blob_redirect_hash(hash: &str) -> bool {
+    hash == "latest"
+        || ((4..=64).contains(&hash.len()) && hash.bytes().all(|byte| byte.is_ascii_hexdigit()))
+}
+
 async fn blob_redirect(
     OriginalUri(uri): OriginalUri,
     Path(hash): Path<String>,
     Theme(theme): Theme,
 ) -> Response {
-    if hash.len() != 64 || !hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+    if !valid_blob_redirect_hash(&hash) {
         return not_found(theme, format!("/admin/blobs/{hash}"));
     }
     redirect_with_query(&uri, &format!("/admin/integrity/blobs/{hash}"))
