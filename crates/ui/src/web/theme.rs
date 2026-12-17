@@ -17,13 +17,18 @@ pub fn resolve(headers: &HeaderMap, requested: Option<&str>) -> &'static str {
             _ => {}
         }
     }
-    if let Some(value) = cookie_theme(headers) {
-        return value;
+    match cookie_choice(headers) {
+        Some("dark") => "dark",
+        _ => "light",
     }
-    "light"
 }
 
-fn cookie_theme(headers: &HeaderMap) -> Option<&'static str> {
+/// The stored preference, which may be `system`.
+pub fn resolve_choice(headers: &HeaderMap) -> &'static str {
+    cookie_choice(headers).unwrap_or("system")
+}
+
+fn cookie_choice(headers: &HeaderMap) -> Option<&'static str> {
     let raw = headers.get(COOKIE)?.to_str().ok()?;
     for part in raw.split(';') {
         let mut it = part.trim().splitn(2, '=');
@@ -33,6 +38,7 @@ fn cookie_theme(headers: &HeaderMap) -> Option<&'static str> {
         return match it.next()? {
             "dark" => Some("dark"),
             "light" => Some("light"),
+            "system" => Some("system"),
             _ => None,
         };
     }
@@ -62,5 +68,14 @@ mod tests {
         assert_eq!(resolve(&headers("lw_theme=dark"), None), "dark");
         assert_eq!(resolve(&headers("a=1; lw_theme=light; b=2"), None), "light");
         assert_eq!(resolve(&headers("lw_theme=bogus"), None), "light");
+        assert_eq!(resolve(&headers("lw_theme=system"), None), "light");
+    }
+
+    #[test]
+    fn stored_choice_can_be_system() {
+        assert_eq!(resolve_choice(&HeaderMap::new()), "system");
+        assert_eq!(resolve_choice(&headers("lw_theme=dark")), "dark");
+        assert_eq!(resolve_choice(&headers("lw_theme=system")), "system");
+        assert_eq!(resolve_choice(&headers("lw_theme=bogus")), "system");
     }
 }
