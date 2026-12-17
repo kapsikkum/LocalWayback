@@ -4,6 +4,7 @@
 //! `AppState`. Admin screens use `localwayback-admin`; content screens still
 //! render fixture data and are isolated in `content.rs` until their backends land.
 
+pub mod account;
 pub mod admin;
 pub mod auth;
 pub mod content;
@@ -28,6 +29,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .merge(torrents::router())
         .with_state(state.clone())
         .merge(auth::router().with_state(state.clone()))
+        .merge(account::router(state.clone()))
         .merge(admin::router(state.clone()))
         .merge(content::router_with_state(state.clone()))
         .merge(upload::router().with_state(state.clone()))

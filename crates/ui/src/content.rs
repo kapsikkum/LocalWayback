@@ -93,36 +93,13 @@ impl ContentState {
 struct Theme(&'static str);
 
 /// Override order: `?theme=` for one load, then the `lw_theme` cookie, then light.
-fn theme_for(query: Option<&str>, headers: &HeaderMap) -> &'static str {
-    if let Some(q) = query {
-        for pair in q.split('&') {
-            if let Some(v) = pair.strip_prefix("theme=") {
-                if v == "dark" {
-                    return "dark";
-                }
-                if v == "light" {
-                    return "light";
-                }
-            }
-        }
-    }
-    if let Some(cookie) = headers.get(header::COOKIE).and_then(|v| v.to_str().ok()) {
-        for part in cookie.split(';') {
-            if let Some(v) = part.trim().strip_prefix("lw_theme=") {
-                if v == "dark" {
-                    return "dark";
-                }
-                if v == "light" {
-                    return "light";
-                }
-            }
-        }
-    }
-    "light"
-}
-
 async fn with_theme(mut req: Request, next: Next) -> Response {
-    let theme = theme_for(req.uri().query(), req.headers());
+    let requested = req.uri().query().and_then(|query| {
+        query
+            .split('&')
+            .find_map(|pair| pair.strip_prefix("theme="))
+    });
+    let theme = crate::web::theme::resolve(req.headers(), requested);
     req.extensions_mut().insert(Theme(theme));
     next.run(req).await
 }

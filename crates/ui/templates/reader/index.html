@@ -33,7 +33,7 @@
 <section aria-labelledby="h-coll">
   <h2 class="section-title" id="h-coll">Collections <span class="t-xs">{% if collections.len() > 0 %}showing {{ collections.len() }}{% else %}none yet{% endif %} · <a href="/collections">All collections</a></span></h2>
   {% if collections.len() == 0 %}
-  <div class="panel"><div class="panel-b t-sm t-2">No collections yet. Create one through the API or attach an item to an existing collection.</div></div>
+  <div class="panel"><div class="panel-b t-sm t-2">No collections yet. <a href="/collections#new-collection">Create a collection</a> and attach an item to it.</div></div>
   {% else %}
   <div class="grid-3">
     {% for collection in collections %}

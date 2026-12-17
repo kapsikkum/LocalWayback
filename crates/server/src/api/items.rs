@@ -7,10 +7,11 @@ use axum::Json;
 use axum::extract::{Multipart, Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use localwayback_auth::{AuthPrincipal, Caller, RequiredAccess, Viewer};
+use localwayback_auth::{Caller, ItemEditError, Viewer, require_item_editor};
 use localwayback_core::repos::collections::CollectionRecord;
 use localwayback_core::repos::items::{self, ItemFilter, ItemPage, ItemRecord};
 use localwayback_core::repos::{collections, tags};
+use localwayback_core::validation::{validate_description, validate_title};
 use localwayback_ingest::{IngestRequest, UploadActor, sanitize_filename};
 use localwayback_storage::BlobReader;
 use serde::{Deserialize, Serialize};
@@ -106,24 +107,14 @@ pub struct UpdateBody {
     pub visibility: Option<String>,
 }
 
-/// Curators and admins (and the auth-disabled operator) may change any item.
-/// An uploader may change only an item they created.
-async fn require_item_editor(
-    state: &AppState,
-    principal: &AuthPrincipal,
-    id: &str,
-) -> ApiResult<()> {
-    if principal.is_admin() || principal.allows(RequiredAccess::Curate) {
-        return Ok(());
-    }
-    let owner = items::created_by(&state.pool, id).await?;
-    match (owner.as_deref(), principal.user_id.as_deref()) {
-        (Some(owner), Some(user)) if owner == user => Ok(()),
-        _ => Err(ApiError::new(
+fn edit_error(err: ItemEditError) -> ApiError {
+    match err {
+        ItemEditError::Forbidden => ApiError::new(
             StatusCode::FORBIDDEN,
             "Forbidden",
             "only the uploader of this item or a curator may change it",
-        )),
+        ),
+        ItemEditError::Core(err) => ApiError::from(err),
     }
 }
 
@@ -135,14 +126,14 @@ pub async fn update(
     Json(body): Json<UpdateBody>,
 ) -> ApiResult<Json<ItemDetail>> {
     if let Some(title) = &body.title
-        && (title.trim().is_empty() || title.chars().count() > 1024)
+        && let Err(message) = validate_title(title)
     {
-        return Err(ApiError::bad_request("title must be 1..=1024 characters"));
+        return Err(ApiError::bad_request(message));
     }
     if let Some(description) = &body.description
-        && description.chars().count() > 65_536
+        && let Err(message) = validate_description(description)
     {
-        return Err(ApiError::bad_request("description is too long"));
+        return Err(ApiError::bad_request(message));
     }
     let visibility = match body.visibility.as_deref() {
         Some(value) => Some(parse_visibility(value)?),
@@ -150,7 +141,9 @@ pub async fn update(
     };
 
     item_or_404(&state, &id, access).await?;
-    require_item_editor(&state, &principal, &id).await?;
+    require_item_editor(&state.pool, &principal, &id)
+        .await
+        .map_err(edit_error)?;
     let updated = items::update(
         &state.pool,
         &id,
@@ -180,7 +173,9 @@ pub async fn delete(
     Path(id): Path<String>,
 ) -> ApiResult<StatusCode> {
     item_or_404(&state, &id, access).await?;
-    require_item_editor(&state, &principal, &id).await?;
+    require_item_editor(&state.pool, &principal, &id)
+        .await
+        .map_err(edit_error)?;
     items::soft_delete(&state.pool, &id).await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -320,10 +315,10 @@ pub async fn create(
         ));
     };
     if let Some(value) = &title
-        && (value.trim().is_empty() || value.chars().count() > 1024)
+        && let Err(message) = validate_title(value)
     {
         let _ = tokio::fs::remove_file(&upload.path).await;
-        return Err(ApiError::bad_request("title must be 1..=1024 characters"));
+        return Err(ApiError::bad_request(message));
     }
 
     let collection_id = match collection.as_deref() {
