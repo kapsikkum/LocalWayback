@@ -240,7 +240,6 @@ const ROUTES: &[&str] = &[
     "/ingest",
     "/ingest/ia",
     "/ingest/warc",
-    "/ingest/files",
     "/ingest/folder",
 ];
 
@@ -277,7 +276,6 @@ async fn ingest_overview_has_cards_but_no_ingest_form() {
     for href in [
         "/ingest/ia",
         "/ingest/warc",
-        "/ingest/files",
         "/ingest/folder",
     ] {
         assert!(html.contains(&format!("href=\"{href}\"")), "missing {href}");
@@ -296,7 +294,6 @@ async fn each_ingest_tab_has_its_own_form() {
     let cases = [
         ("/ingest/ia", "action=\"/ingest/ia\""),
         ("/ingest/warc", "action=\"/ingest/warc\""),
-        ("/ingest/files", "action=\"/ingest/files\""),
     ];
     for (path, needle) in cases {
         let (status, html, _) = get(path).await;
@@ -395,40 +392,10 @@ async fn warc_upload_creates_an_item_and_indexes_records() {
 }
 
 #[tokio::test]
-async fn files_upload_creates_an_item_and_redirects() {
-    let (status, _, headers) = post_multipart(
-        "/ingest/files",
-        &[
-            ("file", Some("note.txt"), b"hello from the ingest files tab"),
-            ("title", None, b"Ingest files upload"),
-            ("tags", None, b"kind:test"),
-        ],
-    )
-    .await;
+async fn ingest_files_redirects_to_upload() {
+    let (status, _, headers) = get("/ingest/files").await;
     assert_eq!(status, StatusCode::SEE_OTHER);
-    let location = headers
-        .get(header::LOCATION)
-        .expect("location header")
-        .to_str()
-        .expect("ascii location");
-    assert!(
-        location.starts_with("/items/"),
-        "expected an item redirect, got {location}"
-    );
-}
-
-#[tokio::test]
-async fn files_upload_rejects_an_oversized_file() {
-    let big = vec![b'x'; 70 * 1024];
-    let (status, html, _) = post_multipart(
-        "/ingest/files",
-        &[("file", Some("big.bin"), big.as_slice())],
-    )
-    .await;
-    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{html}");
-    assert_chrome(&html, "/ingest/files");
-    assert!(html.contains("Upload failed"));
-    assert!(html.contains("exceeds"));
+    assert_eq!(headers.get(header::LOCATION).unwrap(), "/upload");
 }
 
 #[tokio::test]

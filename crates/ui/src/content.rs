@@ -190,10 +190,7 @@ fn build(app: Option<Arc<AppState>>) -> Router {
             "/ingest/warc",
             get(ingest_warc_page).post(ingest_warc_upload),
         )
-        .route(
-            "/ingest/files",
-            get(ingest_files_page).post(ingest_files_upload),
-        )
+        .route("/ingest/files", get(ingest_files_redirect))
         .route("/ingest/folder", get(ingest_folder))
         .route(
             "/ingest/torrent",
@@ -4137,21 +4134,6 @@ struct IngestWarcTmpl {
 }
 
 #[derive(Template)]
-#[template(path = "content/ingest_files.html")]
-struct IngestFilesTmpl {
-    theme: &'static str,
-    nav: &'static str,
-    active: &'static str,
-    torrents_enabled: bool,
-    collections: Vec<crate::view::CollectionView>,
-    max_bytes_label: String,
-    title: String,
-    collection: String,
-    tags: String,
-    error: Option<String>,
-}
-
-#[derive(Template)]
 #[template(path = "content/ingest_folder.html")]
 struct IngestFolderTmpl {
     theme: &'static str,
@@ -4597,92 +4579,8 @@ async fn files_collections(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn files_page(
-    theme: &'static str,
-    app: Option<&Arc<AppState>>,
-    access: Access,
-    status: StatusCode,
-    title: String,
-    collection: String,
-    tags: String,
-    error: Option<String>,
-) -> Response {
-    let enabled = torrents_enabled(app).await;
-    let max_bytes = app
-        .map(|app| app.config.uploads.max_direct_bytes)
-        .unwrap_or(8 * 1024 * 1024);
-    let mut response = render(IngestFilesTmpl {
-        theme,
-        nav: "ingest",
-        active: "files",
-        torrents_enabled: enabled,
-        collections: files_collections(app, access).await,
-        max_bytes_label: crate::view::format_bytes(i64::try_from(max_bytes).unwrap_or(i64::MAX)),
-        title,
-        collection,
-        tags,
-        error,
-    });
-    *response.status_mut() = status;
-    response
-}
-
-async fn ingest_files_page(
-    Extension(Theme(theme)): Extension<Theme>,
-    app: Option<Extension<Arc<AppState>>>,
-    Viewer(access): Viewer,
-) -> Response {
-    let app = app.as_ref().map(|Extension(app)| app);
-    files_page(
-        theme,
-        app,
-        access,
-        StatusCode::OK,
-        String::new(),
-        String::new(),
-        String::new(),
-        None,
-    )
-    .await
-}
-
-async fn ingest_files_upload(
-    Extension(Theme(theme)): Extension<Theme>,
-    app: Option<Extension<Arc<AppState>>>,
-    Viewer(access): Viewer,
-    Caller(principal): Caller,
-    multipart: Multipart,
-) -> Response {
-    let Some(Extension(app)) = app else {
-        return files_page(
-            theme,
-            None,
-            access,
-            StatusCode::SERVICE_UNAVAILABLE,
-            String::new(),
-            String::new(),
-            String::new(),
-            Some("No archive service is attached to this UI shard.".to_string()),
-        )
-        .await;
-    };
-    match crate::upload::ingest_multipart(&app, access, &principal, multipart).await {
-        Ok(item_id) => Redirect::to(&format!("/items/{item_id}")).into_response(),
-        Err(err) => {
-            files_page(
-                theme,
-                Some(&app),
-                access,
-                err.status,
-                String::new(),
-                String::new(),
-                String::new(),
-                Some(err.message),
-            )
-            .await
-        }
-    }
+async fn ingest_files_redirect() -> Response {
+    Redirect::to("/upload").into_response()
 }
 
 async fn ingest_folder(
