@@ -168,6 +168,7 @@ struct SearchPage {
 struct SavedFeedPage {
     theme: &'static str,
     nav: &'static str,
+    id: String,
     name: String,
     rss_url: String,
     atom_url: String,
@@ -797,6 +798,7 @@ async fn create_saved_feed(
     let mut response = render(SavedFeedPage {
         theme: theme::resolve(&headers, None),
         nav: "browse",
+        id: record.id.clone(),
         name: record.name,
         rss_url: format!("{base}/feeds/search/{token}.xml"),
         atom_url: format!("{base}/feeds/search/{token}.atom"),
