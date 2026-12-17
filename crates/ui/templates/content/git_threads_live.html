@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+{% import "partials/ui.html" as ui %}
+{% block title %}{{ list.heading }} · {{ list.owner }}/{{ list.repo }} · LocalWayback{% endblock %}
+{% block content %}
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/">Archive</a><span class="sep-dot"></span><a href="/git">Git</a><span class="sep-dot"></span><a href="/git/{{ list.source }}/{{ list.owner }}/{{ list.repo }}">{{ list.owner }}/{{ list.repo }}</a><span class="sep-dot"></span><span>{{ list.heading }}</span></nav>
+
+<div class="page-head">
+  <div class="grow">
+    <h1 class="t-title">{{ list.heading }}</h1>
+    <p class="lede"><span class="mono">{{ list.owner }}/{{ list.repo }}</span> · archived {{ list.singular }}s at capture time.</p>
+  </div>
+  <a class="btn" href="/git/{{ list.source }}/{{ list.owner }}/{{ list.repo }}"><svg class="i"><use href="#i-chev-l"/></svg>Repository</a>
+</div>
+
+<section class="panel">
+  <div class="panel-h"><h2><svg class="i"><use href="#i-list"/></svg>{{ list.heading }}</h2><span class="t-xs t-3">{{ list.items.len() }}</span></div>
+  {% if list.items.is_empty() %}
+  <div class="panel-b"><p class="t-sm t-2">No {{ list.singular }}s were archived for this repository.</p></div>
+  {% else %}
+  <div class="tbl-wrap">
+    <table class="tbl tall o-git">
+      <thead><tr><th>Title</th><th>State at capture</th><th class="num">Comments</th><th class="num">Updated</th></tr></thead>
+      <tbody>
+        {% for t in list.items %}
+        <tr class="{% if t.gone %}is-bad{% endif %}"><td><div class="row">{% if t.href.is_empty() %}<span>{{ t.title }}</span>{% else %}<a href="{{ t.href }}">{{ t.title }}</a>{% endif %}<span class="t-3 mono t-xs">{{ t.number }}</span></div><div class="row row-indent"><span class="t-xs t-3">{{ t.by_line }}</span></div></td><td>{% call ui::status(t.state_kind, t.state_label) %}</td><td class="num">{{ t.comments }}</td><td class="num"><span class="nw">{{ t.updated }}</span></td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% endif %}
+</section>
+{% endblock %}

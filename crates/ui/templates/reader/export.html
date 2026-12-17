@@ -8,7 +8,7 @@
 <h1 class="t-title">Export</h1>
 <p class="lede">Exports are generated from canonical data, not from previews. Every export carries a manifest with checksums and provenance so it can be verified after it leaves this instance.</p>
 </div>
-<div class="row"><button class="btn btn-primary" type="submit" form="export-form"><svg class="i"><use href="#i-download"/></svg>Start export</button></div>
+<div class="row"><button class="btn" type="submit" form="export-form" formmethod="get" formaction="/export">Preview</button><button class="btn btn-primary" type="submit" form="export-form"><svg class="i"><use href="#i-download"/></svg>Start export</button></div>
 </div>
 {% if created %}<div class="panel"><div class="panel-b"><p class="hint">Export queued. It will appear under Recent exports as soon as the worker claims it.</p></div></div>{% endif %}
 <div class="cols-aside">
@@ -35,7 +35,7 @@
 <div class="panel-h">
 <h2><svg class="i"><use href="#i-file-text"/></svg>3 · Manifest preview</h2>
 </div>
-<div class="panel-b stack"><pre class="code">{{ preview }}</pre>
+<div class="panel-b stack"><p class="hint">Preview reflects the scope and format selected in this request. Change a choice and press Preview to recompute; Start export uses the same selections.</p><pre class="code">{{ preview }}</pre>
 <dl class="kv wide">
 <dt>estimated size</dt>
 <dd>{{ estimate_bytes }}</dd>

@@ -23,10 +23,11 @@
     <div class="alert s-warn-box" id="git-queue-off"><svg class="i"><use href="#i-alert"/></svg><div>The job queue is not running in this process, so a repository can be registered but no sync will start. Start the server with <span class="mono">localwayback serve</span>.</div></div>
     {% endif %}
     <form class="stack" method="post" action="/git/add" id="git-add-form">
-      <div class="grid-2">
-        <div class="field"><label class="label-t" for="git-url">Repository URL</label><input class="input mono" id="git-url" name="url" type="text" placeholder="https://github.com/owner/repo" maxlength="2048" required></div>
-        <div class="field"><label class="label-t" for="git-source">Source name</label><input class="input mono" id="git-source" name="source" type="text" value="default" placeholder="default" maxlength="64"></div>
-      </div>
+      <div class="field"><label class="label-t" for="git-url">Repository URL</label><input class="input mono" id="git-url" name="url" type="text" placeholder="https://github.com/owner/repo" maxlength="2048" required></div>
+      <details>
+        <summary class="label-t">Advanced</summary>
+        <div class="field mt-2"><label class="label-t" for="git-source">Source name</label><input class="input mono" id="git-source" name="source" type="text" value="default" placeholder="default" maxlength="64"><span class="hint">Leave as <span class="mono">default</span> unless you mirror from another configured source.</span></div>
+      </details>
       <div class="spread">
         <span class="hint">Registers the repository and queues one <span class="mono">git_repo_sync</span> job. Nothing is cloned while this page loads.</span>
         <button class="btn btn-primary" type="submit"><svg class="i"><use href="#i-download"/></svg>Archive repository</button>

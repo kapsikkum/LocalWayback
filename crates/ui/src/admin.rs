@@ -109,6 +109,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/admin/at-risk", get(at_risk_redirect))
         .route("/admin/notifications", get(notifications_redirect))
         .route("/admin/crawl", get(crawl))
+        .route("/admin/crawl/seeds", post(crawl_add_seed))
         .route("/admin/crawl/seeds/{id}/run", post(crawl_run_seed))
         .route("/admin/crawl/seeds/{id}/pause", post(crawl_pause_seed))
         .route("/admin/crawl/seeds/{id}/resume", post(crawl_resume_seed))
@@ -2107,6 +2108,7 @@ struct CrawlRunView {
     seed: String,
     status_class: &'static str,
     status_label: String,
+    paused: bool,
     pages: String,
     bytes: String,
     frontier: String,
@@ -2160,6 +2162,118 @@ async fn crawl(
     Theme(theme): Theme,
 ) -> Response {
     render_crawl(admin, app, theme, None).await
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct CrawlSeedForm {
+    #[serde(default, alias = "seed")]
+    url: String,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    kind: String,
+    #[serde(default)]
+    schedule: String,
+    #[serde(default)]
+    max_pages: Option<u64>,
+    #[serde(default)]
+    max_depth: Option<u32>,
+}
+
+fn crawl_seed_host(input: &str) -> String {
+    let rest = input
+        .split_once("://")
+        .map(|(_, rest)| rest)
+        .unwrap_or(input);
+    let authority = rest.split('/').next().unwrap_or(rest);
+    authority
+        .split('@')
+        .next_back()
+        .unwrap_or(authority)
+        .split(':')
+        .next()
+        .unwrap_or(authority)
+        .to_ascii_lowercase()
+}
+
+async fn crawl_add_seed(
+    State(admin): State<Arc<AdminState>>,
+    Form(form): Form<CrawlSeedForm>,
+) -> Response {
+    let url = form.url.trim().to_string();
+    if url.is_empty() {
+        return error_response(AdminError::Invalid("A seed URL is required.".to_string()));
+    }
+    if url.chars().count() > 2048 {
+        return error_response(AdminError::Invalid(
+            "Seed URL is longer than 2048 characters.".to_string(),
+        ));
+    }
+    let kind = match form.kind.trim() {
+        "" => localwayback_crawl::SeedKind::Url,
+        value => match value.parse::<localwayback_crawl::SeedKind>() {
+            Ok(kind) => kind,
+            Err(err) => return error_response(AdminError::Invalid(err.to_string())),
+        },
+    };
+    let mut entry = localwayback_crawl::service::SeedEntry::default();
+    match kind {
+        localwayback_crawl::SeedKind::Url => entry.urls = vec![url.clone()],
+        localwayback_crawl::SeedKind::Sitemap => entry.sitemap = Some(url.clone()),
+        localwayback_crawl::SeedKind::Feed => entry.feed = Some(url.clone()),
+        localwayback_crawl::SeedKind::IaCdx => entry.query = Some(url.clone()),
+        localwayback_crawl::SeedKind::Warc => entry.warc_item_id = Some(url.clone()),
+        localwayback_crawl::SeedKind::Manifest | localwayback_crawl::SeedKind::LocalList => {
+            return error_response(AdminError::Invalid(
+                "Manifest and local-list seeds are only available from the CLI.".to_string(),
+            ));
+        }
+    }
+    let host = crawl_seed_host(&url);
+    let mut scope = localwayback_crawl::Scope {
+        value: url.clone(),
+        ..localwayback_crawl::Scope::default()
+    };
+    if let Some(max_pages) = form.max_pages {
+        scope.max_pages = max_pages;
+    }
+    if let Some(max_depth) = form.max_depth {
+        scope.max_depth = max_depth;
+    }
+    let submitted_name = form.name.trim();
+    if submitted_name.chars().count() > 120 {
+        return error_response(AdminError::Invalid(
+            "Seed name is longer than 120 characters.".to_string(),
+        ));
+    }
+    let name = if submitted_name.is_empty() {
+        let candidate = if host.is_empty() { url.clone() } else { host };
+        candidate.chars().take(120).collect()
+    } else {
+        submitted_name.to_string()
+    };
+    let schedule = if form.schedule.trim().is_empty() {
+        None
+    } else {
+        Some(form.schedule.trim().to_string())
+    };
+    if let Some(cron) = &schedule
+        && let Err(err) = localwayback_crawl::Schedule::parse(cron)
+    {
+        return error_response(AdminError::Invalid(err.to_string()));
+    }
+    let new = localwayback_crawl::NewSeed {
+        name,
+        kind,
+        entry,
+        scope,
+        schedule_cron: schedule,
+        enabled: true,
+    };
+    match localwayback_admin::crawl::add_seed(&admin, new).await {
+        Ok(_) => redirect_to(Some("/admin/crawl".to_string()), "/admin/crawl"),
+        Err(err) => error_response(err),
+    }
 }
 
 async fn crawl_run_seed(State(admin): State<Arc<AdminState>>, Path(id): Path<String>) -> Response {
@@ -2370,11 +2484,13 @@ async fn render_crawl(
             .map(|seed| seed.name.clone())
             .unwrap_or_else(|| "unknown seed".to_string());
         let (status_class, status_label) = crawl_run_status(run.status.as_str());
+        let paused = run.status.as_str() == "paused";
         let view = CrawlRunView {
             id: run.id.clone(),
             seed: seed_name,
             status_class,
             status_label,
+            paused,
             pages: format_count(counters.pages_done as i64),
             bytes: format_bytes(counters.bytes as i64),
             frontier: format_count(counters.frontier_remaining as i64),
@@ -2390,12 +2506,13 @@ async fn render_crawl(
                 .map(|seed| seed_max_pages(&seed.scope_json))
                 .unwrap_or_else(|| "unknown".to_string()),
         };
-        if live.is_none() && matches!(run.status.as_str(), "queued" | "running") {
+        if live.is_none() && matches!(run.status.as_str(), "queued" | "running" | "paused") {
             live = Some(CrawlRunView {
                 id: view.id.clone(),
                 seed: view.seed.clone(),
                 status_class: view.status_class,
                 status_label: view.status_label.clone(),
+                paused: view.paused,
                 pages: view.pages.clone(),
                 bytes: view.bytes.clone(),
                 frontier: view.frontier.clone(),

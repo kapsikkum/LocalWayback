@@ -28,12 +28,12 @@
 
 <nav class="tabs mb-4" aria-label="Repository sections">
   <a href="/git/{{ repo.source }}/{{ repo.owner }}/{{ repo.repo }}" aria-current="page"><svg class="i"><use href="#i-file-text"/></svg>Code</a>
-  <a href="#h-commits"><svg class="i"><use href="#i-git-commit"/></svg>Commits <span class="count">{{ repo.tabs.commits }}</span></a>
-  <a href="#h-th"><svg class="i"><use href="#i-issue"/></svg>Issues <span class="count">{{ repo.tabs.issues }}</span></a>
-  <a href="#h-th"><svg class="i"><use href="#i-git-pr"/></svg>Pull requests <span class="count">{{ repo.tabs.pulls }}</span></a>
-  <a href="/git/{{ repo.source }}/{{ repo.owner }}/{{ repo.repo }}/releases"><svg class="i"><use href="#i-tag"/></svg>Releases <span class="count">{{ repo.tabs.releases }}</span></a>
-  <a href="/git/{{ repo.source }}/{{ repo.owner }}/{{ repo.repo }}/discussions"><svg class="i"><use href="#i-comment"/></svg>Discussions <span class="count">{{ repo.tabs.discussions }}</span></a>
-  <a href="{{ repo.wiki_href }}"><svg class="i"><use href="#i-book"/></svg>Wiki <span class="count">{{ repo.tabs.wiki }}</span></a>
+  {% if repo.tabs.commits > 0 %}<a href="/git/{{ repo.source }}/{{ repo.owner }}/{{ repo.repo }}/commits"><svg class="i"><use href="#i-git-commit"/></svg>Commits <span class="count">{{ repo.tabs.commits }}</span></a>{% endif %}
+  {% if repo.tabs.issues > 0 %}<a href="/git/{{ repo.source }}/{{ repo.owner }}/{{ repo.repo }}/issues"><svg class="i"><use href="#i-issue"/></svg>Issues <span class="count">{{ repo.tabs.issues }}</span></a>{% endif %}
+  {% if repo.tabs.pulls > 0 %}<a href="/git/{{ repo.source }}/{{ repo.owner }}/{{ repo.repo }}/pulls"><svg class="i"><use href="#i-git-pr"/></svg>Pull requests <span class="count">{{ repo.tabs.pulls }}</span></a>{% endif %}
+  {% if repo.tabs.releases > 0 %}<a href="/git/{{ repo.source }}/{{ repo.owner }}/{{ repo.repo }}/releases"><svg class="i"><use href="#i-tag"/></svg>Releases <span class="count">{{ repo.tabs.releases }}</span></a>{% endif %}
+  {% if repo.tabs.discussions > 0 %}<a href="/git/{{ repo.source }}/{{ repo.owner }}/{{ repo.repo }}/discussions"><svg class="i"><use href="#i-comment"/></svg>Discussions <span class="count">{{ repo.tabs.discussions }}</span></a>{% endif %}
+  {% if repo.tabs.wiki > 0 %}<a href="{{ repo.wiki_href }}"><svg class="i"><use href="#i-book"/></svg>Wiki <span class="count">{{ repo.tabs.wiki }}</span></a>{% endif %}
 </nav>
 
 <div class="cols-aside">
@@ -42,8 +42,8 @@
   <section class="panel">
     <div class="panel-h">
       <div class="row-3">
-        <span class="chip"><svg class="i i-xs"><use href="#i-git-branch"/></svg>main</span>
-        <span class="mono t-xs t-2">{{ repo.repo }} / src / {{ repo.repo }}</span>
+        {% if !repo.branch.is_empty() %}<span class="chip"><svg class="i i-xs"><use href="#i-git-branch"/></svg>{{ repo.branch }}</span>{% endif %}
+        <span class="mono t-xs t-2">Repository root</span>
       </div>
       <span class="t-xs t-3">All entries below are origin git, from snapshot {{ repo.head }}</span>
     </div>
@@ -93,7 +93,7 @@
     <div class="panel-h"><h2><svg class="i"><use href="#i-git-commit"/></svg>Recent commits</h2><span class="t-xs t-3">{{ repo.tabs.commits }} total</span></div>
     <div>
       {% for c in repo.commits %}
-      <div class="commit"><div><span class="msg">{{ c.message }}</span><div class="by">{{ c.by }} · <span class="nw">{{ c.date }}</span>{% if c.has_diff %} · <span class="diffstat" aria-label="12 additions, 3 deletions"><i></i><i></i><i></i><i></i><i class="d"></i><i class="n"></i></span>{% endif %}</div></div><a class="sha" href="#">{{ c.sha }}</a></div>
+      <div class="commit"><div><span class="msg">{{ c.message }}</span><div class="by">{{ c.by }} · <span class="nw">{{ c.date }}</span></div></div><a class="sha" href="/git/{{ repo.source }}/{{ repo.owner }}/{{ repo.repo }}/commits/{{ c.sha }}">{{ c.sha }}</a></div>
       {% endfor %}
     </div>
   </section>
@@ -105,8 +105,9 @@
   </section>
   {% endif %}
 
+  {% if repo.snapshots.len() > 0 %}
   <section class="panel">
-    <div class="panel-h"><h2><svg class="i"><use href="#i-history"/></svg>Snapshots</h2><span class="t-xs t-3">kept: first and last of each month</span></div>
+    <div class="panel-h"><h2><svg class="i"><use href="#i-history"/></svg>Snapshots</h2><span class="t-xs t-3">{{ repo.snapshots.len() }} kept</span></div>
     <table class="tbl">
       <tbody>
         {% for s in repo.snapshots %}
@@ -115,9 +116,11 @@
       </tbody>
     </table>
   </section>
+  {% endif %}
 
+  {% if repo.replicas.len() > 0 %}
   <section class="panel">
-    <div class="panel-h"><h2><svg class="i"><use href="#i-hard-drive"/></svg>Bundle replicas</h2>{% call ui::status("ok", "3 of 3 present") %}</div>
+    <div class="panel-h"><h2><svg class="i"><use href="#i-hard-drive"/></svg>Bundle replicas</h2>{% call ui::status(repo.replica_kind, repo.replica_label) %}</div>
     <div class="panel-b stack-sm t-sm">
       {% for r in repo.replicas %}
       <div class="spread">{% call ui::tier(r.tier, r.icon) %}<span class="t-xs t-3">verified <span class="nw">{{ r.verified_at }}</span></span></div>
@@ -125,6 +128,7 @@
     </div>
     <div class="panel-f">Restoring the bundle gives the same <span class="mono">git rev-parse --all</span> as upstream had at capture.</div>
   </section>
+  {% endif %}
 
 </aside>
 </div>

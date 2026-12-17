@@ -1,0 +1,21 @@
+{% extends "base.html" %}
+{% block title %}{{ commit.sha }} · {{ commit.owner }}/{{ commit.repo }} · LocalWayback{% endblock %}
+{% block content %}
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/">Archive</a><span class="sep-dot"></span><a href="/git">Git</a><span class="sep-dot"></span><a href="/git/{{ commit.source }}/{{ commit.owner }}/{{ commit.repo }}">{{ commit.owner }}/{{ commit.repo }}</a><span class="sep-dot"></span><a href="/git/{{ commit.source }}/{{ commit.owner }}/{{ commit.repo }}/commits">Commits</a><span class="sep-dot"></span><span class="mono">{{ commit.sha }}</span></nav>
+
+<div class="page-head">
+  <div class="grow">
+    <h1 class="t-title">{{ commit.message }}</h1>
+    <p class="lede"><span class="sha">{{ commit.sha }}</span> · {{ commit.author }} · <span class="nw">{{ commit.date }}</span></p>
+  </div>
+  <a class="btn" href="/git/{{ commit.source }}/{{ commit.owner }}/{{ commit.repo }}/commits"><svg class="i"><use href="#i-chev-l"/></svg>All commits</a>
+</div>
+
+<section class="panel">
+  <div class="panel-h"><h2><svg class="i"><use href="#i-git-commit"/></svg>Commit</h2></div>
+  <div class="panel-b stack">
+    {% if !commit.body.is_empty() %}<pre class="code">{{ commit.body }}</pre>{% endif %}
+    {% if !commit.stat.is_empty() %}<pre class="code">{{ commit.stat }}</pre>{% endif %}
+  </div>
+</section>
+{% endblock %}

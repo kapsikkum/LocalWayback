@@ -16,7 +16,7 @@
   </div>
   <div class="row">
     <a class="btn" href="/git/{{ issue.source }}/{{ issue.owner }}/{{ issue.repo }}"><svg class="i"><use href="#i-chev-l"/></svg>Back to repository</a>
-    <a class="btn" href="#"><svg class="i"><use href="#i-download"/></svg>Raw JSON</a>
+    {% if !issue.raw_href.is_empty() %}<a class="btn" href="{{ issue.raw_href }}"><svg class="i"><use href="#i-download"/></svg>Raw JSON</a>{% endif %}
   </div>
 </div>
 
@@ -39,7 +39,7 @@
         {% if ev.attachments.len() > 0 %}
         <div class="stack-sm mt-4">
           {% for a in ev.attachments %}
-          <div class="attach"><div class="thumb-box" aria-hidden="true"><svg class="thumb"><use href="#{% if a.name.ends_with(".png") %}th-photo{% else %}th-doc{% endif %}"/></svg></div><div class="grow"><a href="#">{{ a.name }}</a><div class="t-xs t-3">{{ a.size }} · {{ a.note }}</div></div><span class="status s-none s-dash"><svg class="i"><use href="#i-minus"/></svg>not published</span></div>
+          <div class="attach"><div class="thumb-box" aria-hidden="true"><svg class="thumb"><use href="#{% if a.name.ends_with(".png") %}th-photo{% else %}th-doc{% endif %}"/></svg></div><div class="grow"><span>{{ a.name }}</span><div class="t-xs t-3">{{ a.size }} · {{ a.note }}</div></div><span class="status s-none s-dash"><svg class="i"><use href="#i-minus"/></svg>not published</span></div>
           {% endfor %}
         </div>
         {% endif %}
@@ -54,7 +54,7 @@
     <div class="tl-note"><b>{{ ev.actor }}</b> self-assigned this <span class="t-3"><span class="nw">{{ ev.when }}</span></span></div></li>
   {% else if ev.kind == "pr" %}
   <li class="tl-item"><span class="tl-dot"><svg class="i"><use href="#i-git-pr"/></svg></span>
-    <div class="tl-note"><b>{{ ev.actor }}</b> opened pull request <a href="{{ ev.link_href }}">{{ ev.link_title }}</a> <span class="t-3"><span class="nw">{{ ev.when }}</span></span></div></li>
+    <div class="tl-note"><b>{{ ev.actor }}</b> opened pull request {% if !ev.link_href.is_empty() && ev.link_href != "#" %}<a href="{{ ev.link_href }}">{{ ev.link_title }}</a>{% else %}<span>{{ ev.link_title }}</span>{% endif %} <span class="t-3"><span class="nw">{{ ev.when }}</span></span></div></li>
   {% else if ev.kind == "merge" %}
   <li class="tl-item"><span class="tl-dot"><svg class="i"><use href="#i-git-commit"/></svg></span>
     <div class="tl-note"><b>{{ ev.actor }}</b> merged <span class="sha">{{ ev.sha }}</span> {{ ev.body }} <span class="t-3"><span class="nw">{{ ev.when }}</span></span></div></li>
@@ -77,7 +77,6 @@
         <dt>Labels</dt><dd class="row-wrap"><span class="label dot-git">bug</span><span class="label dot-ia">pdf</span></dd>
         <dt>Assignee</dt><dd class="row"><span class="avatar">M</span>mrk-dev</dd>
         <dt>Milestone</dt><dd>{{ issue.milestone }}</dd>
-        <dt>Linked</dt><dd><a href="#">{{ issue.linked_number }}</a> merged, <span class="sha">{{ issue.linked_sha }}</span></dd>
         <dt>Participants</dt><dd class="row">{% for p in issue.participants %}<span class="avatar">{{ p }}</span>{% endfor %}</dd>
       </dl>
     </div>
