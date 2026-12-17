@@ -31,14 +31,14 @@ async fn require(state: &AppState) -> ApiResult<()> {
         return Err(ApiError::new(
             StatusCode::NOT_FOUND,
             "Torrent support disabled",
-            "torrent support is disabled; set [torrents] enabled = true and acknowledge at /setup/torrents",
+            "torrent support is disabled; set [torrents] enabled = true and acknowledge at /torrents/setup",
         ));
     }
     if !gate::effective_dht(&state.pool, &state.config).await {
         return Err(ApiError::new(
             StatusCode::NOT_FOUND,
             "DHT disabled",
-            "DHT support is disabled; set [torrents] dht_enabled = true and acknowledge at /setup/torrents/dht",
+            "DHT support is disabled; set [torrents] dht_enabled = true and acknowledge at /torrents/setup",
         ));
     }
     Ok(())

@@ -310,6 +310,9 @@ fn need_for(path: &str, method: &Method) -> Need {
     {
         return Need::Admin;
     }
+    if is_mutation(method) && (path == "/torrents/setup" || path.starts_with("/setup/torrents")) {
+        return Need::Admin;
+    }
     if path == "/upload"
         || path.starts_with("/api/v1/uploads")
         || path == "/ingest"
@@ -343,20 +346,37 @@ fn need_for(path: &str, method: &Method) -> Need {
 fn needs_curator(path: &str, method: &Method) -> bool {
     // PATCH and DELETE of one item are open to uploaders; the handler checks
     // that the caller created the item unless they are a curator or admin.
-    if let Some(rest) = path.strip_prefix("/api/v1/items/")
-        && !rest.is_empty()
-        && !rest.contains('/')
-        && matches!(*method, Method::PATCH | Method::DELETE)
-    {
-        return false;
+    if let Some(rest) = path.strip_prefix("/api/v1/items/") {
+        if !rest.is_empty()
+            && !rest.contains('/')
+            && matches!(*method, Method::PATCH | Method::DELETE)
+        {
+            return false;
+        }
+        return !rest.is_empty();
     }
-    let Some(rest) = path.strip_prefix("/api/v1/items/") else {
-        return path
-            .strip_prefix("/api/v1/collections/")
-            .is_some_and(|rest| !rest.is_empty())
-            && matches!(*method, Method::PATCH | Method::DELETE);
-    };
-    !rest.is_empty()
+    if let Some(rest) = path.strip_prefix("/api/v1/collections/") {
+        return !rest.is_empty() && matches!(*method, Method::PATCH | Method::DELETE);
+    }
+    // Reader UI collection edits, visibility changes and deletion mirror the
+    // collection API: curators and admins only. Creating a collection stays a
+    // writer action and is handled by the default Write rule.
+    if path.starts_with("/collections/")
+        && matches!(*method, Method::POST | Method::PATCH | Method::DELETE)
+    {
+        return true;
+    }
+    // Reader UI item pin/unpin mirror the curator-only API routes. Item edit
+    // and delete stay uploader actions here because the handler checks owner.
+    if let Some(rest) = path.strip_prefix("/items/") {
+        if matches!(*method, Method::PATCH | Method::DELETE) {
+            return false;
+        }
+        if *method == Method::POST {
+            return rest.ends_with("/pin") || rest.ends_with("/unpin");
+        }
+    }
+    false
 }
 
 fn status_title(status: StatusCode) -> &'static str {
@@ -546,10 +566,6 @@ pub async fn chrome(State(state): State<Arc<AppState>>, request: Request, next: 
         "<!--auth-admin-nav-->",
         &admin_nav_fragment(&principal, &path),
     );
-    html = html.replace(
-        "<!--auth-subnav-admin-->",
-        &subnav_admin_fragment(&principal, &path),
-    );
     if principal.via == AuthVia::Session
         && let Some(csrf) = principal.csrf.as_deref()
     {
@@ -590,26 +606,6 @@ fn admin_nav_fragment(principal: &AuthPrincipal, path: &str) -> String {
     };
     format!(
         "<a href=\"/admin\"{current}><svg class=\"i\"><use href=\"#i-dash\"/></svg><span>Admin</span></a>"
-    )
-}
-
-fn subnav_admin_fragment(principal: &AuthPrincipal, path: &str) -> String {
-    if !principal.is_admin() {
-        return String::new();
-    }
-    let users_current = if path == "/admin/users" {
-        " aria-current=\"page\""
-    } else {
-        ""
-    };
-    let takedown_current = if path == "/admin/takedowns" {
-        " aria-current=\"page\""
-    } else {
-        ""
-    };
-    format!(
-        "<a href=\"/admin/users\"{users_current}><svg class=\"i\"><use href=\"#i-users\"/></svg>Users and quotas</a>\
-         <a href=\"/admin/takedowns\"{takedown_current}><svg class=\"i\"><use href=\"#i-lock\"/></svg>Takedowns</a>"
     )
 }
 
@@ -719,6 +715,22 @@ mod tests {
             need_for("/api/v1/uploads/u1/warc", &Method::GET),
             Need::Write
         );
+
+        // Reader UI forms mirror the API: collection edits/deletes and item
+        // pinning need a curator; collection creation and item edit/delete
+        // stay writer actions (handlers enforce ownership/curation).
+        assert_eq!(need_for("/collections", &Method::POST), Need::Write);
+        for path in [
+            "/collections/photos/edit",
+            "/collections/photos/visibility",
+            "/collections/photos/delete",
+            "/items/01ABC/pin",
+            "/items/01ABC/unpin",
+        ] {
+            assert_eq!(need_for(path, &Method::POST), Need::Curate, "{path}");
+        }
+        assert_eq!(need_for("/items/01ABC/edit", &Method::POST), Need::Write);
+        assert_eq!(need_for("/items/01ABC/delete", &Method::POST), Need::Write);
     }
 
     #[test]
@@ -756,10 +768,19 @@ mod tests {
         assert_eq!(need_for("/preferences", &Method::GET), Need::Public);
         assert_eq!(need_for("/preferences", &Method::POST), Need::Public);
         assert_eq!(need_for("/jobs", &Method::GET), Need::Admin);
+        assert_eq!(need_for("/admin/jobs", &Method::GET), Need::Admin);
         assert_eq!(need_for("/ingest", &Method::GET), Need::Write);
         for path in ["/ingest/ia", "/ingest/warc", "/ingest/torrent"] {
             assert_eq!(need_for(path, &Method::GET), Need::Write, "{path} GET");
             assert_eq!(need_for(path, &Method::POST), Need::Write, "{path} POST");
+        }
+    }
+
+    #[test]
+    fn torrent_setup_mutations_need_an_admin() {
+        assert_eq!(need_for("/torrents/setup", &Method::GET), Need::Read);
+        for path in ["/torrents/setup", "/setup/torrents", "/setup/torrents/dht"] {
+            assert_eq!(need_for(path, &Method::POST), Need::Admin, "{path}");
         }
     }
 

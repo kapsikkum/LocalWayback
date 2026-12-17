@@ -4,7 +4,9 @@ use std::fmt;
 
 use localwayback_core::Access;
 use localwayback_core::domain::UserRole;
+use localwayback_core::repos::items;
 use serde::Serialize;
+use sqlx::AnyPool;
 
 /// Audit actor for the single-operator mode (`auth.enabled = false`).
 pub const SINGLE_OPERATOR: &str = "admin";
@@ -139,6 +141,50 @@ impl AuthPrincipal {
             None => true,
             Some(scopes) => scope_allows(scopes, required.scope()),
         }
+    }
+}
+
+/// Errors returned when checking whether a caller may edit an item.
+#[derive(Debug, thiserror::Error)]
+pub enum ItemEditError {
+    #[error("only the uploader of this item or a curator may change it")]
+    Forbidden,
+    #[error(transparent)]
+    Core(#[from] localwayback_core::CoreError),
+}
+
+/// Curators and admins (and the auth-disabled operator) may change any item.
+/// An uploader with write access may change only an item they created.
+pub fn may_edit_item(principal: &AuthPrincipal, owner: Option<&str>) -> bool {
+    if principal.is_admin() || principal.allows(RequiredAccess::Curate) {
+        return true;
+    }
+    if !principal.allows(RequiredAccess::Write) {
+        return false;
+    }
+    match (owner, principal.user_id.as_deref()) {
+        (Some(owner), Some(user)) => owner == user,
+        _ => false,
+    }
+}
+
+/// Shared item editor gate for the JSON API and the HTML forms.
+pub async fn require_item_editor(
+    pool: &AnyPool,
+    principal: &AuthPrincipal,
+    id: &str,
+) -> Result<(), ItemEditError> {
+    if principal.is_admin() || principal.allows(RequiredAccess::Curate) {
+        return Ok(());
+    }
+    if !principal.allows(RequiredAccess::Write) {
+        return Err(ItemEditError::Forbidden);
+    }
+    let owner = items::created_by(pool, id).await?;
+    if may_edit_item(principal, owner.as_deref()) {
+        Ok(())
+    } else {
+        Err(ItemEditError::Forbidden)
     }
 }
 

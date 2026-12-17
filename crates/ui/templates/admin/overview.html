@@ -12,10 +12,6 @@
     <h1 class="t-title">Overview</h1>
     <p class="lede t-sm">{{ service_line }}</p>
   </div>
-  <div class="row">
-    <form method="post" action="/admin/integrity/scrub"><input type="hidden" name="next" value="/admin"><button class="btn" type="submit"><svg class="i"><use href="#i-shield"/></svg>Run scrub</button></form>
-    <form method="post" action="/admin/integrity/doctor"><input type="hidden" name="next" value="/admin"><button class="btn" type="submit"><svg class="i"><use href="#i-scan"/></svg>Doctor</button></form>
-  </div>
 </div>
 
 {% if !alerts.is_empty() %}
@@ -56,19 +52,19 @@
 <section class="panel" aria-labelledby="h-jobs">
   <div class="panel-h">
     <h2 id="h-jobs"><svg class="i"><use href="#i-list"/></svg>Job queue</h2>
-    <div class="row-wrap"><a class="chip is-on" href="/jobs">All <span class="mono">{{ job_counts.all }}</span></a><a class="chip" href="/jobs?status=running">Running <span class="mono">{{ job_counts.running }}</span></a><a class="chip" href="/jobs?status=queued">Waiting <span class="mono">{{ job_counts.waiting }}</span></a><a class="chip" href="/jobs?status=failed">Failed <span class="mono">{{ job_counts.failed }}</span></a></div>
+    <div class="row-wrap"><a class="chip is-on" href="/admin/jobs">All <span class="mono">{{ job_counts.all }}</span></a><a class="chip" href="/admin/jobs?status=running">Running <span class="mono">{{ job_counts.running }}</span></a><a class="chip" href="/admin/jobs?status=queued">Waiting <span class="mono">{{ job_counts.waiting }}</span></a><a class="chip" href="/admin/jobs?status=failed">Failed <span class="mono">{{ job_counts.failed }}</span></a></div>
   </div>
   <div class="tbl-wrap">
   <table class="tbl tall">
     <thead><tr><th>Job</th><th>Id</th><th>State</th><th class="w-prog">Progress</th><th class="num">Attempt</th><th class="num">Age</th></tr></thead>
     <tbody>
 {% for j in jobs %}
-      <tr{% if j.bad %} class="is-bad"{% endif %}><td class="mono"><a href="/jobs?job={{ j.id }}">{{ j.kind }}</a></td><td class="mono t-xs">{{ j.id }}</td><td>{% call ui::status(j.status_class, j.status_label) %}</td><td>{% if j.has_pct %}<progress class="meter-ctl thin" value="{{ j.pct }}" max="100">{{ j.pct }}%</progress><span class="t-xs t-3 note-clip" title="{{ j.note }}">{{ j.note }}</span>{% else %}<span class="dim t-xs note-clip" title="{{ j.note }}">{{ j.note }}</span>{% endif %}</td><td class="num">{{ j.attempt }}</td><td class="num">{{ j.age }}</td></tr>
+      <tr{% if j.bad %} class="is-bad"{% endif %}><td class="mono"><a href="/admin/jobs?job={{ j.id }}">{{ j.kind }}</a></td><td class="mono t-xs">{{ j.id }}</td><td>{% call ui::status(j.status_class, j.status_label) %}</td><td>{% if j.has_pct %}<progress class="meter-ctl thin" value="{{ j.pct }}" max="100">{{ j.pct }}%</progress><span class="t-xs t-3 note-clip" title="{{ j.note }}">{{ j.note }}</span>{% else %}<span class="dim t-xs note-clip" title="{{ j.note }}">{{ j.note }}</span>{% endif %}</td><td class="num">{{ j.attempt }}</td><td class="num">{{ j.age }}</td></tr>
 {% endfor %}
     </tbody>
   </table>
   </div>
-  <div class="panel-f spread"><span>{{ job_counts.all }} jobs in the queue.</span><a href="/jobs">Open job queue</a></div>
+  <div class="panel-f spread"><span>{{ job_counts.all }} jobs in the queue.</span><a href="/admin/jobs">Open job queue</a></div>
 </section>
 
 <div class="cols-aside aside-380">
@@ -91,25 +87,18 @@
   <div class="panel-h"><h2 id="h-crawl"><svg class="i"><use href="#i-network"/></svg>Crawler and ingest</h2></div>
   <div class="panel-b stack">
     <p class="t-2">Crawler seeds, politeness and recent runs live on the crawler page. Ingest jobs and throughput are on the job list.</p>
-    <div class="row-wrap"><a class="btn btn-sm" href="/admin/crawl">Open crawler</a><a class="btn btn-sm" href="/jobs">Open jobs</a></div>
+    <div class="row-wrap"><a class="btn btn-sm" href="/admin/crawl">Open crawler</a><a class="btn btn-sm" href="/admin/jobs">Open jobs</a></div>
   </div>
 </section>
 
 </div>
 
 <section class="panel" id="fixity" aria-labelledby="h-fix">
-  <div class="panel-h"><h2 id="h-fix"><svg class="i"><use href="#i-shield"/></svg>Replica problems</h2><a class="btn btn-sm" href="/admin/integrity">Open integrity</a></div>
-  <div class="tbl-wrap">
-  <table class="tbl tall">
-    <thead><tr><th>Blob</th><th>Tier</th><th>State</th><th>Problem</th><th>Updated</th></tr></thead>
-    <tbody>
-{% for p in problems %}
-      <tr class="is-bad"><td><a class="mono" href="/admin/blobs/{{ p.blob }}">{{ p.short }}</a></td><td>{{ p.tier }}</td><td>{% call ui::status(p.state_class, p.state_label) %}</td><td class="t-xs">{{ p.error }}</td><td class="t-xs">{{ p.updated }}</td></tr>
-{% endfor %}
-    </tbody>
-  </table>
+  <div class="panel-h"><h2 id="h-fix"><svg class="i"><use href="#i-shield"/></svg>Integrity summary</h2><a class="btn btn-sm" href="/admin/integrity">Open integrity</a></div>
+  <div class="panel-b stack">
+    <p class="t-sm">Replica problems: <b>{{ replica_problems }}</b> corrupt or missing. Quarantine open: <b>{{ quarantine_open }}</b>.</p>
+    <p class="t-2">Replica failures, scrub and doctor runs, parity, quarantine and trash live under <a href="/admin/integrity">Integrity</a>.</p>
   </div>
-  <div class="panel-f">{% if problems.is_empty() %}No corrupt or missing replicas are recorded.{% else %}Repairs copy from a verified replica; upstream mismatches stay quarantined.{% endif %}</div>
 </section>
 
 </div>

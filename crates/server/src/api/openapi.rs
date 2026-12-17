@@ -455,12 +455,6 @@ const OPERATIONS: &[(&str, &str, &str, &str)] = &[
         "Force logout",
     ),
     (
-        "/api/v1/admin/collections/visibility",
-        "get",
-        "admin",
-        "Collection visibility",
-    ),
-    (
         "/api/v1/admin/collections/{slug}/visibility",
         "patch",
         "admin",
