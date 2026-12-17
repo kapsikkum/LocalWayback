@@ -42,7 +42,7 @@ async fn add_item(
 }
 
 async fn collection_with(env: &TestEnv, slug: &str, item_ids: &[String]) -> String {
-    let id = collections::create(&env.pool, slug, "Small web", None, None)
+    let id = collections::create(&env.pool, slug, "Small web", None, None, "public")
         .await
         .expect("collection");
     for item_id in item_ids {

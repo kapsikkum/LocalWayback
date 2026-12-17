@@ -10,7 +10,7 @@ use std::sync::Arc;
 use askama::Template;
 use axum::Form;
 use axum::Router;
-use axum::extract::{FromRef, FromRequestParts, Path, Query, State};
+use axum::extract::{FromRef, FromRequestParts, OriginalUri, Path, Query, State};
 use axum::http::{HeaderValue, StatusCode, header, request::Parts};
 use axum::middleware;
 use axum::response::{Html, IntoResponse, Redirect, Response};
@@ -31,8 +31,6 @@ use localwayback_core::formats;
 use localwayback_core::repos::items::OriginCheckRecord;
 use localwayback_core::repos::notifications as notification_repo;
 use localwayback_core::repos::replicas::ReplicaRecord;
-use localwayback_torrent::gate::{self, TorrentsStatus};
-use localwayback_torrent::{dht, repo as torrent_repo};
 use rust_embed::RustEmbed;
 use serde::Deserialize;
 use serde_json::Value;
@@ -80,17 +78,13 @@ pub fn router(state: Arc<AppState>) -> Router {
     Router::new()
         .route("/admin", get(overview))
         .route("/admin/users", get(users).post(create_user))
+        .route("/admin/users/{id}", get(user_detail))
         .route("/admin/users/{id}/update", post(update_user))
         .route("/admin/users/{id}/logout", post(force_logout_user))
-        .route("/admin/users/{id}/delete", post(delete_user))
         .route("/admin/users/{id}/tokens", post(create_user_token))
         .route(
             "/admin/users/{id}/tokens/{token_id}/delete",
             post(revoke_user_token),
-        )
-        .route(
-            "/admin/users/collections/{slug}",
-            post(set_collection_visibility),
         )
         .route("/admin/audit", get(audit))
         .route("/admin/backups", get(backups).post(create_backup))
@@ -98,8 +92,22 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/admin/backups/{id}/delete", post(delete_backup))
         .route("/admin/config", get(config))
         .route("/admin/logs", get(logs))
-        .route("/admin/blobs", get(blob_index))
-        .route("/admin/blobs/{hash}", get(blob))
+        .route("/admin/integrity/blobs", get(blob_index))
+        .route("/admin/integrity/blobs/{hash}", get(blob))
+        .route("/admin/integrity/at-risk", get(at_risk))
+        .route("/admin/integrity/notifications", get(notifications))
+        .route(
+            "/admin/integrity/notifications/{id}/read",
+            post(mark_notification),
+        )
+        .route(
+            "/admin/integrity/notifications/read-all",
+            post(mark_all_notifications),
+        )
+        .route("/admin/blobs", get(blob_index_redirect))
+        .route("/admin/blobs/{hash}", get(blob_redirect))
+        .route("/admin/at-risk", get(at_risk_redirect))
+        .route("/admin/notifications", get(notifications_redirect))
         .route("/admin/crawl", get(crawl))
         .route("/admin/crawl/seeds/{id}/run", post(crawl_run_seed))
         .route("/admin/crawl/seeds/{id}/pause", post(crawl_pause_seed))
@@ -114,22 +122,16 @@ pub fn router(state: Arc<AppState>) -> Router {
             post(crawl_unblock_host),
         )
         .route("/admin/integrity", get(integrity))
-        .route("/admin/at-risk", get(at_risk))
-        .route("/admin/notifications", get(notifications))
-        .route("/admin/notifications/{id}/read", post(mark_notification))
-        .route(
-            "/admin/notifications/read-all",
-            post(mark_all_notifications),
-        )
         .route("/admin/integrity/parity", post(create_parity))
         .route("/admin/integrity/parity/{id}/verify", post(verify_parity))
         .route("/admin/integrity/parity/{id}/repair", post(repair_parity))
         .route("/admin/integrity/parity/{id}/delete", post(delete_parity))
-        .route("/admin/torrents", get(torrents))
+        .route("/admin/torrents", get(torrents_redirect))
         .route("/admin/takedowns", get(takedowns).post(create_takedown))
         .route("/admin/takedowns/{id}/apply", post(apply_takedown))
         .route("/admin/takedowns/{id}/reject", post(reject_takedown))
-        .route("/jobs", get(jobs))
+        .route("/admin/jobs", get(jobs))
+        .route("/jobs", get(jobs_redirect))
         .route("/admin/jobs/{id}/retry", post(retry_job))
         .route("/admin/jobs/{id}/cancel", post(cancel_job))
         .route("/admin/jobs/kinds/{kind}/pause", post(pause_kind))
@@ -144,6 +146,7 @@ pub fn router(state: Arc<AppState>) -> Router {
             "/admin/integrity/quarantine/{id}/purge",
             post(purge_quarantine),
         )
+        .route("/admin/integrity/blobs/{hash}/verify", post(verify_blob))
         .route("/admin/blobs/{hash}/verify", post(verify_blob))
         .layer(middleware::from_fn_with_state(shared.clone(), gate))
         .with_state(shared)
@@ -404,7 +407,8 @@ struct OverviewPage {
     jobs: Vec<JobRowView>,
     job_counts: JobCountsView,
     origins: Vec<OriginRowView>,
-    problems: Vec<ProblemView>,
+    replica_problems: String,
+    quarantine_open: String,
 }
 
 #[derive(Template)]
@@ -571,6 +575,7 @@ struct BlobPage {
     replicas: Vec<ReplicaView>,
     items: Vec<BlobItemView>,
     next: String,
+    parity_enabled: bool,
 }
 
 #[derive(Template)]
@@ -710,10 +715,19 @@ struct UsersPage {
     any_users: bool,
     users: Vec<UserRowView>,
     roles: Vec<String>,
-    selected: Option<UserDetailView>,
+}
+
+#[derive(Template)]
+#[template(path = "admin/user.html")]
+struct UserPage {
+    theme: String,
+    nav: &'static str,
+    active: &'static str,
+    auth_enabled: bool,
+    detail: UserDetailView,
+    roles: Vec<String>,
     tokens: Vec<TokenRowView>,
     new_token: Option<NewTokenView>,
-    collections: Vec<CollectionVisibilityView>,
 }
 
 #[allow(dead_code)]
@@ -737,6 +751,7 @@ struct UserRowView {
 #[allow(dead_code)]
 struct UserDetailView {
     id: String,
+    initial: String,
     username: String,
     role: String,
     quota_label: String,
@@ -764,58 +779,6 @@ struct NewTokenView {
     name: String,
     scopes: String,
     user: String,
-}
-
-struct CollectionVisibilityView {
-    slug: String,
-    name: String,
-    visibility: String,
-}
-
-#[derive(Template)]
-#[template(path = "admin/torrents.html")]
-struct TorrentsAdminPage {
-    theme: &'static str,
-    nav: &'static str,
-    active: &'static str,
-    status: TorrentsStatus,
-    torrent_total: String,
-    torrent_indexed: String,
-    torrent_bytes: String,
-    torrents_held: String,
-    dht: Option<DhtAdminView>,
-    dht_runs: Vec<DhtRunView>,
-    blocklist: Vec<DhtBlockView>,
-}
-
-struct DhtAdminView {
-    nodes: String,
-    stale_nodes: String,
-    discoveries: String,
-    pending: String,
-    fetched: String,
-    failed: String,
-    blocked: String,
-    skipped: String,
-    observations: String,
-    blocklist: String,
-    queue_depth: String,
-    last_run: String,
-}
-
-struct DhtRunView {
-    id: String,
-    started: String,
-    finished: String,
-    counters: String,
-    stopped: String,
-}
-
-struct DhtBlockView {
-    hash: String,
-    reason: String,
-    added: String,
-    source: String,
 }
 
 #[derive(Template)]
@@ -1167,7 +1130,7 @@ fn check_view(check: &OriginCheckRecord) -> CheckView {
     }
 }
 
-fn blob_page(theme: String, detail: BlobDetail) -> BlobPage {
+fn blob_page(theme: String, detail: BlobDetail, parity_enabled: bool) -> BlobPage {
     let hash = detail.blob.blake3_hex.clone();
     let mut items = Vec::with_capacity(detail.items.len());
     for reference in &detail.items {
@@ -1189,7 +1152,7 @@ fn blob_page(theme: String, detail: BlobDetail) -> BlobPage {
         nav: "admin",
         active: "blob",
         short: short_hash(&hash),
-        next: format!("/admin/blobs/{hash}"),
+        next: format!("/admin/integrity/blobs/{hash}"),
         hash,
         sha256: detail.blob.sha256_hex.clone(),
         size: format_bytes(detail.blob.size_bytes),
@@ -1209,6 +1172,7 @@ fn blob_page(theme: String, detail: BlobDetail) -> BlobPage {
         present: format!("{} / {}", detail.present_replicas, detail.replicas.len()),
         replicas: detail.replicas.iter().map(replica_view).collect(),
         items,
+        parity_enabled,
     }
 }
 
@@ -1266,7 +1230,7 @@ fn summary_view(
                 count: format_count(entry.count),
                 bytes: format_bytes(entry.bytes),
                 migration: entry.migration.clone(),
-                link: format!("/admin/at-risk?format={}", entry.format_id),
+                link: format!("/admin/integrity/at-risk?format={}", entry.format_id),
             })
             .collect(),
         at_risk_empty: at_risk.total_items == 0,
@@ -1368,15 +1332,12 @@ async fn overview(
         let jobs = queries::list_jobs(&admin.pool, &Default::default(), None, 8).await?;
         let counts = queries::job_counts(&admin.pool).await?;
         let waiting = queries::waiting_jobs(&admin.pool).await?;
-        let problems = queries::problem_replicas(&admin.pool, 6).await?;
         let db_bytes = queries::database_bytes(&admin.pool).await?;
         let instance = queries::instance_id(&admin.pool).await?;
-        Ok((
-            stats, integrity, jobs, counts, waiting, problems, db_bytes, instance,
-        ))
+        Ok((stats, integrity, jobs, counts, waiting, db_bytes, instance))
     }
     .await;
-    let (stats, integrity, jobs, counts, waiting, problems, db_bytes, instance) = match result {
+    let (stats, integrity, jobs, counts, waiting, db_bytes, instance) = match result {
         Ok(values) => values,
         Err(err) => return error_response(err),
     };
@@ -1493,7 +1454,8 @@ async fn overview(
             .iter()
             .map(|origin| origin_row(origin, stats.items))
             .collect(),
-        problems: problems.iter().map(problem_view).collect(),
+        replica_problems: format_count(integrity.corrupt.saturating_add(integrity.missing)),
+        quarantine_open: format_count(integrity.quarantine_open),
     })
 }
 
@@ -1507,41 +1469,34 @@ async fn users(
     Theme(theme): Theme,
     Query(query): Query<UsersQuery>,
 ) -> Response {
-    render_users_page(&admin, theme, query.user.as_deref(), None).await
+    if let Some(id) = query
+        .user
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+    {
+        if id
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_')
+        {
+            return Redirect::to(&format!("/admin/users/{id}")).into_response();
+        }
+        return error_response(AdminError::Invalid("invalid user id".to_string()));
+    }
+    render_users_page(&admin, theme).await
 }
 
-async fn render_users_page(
-    admin: &Arc<AdminState>,
-    theme: &'static str,
-    selected_id: Option<&str>,
-    new_token: Option<NewTokenView>,
-) -> Response {
+async fn render_users_page(admin: &Arc<AdminState>, theme: &'static str) -> Response {
     let auth_enabled = admin
         .config
         .as_ref()
         .map(|config| config.auth.enabled)
         .unwrap_or(false);
-    let result: Result<_, AdminError> = async {
-        let rows = user_ops::list_users(&admin.pool).await?;
-        let collections = user_ops::list_collection_visibility(&admin.pool).await?;
-        let selected = match selected_id.filter(|id| !id.is_empty()) {
-            Some(id) => Some(user_ops::get_user(&admin.pool, id).await?),
-            None => None,
-        };
-        let tokens = match selected.as_ref() {
-            Some(user) => user_ops::list_tokens(&admin.pool, &user.id).await?,
-            None => Vec::new(),
-        };
-        Ok((rows, collections, selected, tokens))
-    }
-    .await;
-    let (rows, collections, selected, tokens) = match result {
-        Ok(values) => values,
+    let rows = match user_ops::list_users(&admin.pool).await {
+        Ok(rows) => rows,
         Err(err) => return error_response(err),
     };
-
     let users = rows.iter().map(user_row).collect::<Vec<_>>();
-    let selected_view = selected.as_ref().map(user_detail_view);
     render(&UsersPage {
         theme: theme.to_string(),
         nav: "admin",
@@ -1550,10 +1505,47 @@ async fn render_users_page(
         any_users: !users.is_empty(),
         users,
         roles: user_roles(),
-        selected: selected_view,
+    })
+}
+
+async fn user_detail(
+    State(admin): State<Arc<AdminState>>,
+    Path(id): Path<String>,
+    Theme(theme): Theme,
+) -> Response {
+    render_user_detail_page(&admin, theme, &id, None).await
+}
+
+async fn render_user_detail_page(
+    admin: &Arc<AdminState>,
+    theme: &'static str,
+    id: &str,
+    new_token: Option<NewTokenView>,
+) -> Response {
+    let auth_enabled = admin
+        .config
+        .as_ref()
+        .map(|config| config.auth.enabled)
+        .unwrap_or(false);
+    let result: Result<_, AdminError> = async {
+        let selected = user_ops::get_user(&admin.pool, id).await?;
+        let tokens = user_ops::list_tokens(&admin.pool, &selected.id).await?;
+        Ok((selected, tokens))
+    }
+    .await;
+    let (selected, tokens) = match result {
+        Ok(values) => values,
+        Err(err) => return error_response(err),
+    };
+    render(&UserPage {
+        theme: theme.to_string(),
+        nav: "admin",
+        active: "users",
+        auth_enabled,
+        detail: user_detail_view(&selected),
+        roles: user_roles(),
         tokens: tokens.iter().map(token_row).collect(),
         new_token,
-        collections: collections.iter().map(collection_row).collect(),
     })
 }
 
@@ -1593,6 +1585,7 @@ fn user_row(user: &user_ops::UserSummary) -> UserRowView {
 fn user_detail_view(user: &user_ops::UserSummary) -> UserDetailView {
     UserDetailView {
         id: user.id.clone(),
+        initial: avatar_initial(&user.username),
         username: user.username.clone(),
         role: user.role.clone(),
         quota_label: user_ops::format_quota(user.quota_bytes),
@@ -1628,14 +1621,6 @@ fn token_row(token: &user_ops::TokenSummary) -> TokenRowView {
             .expires_at
             .map(date_label)
             .unwrap_or_else(|| "never".to_string()),
-    }
-}
-
-fn collection_row(collection: &user_ops::CollectionVisibility) -> CollectionVisibilityView {
-    CollectionVisibilityView {
-        slug: collection.slug.clone(),
-        name: collection.name.clone(),
-        visibility: collection.visibility.clone(),
     }
 }
 
@@ -1737,7 +1722,7 @@ async fn create_user(
         quota_bytes: quota,
     };
     match user_ops::create_user(&admin, &actor, request).await {
-        Ok(user) => redirect_to(form.next, &format!("/admin/users?user={}", user.id)),
+        Ok(user) => redirect_to(form.next, &format!("/admin/users/{}", user.id)),
         Err(err) => error_response(err),
     }
 }
@@ -1769,7 +1754,7 @@ async fn update_user(
         force_logout: false,
     };
     match user_ops::update_user(&admin, &actor, &id, patch).await {
-        Ok(_) => redirect_to(form.next, &format!("/admin/users?user={id}")),
+        Ok(_) => redirect_to(form.next, &format!("/admin/users/{id}")),
         Err(err) => error_response(err),
     }
 }
@@ -1781,19 +1766,7 @@ async fn force_logout_user(
     Form(form): Form<ActionForm>,
 ) -> Response {
     match user_ops::force_logout(&admin, &actor, &id).await {
-        Ok(()) => redirect_to(form.next, &format!("/admin/users?user={id}")),
-        Err(err) => error_response(err),
-    }
-}
-
-async fn delete_user(
-    State(admin): State<Arc<AdminState>>,
-    Path(id): Path<String>,
-    Actor(actor): Actor,
-    Form(form): Form<ActionForm>,
-) -> Response {
-    match user_ops::delete_user(&admin, &actor, &id).await {
-        Ok(_) => redirect_to(form.next, "/admin/users"),
+        Ok(()) => redirect_to(form.next, &format!("/admin/users/{id}")),
         Err(err) => error_response(err),
     }
 }
@@ -1830,10 +1803,10 @@ async fn create_user_token(
                 .await
                 .map(|user| user.username)
                 .unwrap_or_else(|_| id.clone());
-            render_users_page(
+            render_user_detail_page(
                 &admin,
                 theme,
-                Some(&id),
+                &id,
                 Some(NewTokenView {
                     token: created.token,
                     name: created.name,
@@ -1854,25 +1827,7 @@ async fn revoke_user_token(
     Form(form): Form<ActionForm>,
 ) -> Response {
     match user_ops::revoke_user_token(&admin, &actor, &id, &token_id).await {
-        Ok(_) => redirect_to(form.next, &format!("/admin/users?user={id}#tokens")),
-        Err(err) => error_response(err),
-    }
-}
-
-#[derive(Deserialize)]
-struct VisibilityForm {
-    visibility: String,
-    next: Option<String>,
-}
-
-async fn set_collection_visibility(
-    State(admin): State<Arc<AdminState>>,
-    Path(slug): Path<String>,
-    Actor(actor): Actor,
-    Form(form): Form<VisibilityForm>,
-) -> Response {
-    match user_ops::set_collection_visibility(&admin, &actor, &slug, &form.visibility).await {
-        Ok(_) => redirect_to(form.next, "/admin/users#visibility"),
+        Ok(_) => redirect_to(form.next, &format!("/admin/users/{id}#tokens")),
         Err(err) => error_response(err),
     }
 }
@@ -2625,82 +2580,8 @@ fn crawl_kv(key: &str, value: String) -> CrawlKvView {
     }
 }
 
-async fn torrents(State(app): State<Arc<AppState>>, Theme(theme): Theme) -> Response {
-    let status = match gate::status(&app.pool, &app.config).await {
-        Ok(status) => status,
-        Err(err) => return (StatusCode::INTERNAL_SERVER_ERROR, format!("{err}\n")).into_response(),
-    };
-    let mut page = TorrentsAdminPage {
-        theme,
-        nav: "admin",
-        active: "torrents",
-        status,
-        torrent_total: "0".to_string(),
-        torrent_indexed: "0".to_string(),
-        torrent_bytes: "0 B".to_string(),
-        torrents_held: "0 B".to_string(),
-        dht: None,
-        dht_runs: Vec::new(),
-        blocklist: Vec::new(),
-    };
-    if !page.status.effective {
-        return render(&page);
-    }
-    if let Ok(stats) = torrent_repo::stats(&app.pool).await {
-        page.torrent_total = format_count(stats.torrents);
-        page.torrent_indexed = format_count(stats.indexed);
-        page.torrent_bytes = format_bytes(stats.total_bytes);
-        page.torrents_held = format_bytes(stats.bytes_held);
-    }
-    if !page.status.dht_effective {
-        return render(&page);
-    }
-    if let Ok(summary) = dht::repo::summary(&app.pool).await {
-        page.dht = Some(DhtAdminView {
-            nodes: format_count(summary.nodes),
-            stale_nodes: format_count(summary.stale_nodes),
-            discoveries: format_count(summary.discoveries),
-            pending: format_count(summary.pending),
-            fetched: format_count(summary.fetched),
-            failed: format_count(summary.failed),
-            blocked: format_count(summary.blocked),
-            skipped: format_count(summary.skipped),
-            observations: format_count(summary.observations),
-            blocklist: format_count(summary.blocklist),
-            queue_depth: format_count(summary.queue_depth),
-            last_run: summary
-                .last_run_at
-                .map(format_datetime)
-                .unwrap_or_else(|| "never".to_string()),
-        });
-    }
-    if let Ok(runs) = dht::repo::recent_runs(&app.pool, 10).await {
-        page.dht_runs = runs
-            .iter()
-            .map(|run| DhtRunView {
-                id: run.id.clone(),
-                started: format_datetime(run.started_at),
-                finished: run
-                    .finished_at
-                    .map(format_datetime)
-                    .unwrap_or_else(|| "running".to_string()),
-                counters: run.counters_json.clone().unwrap_or_default(),
-                stopped: run.stopped_reason.clone().unwrap_or_default(),
-            })
-            .collect();
-    }
-    if let Ok(entries) = dht::repo::blocklist(&app.pool, 100).await {
-        page.blocklist = entries
-            .iter()
-            .map(|entry| DhtBlockView {
-                hash: entry.sha1_hex.clone(),
-                reason: entry.reason.clone().unwrap_or_default(),
-                added: format_datetime(entry.added_at),
-                source: entry.source.clone().unwrap_or_default(),
-            })
-            .collect();
-    }
-    render(&page)
+async fn torrents_redirect() -> Response {
+    Redirect::to("/torrents/setup").into_response()
 }
 
 #[derive(Deserialize)]
@@ -2709,6 +2590,14 @@ struct JobsQuery {
     kind: Option<String>,
     cursor: Option<String>,
     job: Option<String>,
+}
+
+async fn jobs_redirect(OriginalUri(uri): OriginalUri) -> Response {
+    let target = match uri.query() {
+        Some(query) if !query.is_empty() => format!("/admin/jobs?{query}"),
+        _ => "/admin/jobs".to_string(),
+    };
+    Redirect::to(&target).into_response()
 }
 
 async fn jobs(
@@ -2736,7 +2625,7 @@ async fn jobs(
     let (page, counts, kinds, selected) = match result {
         Ok(values) => values,
         Err(AdminError::NotFound(detail)) => {
-            return not_found(theme, format!("/jobs?{detail}"));
+            return not_found(theme, format!("/admin/jobs?{detail}"));
         }
         Err(err) => return error_response(err),
     };
@@ -2819,7 +2708,7 @@ fn job_detail_view(detail: &JobDetail) -> JobDetailView {
         timings,
         retry_allowed: matches!(detail.job.status.as_str(), "failed" | "dead" | "cancelled"),
         cancel_allowed: matches!(detail.job.status.as_str(), "queued" | "running"),
-        next: format!("/jobs?job={}", detail.job.id),
+        next: format!("/admin/jobs?job={}", detail.job.id),
     }
 }
 
@@ -2985,7 +2874,7 @@ async fn at_risk(
                 count: format_count(entry.count),
                 bytes: format_bytes(entry.bytes),
                 migration: entry.migration.clone(),
-                link: format!("/admin/at-risk?format={}", entry.format_id),
+                link: format!("/admin/integrity/at-risk?format={}", entry.format_id),
             })
             .collect(),
         items: report
@@ -3064,19 +2953,55 @@ async fn mark_notification(
     if let Err(err) = notification_repo::mark_ids(&admin.pool, &[id]).await {
         return error_response(err.into());
     }
-    Redirect::to("/admin/notifications").into_response()
+    Redirect::to("/admin/integrity/notifications").into_response()
 }
 
 async fn mark_all_notifications(State(admin): State<Arc<AdminState>>) -> Response {
     if let Err(err) = notification_repo::mark_all(&admin.pool).await {
         return error_response(err.into());
     }
-    Redirect::to("/admin/notifications").into_response()
+    Redirect::to("/admin/integrity/notifications").into_response()
 }
 
 #[derive(Deserialize)]
 struct BlobIndexQuery {
     hash: Option<String>,
+}
+
+fn redirect_with_query(uri: &axum::http::Uri, target: &str) -> Response {
+    let destination = match uri.query() {
+        Some(query) if !query.is_empty() => format!("{target}?{query}"),
+        _ => target.to_string(),
+    };
+    Redirect::to(&destination).into_response()
+}
+
+async fn blob_index_redirect(OriginalUri(uri): OriginalUri) -> Response {
+    redirect_with_query(&uri, "/admin/integrity/blobs")
+}
+
+fn valid_blob_redirect_hash(hash: &str) -> bool {
+    hash == "latest"
+        || ((4..=64).contains(&hash.len()) && hash.bytes().all(|byte| byte.is_ascii_hexdigit()))
+}
+
+async fn blob_redirect(
+    OriginalUri(uri): OriginalUri,
+    Path(hash): Path<String>,
+    Theme(theme): Theme,
+) -> Response {
+    if !valid_blob_redirect_hash(&hash) {
+        return not_found(theme, format!("/admin/blobs/{hash}"));
+    }
+    redirect_with_query(&uri, &format!("/admin/integrity/blobs/{hash}"))
+}
+
+async fn at_risk_redirect(OriginalUri(uri): OriginalUri) -> Response {
+    redirect_with_query(&uri, "/admin/integrity/at-risk")
+}
+
+async fn notifications_redirect(OriginalUri(uri): OriginalUri) -> Response {
+    redirect_with_query(&uri, "/admin/integrity/notifications")
 }
 
 async fn blob_index(
@@ -3125,9 +3050,14 @@ async fn blob(
     Theme(theme): Theme,
     Path(hash): Path<String>,
 ) -> Response {
+    let parity_enabled = admin
+        .config
+        .as_ref()
+        .map(|config| config.parity.enabled)
+        .unwrap_or(false);
     match queries::blob_detail(&admin.pool, &hash).await {
-        Ok(detail) => render(&blob_page(theme.to_string(), detail)),
-        Err(AdminError::NotFound(_)) => not_found(theme, format!("/admin/blobs/{hash}")),
+        Ok(detail) => render(&blob_page(theme.to_string(), detail, parity_enabled)),
+        Err(AdminError::NotFound(_)) => not_found(theme, format!("/admin/integrity/blobs/{hash}")),
         Err(err) => error_response(err),
     }
 }
@@ -3145,7 +3075,7 @@ async fn retry_job(
 ) -> Response {
     let admin = admin.with_actor(&actor);
     match commands::retry_job(&admin, &id).await {
-        Ok(_) => redirect_to(form.next, &format!("/jobs?job={id}")),
+        Ok(_) => redirect_to(form.next, &format!("/admin/jobs?job={id}")),
         Err(err) => error_response(err),
     }
 }
@@ -3158,7 +3088,7 @@ async fn cancel_job(
 ) -> Response {
     let admin = admin.with_actor(&actor);
     match commands::cancel_job(&admin, &id).await {
-        Ok(_) => redirect_to(form.next, &format!("/jobs?job={id}")),
+        Ok(_) => redirect_to(form.next, &format!("/admin/jobs?job={id}")),
         Err(err) => error_response(err),
     }
 }
@@ -3171,7 +3101,7 @@ async fn pause_kind(
 ) -> Response {
     let admin = admin.with_actor(&actor);
     match commands::pause_kind(&admin, &kind).await {
-        Ok(_) => redirect_to(form.next, "/jobs"),
+        Ok(_) => redirect_to(form.next, "/admin/jobs"),
         Err(err) => error_response(err),
     }
 }
@@ -3184,7 +3114,7 @@ async fn resume_kind(
 ) -> Response {
     let admin = admin.with_actor(&actor);
     match commands::resume_kind(&admin, &kind).await {
-        Ok(_) => redirect_to(form.next, "/jobs"),
+        Ok(_) => redirect_to(form.next, "/admin/jobs"),
         Err(err) => error_response(err),
     }
 }
@@ -3311,7 +3241,7 @@ async fn verify_blob(
 ) -> Response {
     let admin = admin.with_actor(&actor);
     match commands::enqueue_blob_verify(&admin, &hash).await {
-        Ok(_) => redirect_to(form.next, &format!("/admin/blobs/{hash}")),
+        Ok(_) => redirect_to(form.next, &format!("/admin/integrity/blobs/{hash}")),
         Err(err) => error_response(err),
     }
 }

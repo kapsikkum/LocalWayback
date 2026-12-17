@@ -273,13 +273,10 @@ pub fn router() -> Router<Arc<AppState>> {
 
 /// Resolve a collection slug (preferred) or ULID.
 pub async fn resolve_collection(pool: &AnyPool, value: &str) -> ApiResult<String> {
-    if let Some(found) = collections_repo::get_by_slug(pool, value).await? {
-        return Ok(found.id);
+    match collections_repo::resolve(pool, value).await? {
+        Some(found) => Ok(found.id),
+        None => Err(ApiError::not_found(format!("collection {value:?}"))),
     }
-    if let Some(found) = collections_repo::get(pool, value).await? {
-        return Ok(found.id);
-    }
-    Err(ApiError::not_found(format!("collection {value:?}")))
 }
 
 /// Parse an epoch-millisecond integer or an RFC3339 timestamp.

@@ -147,6 +147,12 @@ pub struct ItemDetail {
     pub deleted: bool,
     pub takedown_notice: Option<String>,
     pub takedown_at: Option<String>,
+    pub can_edit: bool,
+    pub can_curate: bool,
+    pub tags_input: String,
+    pub tags_original: String,
+    pub collection_value: String,
+    pub collection_options: Vec<CollectionLink>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -287,6 +293,7 @@ pub struct CollectionDetail {
     pub item_count_label: String,
     pub total_bytes: String,
     pub visibility: String,
+    pub can_curate: bool,
 }
 
 #[derive(Debug, Clone, Default)]

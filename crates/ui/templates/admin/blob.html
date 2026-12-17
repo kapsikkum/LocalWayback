@@ -10,8 +10,12 @@
 <h1 class="t-title">Blob <span class="mono">{{ short }}</span></h1>
 <p class="lede">One BLAKE3 identity, one SHA-256 digest, {{ replicas.len() }} replica(s). Reads route by tier priority; writes verify before a replica is marked present.</p>
 </div>
-<div class="row"><form method="post" action="/admin/blobs/{{ hash }}/verify"><input type="hidden" name="next" value="{{ next }}"><button class="btn" type="submit"><svg class="i"><use href="#i-shield"/></svg>Verify now</button></form></div>
+<div class="row">
+<form method="post" action="/admin/integrity/blobs/{{ hash }}/verify"><input type="hidden" name="next" value="{{ next }}"><button class="btn" type="submit"><svg class="i"><use href="#i-shield"/></svg>Verify now</button></form>
+{% if parity_enabled %}<form method="post" action="/admin/integrity/parity"><input type="hidden" name="blob_hash" value="{{ hash }}"><input type="hidden" name="next" value="{{ next }}"><button class="btn" type="submit"><svg class="i"><use href="#i-shield"/></svg>Create parity</button></form>{% endif %}
 </div>
+</div>
+{% include "admin/_integrity_tabs.html" %}
 <div class="grid-3">
 <div class="stat"><div class="lbl">size</div><div class="fig t-fig">{{ size }}</div><div class="delta">{{ size_bytes }}</div></div>
 <div class="stat"><div class="lbl">referenced by</div><div class="fig t-fig">{{ items.len() }} item(s)</div><div class="delta">same bytes, separate metadata</div></div>

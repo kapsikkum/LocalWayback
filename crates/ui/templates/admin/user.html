@@ -1,0 +1,128 @@
+{% extends "base.html" %}
+{% import "partials/ui.html" as ui %}
+{% block title %}{{ detail.username }} · Users · LocalWayback{% endblock %}
+{% block content %}
+<div class="cols-side">
+{% include "admin/_subnav.html" %}
+<div class="stack-lg">
+<div class="page-head">
+<div>
+<h1 class="t-title"><span class="avatar">{{ detail.initial }}</span> {{ detail.username }}</h1>
+<p class="lede"><span class="mono">{{ detail.id }}</span> · {{ detail.role }} · {% call ui::status(detail.status_class, detail.status_label) %}</p>
+</div>
+<div class="row"><a class="btn" href="/admin/users"><svg class="i"><use href="#i-users"/></svg>All users</a></div>
+</div>
+
+{% if !auth_enabled %}
+<div class="alert s-warn-box"><svg class="i"><use href="#i-alert"/></svg>
+<div><b>Authentication is disabled.</b> Every caller is the single-operator admin, so these controls are open to anyone who can reach this loopback-bound console. Enable <code>auth.enabled</code> and restart to require credentials.</div>
+</div>
+{% endif %}
+
+{% if let Some(t) = new_token %}
+<div class="alert s-ok-box"><svg class="i"><use href="#i-lock"/></svg>
+<div><b>Token <code class="mono">{{ t.name }}</code> for {{ t.user }} created.</b>
+<p class="mono t-sm">{{ t.token }}</p>
+<p class="t-sm t-2">Scopes: {{ t.scopes }}. Copy this value now: it is shown once and only its hash is stored. The browser cannot copy it for you without inline script.</p></div>
+</div>
+{% endif %}
+
+<div class="cols-aside">
+<div class="stack">
+<section class="panel" id="account">
+<div class="panel-h"><h2><svg class="i"><use href="#i-user"/></svg>Account controls</h2></div>
+<div class="panel-b stack">
+<form class="stack" method="post" action="/admin/users/{{ detail.id }}/update">
+<input type="hidden" name="next" value="/admin/users/{{ detail.id }}">
+<div class="grid-2">
+<label class="field"><span class="label-t">Role</span>
+<select class="input" name="role" aria-label="Role for {{ detail.username }}">
+{% for r in roles %}<option value="{{ r }}"{% if detail.role.as_str() == r.as_str() %} selected{% endif %}>{{ r }}</option>{% endfor %}
+</select>
+</label>
+<label class="field"><span class="label-t">Quota (GiB, blank = unlimited)</span><input class="input" name="quota_gib" value="{{ detail.quota_gib }}" inputmode="decimal" aria-label="Quota in GiB for {{ detail.username }}" placeholder="unlimited"></label>
+</div>
+<label class="check"><input type="checkbox" name="disabled" value="1"{% if detail.disabled %} checked{% endif %}> <span class="name"><b>Disabled</b><span class="hint">Revokes every session and blocks sign-in. The last enabled admin cannot be disabled or demoted.</span></span></label>
+<div class="row"><button class="btn btn-primary" type="submit">Save changes</button></div>
+</form>
+</div>
+<div class="panel-f">Every role, quota, disable and token change is written to the audit log with the acting principal and before/after values.</div>
+</section>
+
+<section class="panel" id="tokens">
+<div class="panel-h">
+<h2><svg class="i"><use href="#i-lock"/></svg>API tokens</h2>
+<span class="t-xs t-3">{{ tokens.len() }} token(s)</span>
+</div>
+<div class="panel-b stack">
+<form class="stack" method="post" action="/admin/users/{{ detail.id }}/tokens">
+<label class="field"><span class="label-t">Token name</span><input class="input" name="name" required placeholder="backup script"></label>
+<div class="grid-2">
+<label class="field"><span class="label-t">Scopes (comma separated: read, write, admin)</span><input class="input" name="scopes" value="read" placeholder="read"></label>
+<label class="field"><span class="label-t">Expires in days (optional)</span><input class="input" name="expires_in_days" inputmode="numeric" placeholder="365"></label>
+</div>
+<div class="row"><button class="btn btn-primary" type="submit"><svg class="i"><use href="#i-lock"/></svg>Create token</button></div>
+</form>
+<p class="hint">The secret is returned once in this response. Only its SHA-256 hash is stored; create a new token if it is lost.</p>
+
+{% if tokens.is_empty() %}
+<p class="t-sm t-2">No API tokens for this account.</p>
+{% else %}
+<div class="tbl-wrap">
+<table class="tbl">
+<thead><tr><th>Name</th><th>Scopes</th><th>Created</th><th>Last used</th><th>Expires</th><th></th></tr></thead>
+<tbody>
+{% for t in tokens %}
+<tr>
+<td>{{ t.name }}</td>
+<td>{{ t.scopes }}</td>
+<td>{{ t.created }}</td>
+<td>{{ t.last_used }}</td>
+<td>{{ t.expires }}</td>
+<td>
+<form method="post" action="/admin/users/{{ detail.id }}/tokens/{{ t.id }}/delete">
+<input type="hidden" name="next" value="/admin/users/{{ detail.id }}#tokens">
+<button class="btn btn-sm btn-danger" type="submit">Revoke</button>
+</form>
+</td>
+</tr>
+{% endfor %}
+</tbody>
+</table>
+</div>
+{% endif %}
+</div>
+</section>
+</div>
+
+<aside class="stack">
+<section class="panel">
+<div class="panel-h"><h2><svg class="i"><use href="#i-info"/></svg>Summary</h2></div>
+<div class="panel-b stack">
+<dl class="kv">
+<dt>username</dt><dd>{{ detail.username }}</dd>
+<dt>id</dt><dd class="mono">{{ detail.id }}</dd>
+<dt>role</dt><dd>{{ detail.role }}</dd>
+<dt>status</dt><dd>{% call ui::status(detail.status_class, detail.status_label) %}</dd>
+<dt>quota</dt><dd>{{ detail.used_label }} of {{ detail.quota_label }}</dd>
+<dt>last login</dt><dd>{{ detail.last_login }}</dd>
+<dt>created</dt><dd>{{ detail.created }}</dd>
+<dt>open sessions</dt><dd>{{ detail.sessions }}</dd>
+</dl>
+</div>
+</section>
+<section class="panel">
+<div class="panel-h"><h2><svg class="i"><use href="#i-x"/></svg>Sessions</h2></div>
+<div class="panel-b stack">
+<form method="post" action="/admin/users/{{ detail.id }}/logout">
+<input type="hidden" name="next" value="/admin/users/{{ detail.id }}">
+<button class="btn btn-sm" type="submit">Force logout</button>
+</form>
+<p class="hint">Force logout removes every open session for this account without changing its role or password.</p>
+</div>
+</section>
+</aside>
+</div>
+</div>
+</div>
+{% endblock %}

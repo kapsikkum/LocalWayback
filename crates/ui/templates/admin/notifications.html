@@ -10,8 +10,9 @@
 <h1 class="t-title">Notifications</h1>
 <p class="lede">Operator alerts written by jobs, integrity checks, takedowns and quota enforcement. Acknowledging a row only hides it from the unread count; the audit trail is unchanged.</p>
 </div>
-<form method="post" action="/admin/notifications/read-all"><button class="btn" type="submit"><svg class="i"><use href="#i-check"/></svg>Mark all read</button></form>
+<form method="post" action="/admin/integrity/notifications/read-all"><button class="btn" type="submit"><svg class="i"><use href="#i-check"/></svg>Mark all read</button></form>
 </div>
+{% include "admin/_integrity_tabs.html" %}
 <div class="grid-4">
 <div class="stat"><div class="lbl">unread</div><div class="fig t-fig">{{ unread }}</div><div class="delta">needs an operator decision</div></div>
 <div class="stat"><div class="lbl">shown</div><div class="fig t-fig">{{ notifications.len() }}</div><div class="delta">newest first, up to 100</div></div>
@@ -28,7 +29,7 @@
 <div class="fw-5">{{ n.message }}</div>
 {% if let Some(detail) = n.detail %}<details><summary class="t-xs t-3">Detail</summary><pre class="code">{{ detail }}</pre></details>{% endif %}
 </div>
-<form method="post" action="/admin/notifications/{{ n.id }}/read"><button class="btn btn-sm" type="submit">Mark read</button></form>
+<form method="post" action="/admin/integrity/notifications/{{ n.id }}/read"><button class="btn btn-sm" type="submit">Mark read</button></form>
 </div>
 {% endfor %}
 {% if empty %}<p class="t-2">No notifications are recorded. Job failures, checksum mismatches, takedowns and quota errors appear here when they happen.</p>{% endif %}

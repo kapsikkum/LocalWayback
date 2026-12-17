@@ -2476,12 +2476,12 @@ async fn torrent_dht_cmd(config_path: Option<&Path>, command: DhtCommand) -> Res
         DhtCommand::Start => {
             if !status.effective {
                 bail!(
-                    "torrent support is disabled; set [torrents] enabled = true and acknowledge at /setup/torrents"
+                    "torrent support is disabled; set [torrents] enabled = true and acknowledge at /torrents/setup"
                 );
             }
             if !status.dht_effective {
                 bail!(
-                    "DHT support is disabled; set [torrents] dht_enabled = true and acknowledge at /setup/torrents/dht"
+                    "DHT support is disabled; set [torrents] dht_enabled = true and acknowledge at /torrents/setup"
                 );
             }
             dht_repo::set_kind_paused(&pool, dht::DHT_CRAWL, false).await?;
@@ -2550,7 +2550,7 @@ async fn torrent_blocklist_cmd(
     let pool = open_pool(&config).await?;
     if !gate::effective_torrents(&pool, &config).await {
         bail!(
-            "torrent support is disabled; set [torrents] enabled = true and acknowledge at /setup/torrents"
+            "torrent support is disabled; set [torrents] enabled = true and acknowledge at /torrents/setup"
         );
     }
     match command {
@@ -2593,7 +2593,7 @@ async fn torrent_add_cmd(
     let pool = open_pool(&config).await?;
     if !gate::effective_torrents(&pool, &config).await {
         bail!(
-            "torrent support is disabled; set [torrents] enabled = true and acknowledge at /setup/torrents"
+            "torrent support is disabled; set [torrents] enabled = true and acknowledge at /torrents/setup"
         );
     }
     let router = build_router(&config, &pool, None).await?;
@@ -2632,7 +2632,7 @@ async fn torrent_show_cmd(config_path: Option<&Path>, infohash: &str) -> Result<
     let pool = open_pool(&config).await?;
     if !gate::effective_torrents(&pool, &config).await {
         bail!(
-            "torrent support is disabled; set [torrents] enabled = true and acknowledge at /setup/torrents"
+            "torrent support is disabled; set [torrents] enabled = true and acknowledge at /torrents/setup"
         );
     }
     let Some(detail) = localwayback_torrent::repo::detail(&pool, infohash).await? else {
