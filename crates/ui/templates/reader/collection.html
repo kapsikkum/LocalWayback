@@ -58,7 +58,7 @@
         </label>
         <div class="row"><button class="btn" type="submit">Save visibility</button></div>
       </form>
-      <form method="post" action="/collections/{{ detail.collection.slug }}/delete" class="stack" data-confirm="Delete this collection? Items are not deleted; the collection must already be empty.">
+      <form method="post" action="/collections/{{ detail.collection.slug }}/delete" class="stack">
         <p class="t-xs t-3">Deleting removes the collection only. It is refused while the collection still contains items or child collections; items themselves are never deleted.</p>
         <label class="check"><input type="checkbox" name="confirm" value="yes" required> I understand: delete this collection</label>
         <div class="row"><button class="btn btn-danger" type="submit"><svg class="i"><use href="#i-x"/></svg>Delete collection</button></div>

@@ -425,3 +425,110 @@ async fn password_hashes_stay_out_of_debug_output() {
     assert!(!debug.contains("$argon2"), "{debug}");
     assert!(debug.contains("<redacted>"), "{debug}");
 }
+
+#[tokio::test]
+async fn collection_form_post_needs_write_role_and_csrf() {
+    let fixture = fixture().await;
+    let _uploader_id = add_user(&fixture.state, "alice", "uploader").await;
+    let _viewer_id = add_user(&fixture.state, "vic", "viewer").await;
+
+    let form_type = |body: String| Some(Body::from(body));
+
+    // Anonymous POST is denied by the Need::Write middleware before the form.
+    let response = request(
+        &fixture.app,
+        "POST",
+        "/collections",
+        form_type("name=Anon&slug=anon".to_string()),
+        &[(
+            header::CONTENT_TYPE.as_str(),
+            "application/x-www-form-urlencoded".to_string(),
+        )],
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+
+    let (_, alice_body, alice_cookie) = login(&fixture.app, "alice").await;
+    let alice_csrf = alice_body["csrf_token"].as_str().expect("csrf").to_string();
+
+    // Uploader without the double-submit CSRF token is rejected.
+    let response = request(
+        &fixture.app,
+        "POST",
+        "/collections",
+        form_type("name=Form+created&slug=form-created".to_string()),
+        &[
+            (header::COOKIE.as_str(), alice_cookie.clone()),
+            (
+                header::CONTENT_TYPE.as_str(),
+                "application/x-www-form-urlencoded".to_string(),
+            ),
+        ],
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+
+    // With the CSRF token the uploader creates a public collection and gets redirected.
+    let response = request(
+        &fixture.app,
+        "POST",
+        "/collections",
+        form_type(format!(
+            "csrf_token={alice_csrf}&name=Form+created&slug=form-created"
+        )),
+        &[
+            (header::COOKIE.as_str(), alice_cookie),
+            (
+                header::CONTENT_TYPE.as_str(),
+                "application/x-www-form-urlencoded".to_string(),
+            ),
+        ],
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        response
+            .headers()
+            .get(header::LOCATION)
+            .and_then(|value| value.to_str().ok()),
+        Some("/collections/form-created")
+    );
+    let visibility: Option<String> =
+        localwayback_core::db::query_scalar("SELECT visibility FROM collections WHERE slug = ?")
+            .bind("form-created")
+            .fetch_optional(&fixture.state.pool)
+            .await
+            .expect("visibility query");
+    assert_eq!(visibility.as_deref(), Some("public"));
+
+    // A read-only viewer fails Need::Write even with a valid CSRF token.
+    let (_, viewer_body, viewer_cookie) = login(&fixture.app, "vic").await;
+    let viewer_csrf = viewer_body["csrf_token"]
+        .as_str()
+        .expect("csrf")
+        .to_string();
+    let response = request(
+        &fixture.app,
+        "POST",
+        "/collections",
+        form_type(format!(
+            "csrf_token={viewer_csrf}&name=Viewer+made&slug=viewer-made"
+        )),
+        &[
+            (header::COOKIE.as_str(), viewer_cookie),
+            (
+                header::CONTENT_TYPE.as_str(),
+                "application/x-www-form-urlencoded".to_string(),
+            ),
+        ],
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    let count: i64 =
+        localwayback_core::db::query_scalar("SELECT COUNT(*) FROM collections WHERE slug = ?")
+            .bind("viewer-made")
+            .fetch_one(&fixture.state.pool)
+            .await
+            .expect("count query");
+    assert_eq!(count, 0);
+}

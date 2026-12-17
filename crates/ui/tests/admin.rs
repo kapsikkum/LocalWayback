@@ -591,7 +591,7 @@ async fn users_page_is_real_and_forms_create_tokens_and_set_visibility() {
     .await;
     assert_eq!(status, StatusCode::SEE_OTHER);
 
-    collections::create(&env.state.pool, "photos", "Photos", None, None)
+    collections::create(&env.state.pool, "photos", "Photos", None, None, "public")
         .await
         .expect("collection");
     let (status, _) = post_form(

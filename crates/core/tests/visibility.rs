@@ -30,7 +30,7 @@ struct Seed {
 /// Six items that all match the search term `needle`, share the tag
 /// `topic:t` and sit in one collection.
 async fn seed(pool: &AnyPool) -> (Seed, String) {
-    let collection = collections::create(pool, "all", "All", None, None)
+    let collection = collections::create(pool, "all", "All", None, None, "public")
         .await
         .expect("collection");
     let tag = tags::ensure(pool, "topic", "t").await.expect("tag");
@@ -357,7 +357,7 @@ async fn sql_clause_and_row_predicate_agree() {
 #[tokio::test]
 async fn private_collection_is_hidden_from_public_lists() {
     let (_dir, pool) = pool().await;
-    let id = collections::create(&pool, "secret", "Secret", None, None)
+    let id = collections::create(&pool, "secret", "Secret", None, None, "public")
         .await
         .expect("collection");
     localwayback_core::db::query("UPDATE collections SET visibility = 'private' WHERE id = ?")

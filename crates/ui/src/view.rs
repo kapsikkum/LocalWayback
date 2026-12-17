@@ -95,6 +95,7 @@ pub struct ItemDetail {
     pub can_edit: bool,
     pub can_curate: bool,
     pub tags_input: String,
+    pub tags_original: String,
     pub collection_value: String,
     pub collection_options: Vec<CollectionLink>,
 }

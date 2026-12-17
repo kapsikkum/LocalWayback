@@ -105,6 +105,19 @@ fn location(headers: &HeaderMap) -> String {
         .to_string()
 }
 
+fn form(pairs: &[(&str, &str)]) -> String {
+    pairs
+        .iter()
+        .map(|(key, value)| {
+            let encode = |value: &str| -> String {
+                url::form_urlencoded::byte_serialize(value.as_bytes()).collect()
+            };
+            format!("{}={}", encode(key), encode(value))
+        })
+        .collect::<Vec<_>>()
+        .join("&")
+}
+
 async fn get_collection(state: &AppState, slug: &str) -> collections::CollectionRecord {
     collections::get_by_slug(&state.pool, slug)
         .await
@@ -146,7 +159,14 @@ async fn collections_can_be_created_edited_re_visibility_and_deleted() {
         html.contains("data-slug-source=\"collection-name\""),
         "{html}"
     );
-    assert!(html.contains("name=\"visibility\""), "{html}");
+    // Visibility is curator-only; uploaders create public collections.
+    assert!(!html.contains("name=\"visibility\""), "{html}");
+    let (_, _, curator_html) =
+        send(state, "GET", "/collections", Some(curator.clone()), None).await;
+    assert!(
+        curator_html.contains("name=\"visibility\""),
+        "{curator_html}"
+    );
 
     // The home empty state points at the real form instead of the API.
     let (status, _, home) = send(state, "GET", "/", None, None).await;
@@ -163,14 +183,72 @@ async fn collections_can_be_created_edited_re_visibility_and_deleted() {
     assert_eq!(status, StatusCode::OK);
     assert!(!html.contains("id=\"new-collection\""), "{html}");
 
-    // Create with a blank slug: it is derived from the name. Uploaders may
-    // create collections, matching POST /api/v1/collections.
+    // Uploaders cannot choose non-public visibility at creation time.
+    for slug in ["uploader-private", "uploader-unlisted"] {
+        let visibility = if slug.ends_with("private") {
+            "private"
+        } else {
+            "unlisted"
+        };
+        let (status, _, body) = send(
+            state,
+            "POST",
+            "/collections",
+            Some(uploader.clone()),
+            Some(&form(&[
+                ("name", "Denied visibility"),
+                ("slug", slug),
+                ("visibility", visibility),
+            ])),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{slug}: {body}");
+        assert!(
+            collections::get_by_slug(&state.pool, slug)
+                .await
+                .expect("query")
+                .is_none()
+        );
+    }
+
+    // Blank non-ASCII name cannot derive a slug.
+    let (status, _, body) = send(
+        state,
+        "POST",
+        "/collections",
+        Some(uploader.clone()),
+        Some(&form(&[
+            ("name", "日本語"),
+            ("slug", ""),
+            ("visibility", "public"),
+        ])),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert!(body.contains("enter a slug"), "{body}");
+
+    // Invalid slug is rejected.
+    let (status, _, body) = send(
+        state,
+        "POST",
+        "/collections",
+        Some(uploader.clone()),
+        Some(&form(&[
+            ("name", "Bad slug"),
+            ("slug", "Bad Slug"),
+            ("visibility", "public"),
+        ])),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+
+    // Create with a blank slug: it is derived from the name, atomically public.
     let (status, headers, body) = send(
         state,
         "POST",
         "/collections",
         Some(uploader.clone()),
-        Some("name=Summer+Photos&slug=&description=Beach+snaps&visibility=private"),
+        Some("name=Summer+Photos&slug=&description=Beach+snaps"),
     )
     .await;
     assert_eq!(status, StatusCode::SEE_OTHER, "{body}");
@@ -178,7 +256,56 @@ async fn collections_can_be_created_edited_re_visibility_and_deleted() {
     let created = get_collection(state, "summer-photos").await;
     assert_eq!(created.name, "Summer Photos");
     assert_eq!(created.description.as_deref(), Some("Beach snaps"));
-    assert_eq!(created.visibility, "private");
+    assert_eq!(created.visibility, "public");
+    // Uploaders can open the collection they just created.
+    let (status, _, _) = send(
+        state,
+        "GET",
+        "/collections/summer-photos",
+        Some(uploader.clone()),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // Curators may create private collections atomically.
+    let (status, headers, body) = send(
+        state,
+        "POST",
+        "/collections",
+        Some(curator.clone()),
+        Some(&form(&[
+            ("name", "Private Photos"),
+            ("slug", "private-photos"),
+            ("description", "Only staff"),
+            ("visibility", "private"),
+        ])),
+    )
+    .await;
+    assert_eq!(status, StatusCode::SEE_OTHER, "{body}");
+    assert_eq!(location(&headers), "/collections/private-photos");
+    assert_eq!(
+        get_collection(state, "private-photos").await.visibility,
+        "private"
+    );
+    let (status, _, _) = send(
+        state,
+        "GET",
+        "/collections/private-photos",
+        Some(curator.clone()),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _, _) = send(
+        state,
+        "GET",
+        "/collections/private-photos",
+        Some(uploader.clone()),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
 
     // Duplicate slug is a conflict, not a duplicate row.
     let (status, _, body) = send(
@@ -347,10 +474,40 @@ async fn read_only_and_unrelated_users_are_denied_collection_and_item_mutations(
         Some(&add_user(state, "curator", "curator").await),
     );
 
-    let collection_id = collections::create(&state.pool, "photos", "Photos", None, None)
+    let collection_id = collections::create(&state.pool, "photos", "Photos", None, None, "public")
         .await
         .expect("collection");
     let item_id = seed_item(state, "Owned item", Some(&owner_id)).await;
+
+    // Anonymous callers are rejected by the handlers as well as by server middleware.
+    let (status, _, body) = send(
+        state,
+        "POST",
+        "/collections",
+        None,
+        Some(&form(&[
+            ("name", "Anonymous"),
+            ("slug", "anonymous"),
+            ("visibility", "public"),
+        ])),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert!(
+        collections::get_by_slug(&state.pool, "anonymous")
+            .await
+            .expect("query")
+            .is_none()
+    );
+    let (status, _, _) = send(
+        state,
+        "POST",
+        &format!("/items/{item_id}/edit"),
+        None,
+        Some("title=Anon&description=x&tags=&collection="),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
 
     for (method, path, body) in [
         (
@@ -505,10 +662,10 @@ async fn item_edit_panel_updates_tags_collection_pin_and_soft_deletes() {
         Some(&add_user(state, "curator", "curator").await),
     );
 
-    let photos_id = collections::create(&state.pool, "photos", "Photos", None, None)
+    let photos_id = collections::create(&state.pool, "photos", "Photos", None, None, "public")
         .await
         .expect("photos");
-    let docs_id = collections::create(&state.pool, "docs", "Documents", None, None)
+    let docs_id = collections::create(&state.pool, "docs", "Documents", None, None, "public")
         .await
         .expect("docs");
     let item_id = seed_item(state, "Original title", Some(&owner_id)).await;
@@ -537,7 +694,8 @@ async fn item_edit_panel_updates_tags_collection_pin_and_soft_deletes() {
         html.contains(&format!("action=\"/items/{item_id}/delete\"")),
         "{html}"
     );
-    assert!(html.contains("value=\"year:1998\""), "{html}");
+    assert!(html.contains(">year:1998</textarea>"), "{html}");
+    assert!(html.contains("name=\"original_tags\""), "{html}");
     assert!(
         html.contains("<option value=\"photos\" selected>Photos</option>"),
         "{html}"
@@ -584,7 +742,13 @@ async fn item_edit_panel_updates_tags_collection_pin_and_soft_deletes() {
         "POST",
         &format!("/items/{item_id}/edit"),
         Some(curator.clone()),
-        Some("title=Curated+title&description=&tags=year:1999,+project:alpha&collection=docs"),
+        Some(&form(&[
+            ("title", "Curated title"),
+            ("description", ""),
+            ("tags", "year:1999\nproject:alpha"),
+            ("original_tags", "[\"year:1998\"]"),
+            ("collection", "docs"),
+        ])),
     )
     .await;
     assert_eq!(status, StatusCode::SEE_OTHER, "{body}");
@@ -712,4 +876,235 @@ async fn item_edit_panel_updates_tags_collection_pin_and_soft_deletes() {
     )
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn owner_saves_private_collection_and_comma_tag_without_losing_them() {
+    let env = env().await;
+    let state = &env.state;
+    let owner_id = add_user(state, "owner", "uploader").await;
+    let owner = principal(UserRole::Uploader, Some(&owner_id));
+    let curator = principal(
+        UserRole::Curator,
+        Some(&add_user(state, "curator", "curator").await),
+    );
+    let private_id = collections::create(
+        &state.pool,
+        "private-notes",
+        "Private notes",
+        None,
+        None,
+        "private",
+    )
+    .await
+    .expect("private collection");
+    let item_id = seed_item(state, "Private item", Some(&owner_id)).await;
+    collections::attach_item(&state.pool, &item_id, &private_id)
+        .await
+        .expect("attach");
+    tags::tag_item(&state.pool, &item_id, "note:a,b")
+        .await
+        .expect("tag");
+
+    let (status, _, html) = send(
+        state,
+        "GET",
+        &format!("/items/{item_id}"),
+        Some(owner.clone()),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(html.contains("name=\"original_tags\""), "{html}");
+    assert!(html.contains("note:a,b"), "{html}");
+    assert!(
+        html.contains("<option value=\"private-notes\" selected>Private notes</option>"),
+        "{html}"
+    );
+
+    // Owner saves title/description without changing tags or collection: the
+    // private collection must not be re-resolved as a public caller.
+    let (status, _, body) = send(
+        state,
+        "POST",
+        &format!("/items/{item_id}/edit"),
+        Some(owner.clone()),
+        Some(&form(&[
+            ("title", "Owner saved"),
+            ("description", "Still private"),
+            ("tags", "note:a,b"),
+            ("original_tags", "[\"note:a,b\"]"),
+            ("collection", "private-notes"),
+        ])),
+    )
+    .await;
+    assert_eq!(status, StatusCode::SEE_OTHER, "{body}");
+    let item = items::get(&state.pool, &item_id)
+        .await
+        .expect("item")
+        .expect("row");
+    assert_eq!(item.title, "Owner saved");
+    assert_eq!(item.description.as_deref(), Some("Still private"));
+    let current = tag_names(state, &item_id).await;
+    assert_eq!(current, vec!["note:a,b".to_string()]);
+    let memberships: Vec<String> = collections::for_item(&state.pool, &item_id)
+        .await
+        .expect("collections")
+        .into_iter()
+        .map(|collection| collection.id)
+        .collect();
+    assert_eq!(memberships, vec![private_id.clone()]);
+
+    // An owner cannot change collection membership; check permission before
+    // looking the target up so private collections are not disclosed.
+    let (status, _, body) = send(
+        state,
+        "POST",
+        &format!("/items/{item_id}/edit"),
+        Some(owner),
+        Some(&form(&[
+            ("title", "Owner saved"),
+            ("description", "Still private"),
+            ("tags", "note:a,b"),
+            ("original_tags", "[\"note:a,b\"]"),
+            ("collection", "does-not-exist"),
+        ])),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+
+    // Changed tags containing a comma cannot be represented in the form.
+    let (status, _, body) = send(
+        state,
+        "POST",
+        &format!("/items/{item_id}/edit"),
+        Some(curator.clone()),
+        Some(&form(&[
+            ("title", "Owner saved"),
+            ("description", "Still private"),
+            ("tags", "note:a,b\nnew:tag"),
+            ("original_tags", "[\"note:a,b\"]"),
+            ("collection", "private-notes"),
+        ])),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert!(body.contains("tags containing commas"), "{body}");
+    assert_eq!(
+        tag_names(state, &item_id).await,
+        vec!["note:a,b".to_string()]
+    );
+
+    // Removing the comma tag and adding a valid one works.
+    let (status, _, body) = send(
+        state,
+        "POST",
+        &format!("/items/{item_id}/edit"),
+        Some(curator.clone()),
+        Some(&form(&[
+            ("title", "Owner saved"),
+            ("description", "Still private"),
+            ("tags", "new:tag"),
+            ("original_tags", "[\"note:a,b\"]"),
+            ("collection", "private-notes"),
+        ])),
+    )
+    .await;
+    assert_eq!(status, StatusCode::SEE_OTHER, "{body}");
+    assert_eq!(
+        tag_names(state, &item_id).await,
+        vec!["new:tag".to_string()]
+    );
+
+    // Invalid added tag is rejected.
+    let (status, _, body) = send(
+        state,
+        "POST",
+        &format!("/items/{item_id}/edit"),
+        Some(curator.clone()),
+        Some(&form(&[
+            ("title", "Owner saved"),
+            ("description", "Still private"),
+            ("tags", "ns:"),
+            ("original_tags", "[\"new:tag\"]"),
+            ("collection", "private-notes"),
+        ])),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert!(body.contains("invalid tag"), "{body}");
+    assert_eq!(
+        tag_names(state, &item_id).await,
+        vec!["new:tag".to_string()]
+    );
+
+    // More than 32 added tags in one request is rejected.
+    let many: Vec<String> = (0..33).map(|index| format!("k{index}:v")).collect();
+    let many = many.join("\n");
+    let (status, _, body) = send(
+        state,
+        "POST",
+        &format!("/items/{item_id}/edit"),
+        Some(curator.clone()),
+        Some(&form(&[
+            ("title", "Owner saved"),
+            ("description", "Still private"),
+            ("tags", &many),
+            ("original_tags", "[\"new:tag\"]"),
+            ("collection", "private-notes"),
+        ])),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert!(body.contains("at most 32 tags per request"), "{body}");
+    assert_eq!(
+        tag_names(state, &item_id).await,
+        vec!["new:tag".to_string()]
+    );
+
+    // Only added tags are validated: a legacy tag already on the item stays
+    // editable and does not block adding a valid tag.
+    tags::tag_item(&state.pool, &item_id, "bad namespace:value")
+        .await
+        .expect("legacy tag");
+    let current = tag_names(state, &item_id).await;
+    let original = serde_json::to_string(&current).expect("json");
+    let mut requested = current.join("\n");
+    requested.push_str("\nextra:tag");
+    let (status, _, body) = send(
+        state,
+        "POST",
+        &format!("/items/{item_id}/edit"),
+        Some(curator),
+        Some(&form(&[
+            ("title", "Owner saved"),
+            ("description", "Still private"),
+            ("tags", &requested),
+            ("original_tags", &original),
+            ("collection", "private-notes"),
+        ])),
+    )
+    .await;
+    assert_eq!(status, StatusCode::SEE_OTHER, "{body}");
+    let current = tag_names(state, &item_id).await;
+    for expected in ["new:tag", "bad namespace:value", "extra:tag"] {
+        assert!(current.iter().any(|tag| tag == expected), "{current:?}");
+    }
+}
+
+async fn tag_names(state: &AppState, item_id: &str) -> Vec<String> {
+    let mut names: Vec<String> = tags::for_item(&state.pool, item_id)
+        .await
+        .expect("tags")
+        .into_iter()
+        .map(|tag| {
+            if tag.namespace.is_empty() {
+                tag.value
+            } else {
+                format!("{}:{}", tag.namespace, tag.value)
+            }
+        })
+        .collect();
+    names.sort();
+    names
 }

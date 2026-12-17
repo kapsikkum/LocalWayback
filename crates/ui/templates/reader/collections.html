@@ -37,6 +37,7 @@
           <label class="field"><span class="label-t">Slug</span><input class="input mono" id="collection-slug" name="slug" maxlength="64" placeholder="auto from name" data-slug-source="collection-name"></label>
         </div>
         <label class="field"><span class="label-t">Description</span><textarea class="textarea" name="description" rows="2" placeholder="What this collection holds"></textarea></label>
+        {% if can_curate %}
         <label class="field"><span class="label-t">Visibility</span>
           <select class="select" name="visibility">
             <option value="public" selected>public</option>
@@ -44,9 +45,10 @@
             <option value="private">private</option>
           </select>
         </label>
+        {% endif %}
         <div class="row"><button class="btn btn-primary" type="submit"><svg class="i"><use href="#i-plus"/></svg>Create collection</button></div>
       </form>
-      <p class="hint">Leave the slug blank to derive it from the name. Public collections are listed, unlisted ones are reachable by direct link, and private ones are hidden from public reads.</p>
+      <p class="hint">Leave the slug blank to derive it from the name. New collections are public; curators can choose public, unlisted or private visibility.</p>
     </div>
   </section>
   {% endif %}
