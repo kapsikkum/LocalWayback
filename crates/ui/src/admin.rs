@@ -136,7 +136,8 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/admin/takedowns", get(takedowns).post(create_takedown))
         .route("/admin/takedowns/{id}/apply", post(apply_takedown))
         .route("/admin/takedowns/{id}/reject", post(reject_takedown))
-        .route("/jobs", get(jobs))
+        .route("/admin/jobs", get(jobs))
+        .route("/jobs", get(jobs_redirect))
         .route("/preferences", get(preferences).post(save_preferences))
         .route("/admin/jobs/{id}/retry", post(retry_job))
         .route("/admin/jobs/{id}/cancel", post(cancel_job))
@@ -2778,6 +2779,14 @@ struct JobsQuery {
     job: Option<String>,
 }
 
+async fn jobs_redirect(OriginalUri(uri): OriginalUri) -> Response {
+    let target = match uri.query() {
+        Some(query) if !query.is_empty() => format!("/admin/jobs?{query}"),
+        _ => "/admin/jobs".to_string(),
+    };
+    Redirect::to(&target).into_response()
+}
+
 async fn jobs(
     State(admin): State<Arc<AdminState>>,
     Theme(theme): Theme,
@@ -2803,7 +2812,7 @@ async fn jobs(
     let (page, counts, kinds, selected) = match result {
         Ok(values) => values,
         Err(AdminError::NotFound(detail)) => {
-            return not_found(theme, format!("/jobs?{detail}"));
+            return not_found(theme, format!("/admin/jobs?{detail}"));
         }
         Err(err) => return error_response(err),
     };
@@ -2886,7 +2895,7 @@ fn job_detail_view(detail: &JobDetail) -> JobDetailView {
         timings,
         retry_allowed: matches!(detail.job.status.as_str(), "failed" | "dead" | "cancelled"),
         cancel_allowed: matches!(detail.job.status.as_str(), "queued" | "running"),
-        next: format!("/jobs?job={}", detail.job.id),
+        next: format!("/admin/jobs?job={}", detail.job.id),
     }
 }
 
@@ -3268,7 +3277,7 @@ async fn retry_job(
 ) -> Response {
     let admin = admin.with_actor(&actor);
     match commands::retry_job(&admin, &id).await {
-        Ok(_) => redirect_to(form.next, &format!("/jobs?job={id}")),
+        Ok(_) => redirect_to(form.next, &format!("/admin/jobs?job={id}")),
         Err(err) => error_response(err),
     }
 }
@@ -3281,7 +3290,7 @@ async fn cancel_job(
 ) -> Response {
     let admin = admin.with_actor(&actor);
     match commands::cancel_job(&admin, &id).await {
-        Ok(_) => redirect_to(form.next, &format!("/jobs?job={id}")),
+        Ok(_) => redirect_to(form.next, &format!("/admin/jobs?job={id}")),
         Err(err) => error_response(err),
     }
 }
@@ -3294,7 +3303,7 @@ async fn pause_kind(
 ) -> Response {
     let admin = admin.with_actor(&actor);
     match commands::pause_kind(&admin, &kind).await {
-        Ok(_) => redirect_to(form.next, "/jobs"),
+        Ok(_) => redirect_to(form.next, "/admin/jobs"),
         Err(err) => error_response(err),
     }
 }
@@ -3307,7 +3316,7 @@ async fn resume_kind(
 ) -> Response {
     let admin = admin.with_actor(&actor);
     match commands::resume_kind(&admin, &kind).await {
-        Ok(_) => redirect_to(form.next, "/jobs"),
+        Ok(_) => redirect_to(form.next, "/admin/jobs"),
         Err(err) => error_response(err),
     }
 }

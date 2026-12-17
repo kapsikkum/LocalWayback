@@ -708,6 +708,7 @@ mod tests {
         assert_eq!(need_for("/preferences", &Method::POST), Need::Public);
         assert_eq!(need_for("/preferences", &Method::GET), Need::Read);
         assert_eq!(need_for("/jobs", &Method::GET), Need::Admin);
+        assert_eq!(need_for("/admin/jobs", &Method::GET), Need::Admin);
         assert_eq!(need_for("/ingest", &Method::GET), Need::Write);
         for path in [
             "/ingest/ia",

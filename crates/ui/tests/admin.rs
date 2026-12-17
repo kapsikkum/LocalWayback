@@ -410,7 +410,7 @@ async fn job_detail_retry_and_cancel_forms_work() {
         .expect("fail");
     let app = app(env.state.clone());
 
-    let (status, body, _) = get(&app, &format!("/jobs?job={id}")).await;
+    let (status, body, _) = get(&app, &format!("/admin/jobs?job={id}")).await;
     assert_eq!(status, StatusCode::OK);
     assert!(body.contains("preview_render"));
     assert!(body.contains(&id));
@@ -420,13 +420,13 @@ async fn job_detail_retry_and_cancel_forms_work() {
     let (status, headers) = post_form(
         &app,
         &format!("/admin/jobs/{id}/retry"),
-        &format!("next=%2Fjobs%3Fjob%3D{id}"),
+        &format!("next=%2Fadmin%2Fjobs%3Fjob%3D{id}"),
     )
     .await;
     assert_eq!(status, StatusCode::SEE_OTHER);
     assert_eq!(
         headers.get(header::LOCATION).and_then(|v| v.to_str().ok()),
-        Some(format!("/jobs?job={id}").as_str())
+        Some(format!("/admin/jobs?job={id}").as_str())
     );
     let row = env.queue.get(&id).await.expect("get").expect("job");
     assert_eq!(row.status, "queued");
@@ -439,7 +439,7 @@ async fn job_detail_retry_and_cancel_forms_work() {
     let (status, _) = post_form(
         &app,
         &format!("/admin/jobs/{second}/cancel"),
-        &format!("next=%2Fjobs%3Fjob%3D{second}"),
+        &format!("next=%2Fadmin%2Fjobs%3Fjob%3D{second}"),
     )
     .await;
     assert_eq!(status, StatusCode::SEE_OTHER);
