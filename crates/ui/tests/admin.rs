@@ -602,6 +602,7 @@ async fn users_page_is_real_and_forms_create_tokens_and_set_visibility() {
     assert!(!body.contains("not implemented"));
     assert!(!body.contains("Phase 5"));
     assert!(!body.contains("No account data is shown"));
+    assert!(!body.contains("Collection visibility"));
 
     let (status, _) = post_form(
         &app,
@@ -616,12 +617,28 @@ async fn users_page_is_real_and_forms_create_tokens_and_set_visibility() {
             .fetch_one(&env.state.pool)
             .await
             .expect("created user");
-    let (status, body, _) = get(&app, &format!("/admin/users?user={id}")).await;
+    // Old selected-user URL redirects to the detail page.
+    let (status, _, headers) = get(&app, &format!("/admin/users?user={id}")).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert_eq!(
+        headers.get(header::LOCATION).and_then(|v| v.to_str().ok()),
+        Some(format!("/admin/users/{id}").as_str())
+    );
+    let (status, body, _) = get(&app, &format!("/admin/users/{id}")).await;
     assert_eq!(status, StatusCode::OK);
     assert!(body.contains("archivist"));
     assert!(body.contains("5.00 GiB"));
     assert!(body.contains("API tokens"));
+    assert!(body.contains("name=\"disabled\""), "single disable control");
+    assert!(!body.contains("/delete\""), "no duplicate Disable button");
+    assert!(!body.contains("Collection visibility"));
     assert!(!body.contains("No users exist yet."));
+
+    let (status, list, _) = get(&app, "/admin/users").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(list.contains(&format!("href=\"/admin/users/{id}\"")));
+    assert!(!list.contains("Collection visibility"));
+    assert!(!list.contains("API tokens</h2>"));
 
     let (status, body) = post_form_body(
         &app,
@@ -643,18 +660,20 @@ async fn users_page_is_real_and_forms_create_tokens_and_set_visibility() {
     let (status, _) = post_form(
         &app,
         &format!("/admin/users/{id}/tokens/{token_id}/delete"),
-        &format!("next=%2Fadmin%2Fusers%3Fuser%3D{id}%23tokens"),
+        &format!("next=%2Fadmin%2Fusers%2F{id}%23tokens"),
     )
     .await;
     assert_eq!(status, StatusCode::SEE_OTHER);
 
+    // The collection visibility POST stays available even though its panel
+    // moved to the collections UI.
     collections::create(&env.state.pool, "photos", "Photos", None, None)
         .await
         .expect("collection");
     let (status, _) = post_form(
         &app,
         "/admin/users/collections/photos",
-        "visibility=private&next=%2Fadmin%2Fusers%23visibility",
+        "visibility=private&next=%2Fadmin%2Fusers",
     )
     .await;
     assert_eq!(status, StatusCode::SEE_OTHER);
@@ -663,11 +682,52 @@ async fn users_page_is_real_and_forms_create_tokens_and_set_visibility() {
         .expect("read")
         .expect("collection");
     assert_eq!(record.visibility, "private");
+}
 
-    let (status, body, _) = get(&app, "/admin/users").await;
-    assert_eq!(status, StatusCode::OK);
-    assert!(body.contains("Collection visibility"));
-    assert!(body.contains("private"));
+#[tokio::test]
+async fn old_admin_urls_redirect_to_new_locations() {
+    let env = env().await;
+    let app = app(env.state.clone());
+    let (status, _) = post_form(
+        &app,
+        "/admin/users",
+        "username=archivist&password=correct+horse+battery&role=admin&quota_gib=",
+    )
+    .await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    let id: String =
+        localwayback_core::db::query_scalar("SELECT id FROM users WHERE username = 'archivist'")
+            .fetch_one(&env.state.pool)
+            .await
+            .expect("created user");
+    for (old, new) in [
+        ("/admin/blobs", "/admin/integrity/blobs"),
+        ("/admin/blobs/latest", "/admin/integrity/blobs/latest"),
+        (
+            "/admin/at-risk?format=flash",
+            "/admin/integrity/at-risk?format=flash",
+        ),
+        ("/admin/notifications", "/admin/integrity/notifications"),
+        ("/admin/torrents", "/torrents/setup"),
+        ("/jobs?status=failed", "/admin/jobs?status=failed"),
+    ] {
+        let (status, body, headers) = get(&app, old).await;
+        assert!(
+            status.is_redirection(),
+            "{old} should redirect, got {status}"
+        );
+        assert_eq!(
+            headers.get(header::LOCATION).and_then(|v| v.to_str().ok()),
+            Some(new),
+            "{old} -> {new}: {body}"
+        );
+    }
+    let (status, _, headers) = get(&app, &format!("/admin/users?user={id}")).await;
+    assert!(status.is_redirection());
+    assert_eq!(
+        headers.get(header::LOCATION).and_then(|v| v.to_str().ok()),
+        Some(format!("/admin/users/{id}").as_str())
+    );
 }
 
 #[tokio::test]

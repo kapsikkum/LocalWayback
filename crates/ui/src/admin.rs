@@ -78,6 +78,7 @@ pub fn router(state: Arc<AppState>) -> Router {
     Router::new()
         .route("/admin", get(overview))
         .route("/admin/users", get(users).post(create_user))
+        .route("/admin/users/{id}", get(user_detail))
         .route("/admin/users/{id}/update", post(update_user))
         .route("/admin/users/{id}/logout", post(force_logout_user))
         .route("/admin/users/{id}/delete", post(delete_user))
@@ -778,10 +779,19 @@ struct UsersPage {
     any_users: bool,
     users: Vec<UserRowView>,
     roles: Vec<String>,
-    selected: Option<UserDetailView>,
+}
+
+#[derive(Template)]
+#[template(path = "admin/user.html")]
+struct UserPage {
+    theme: String,
+    nav: &'static str,
+    active: &'static str,
+    auth_enabled: bool,
+    detail: UserDetailView,
+    roles: Vec<String>,
     tokens: Vec<TokenRowView>,
     new_token: Option<NewTokenView>,
-    collections: Vec<CollectionVisibilityView>,
 }
 
 #[allow(dead_code)]
@@ -805,6 +815,7 @@ struct UserRowView {
 #[allow(dead_code)]
 struct UserDetailView {
     id: String,
+    initial: String,
     username: String,
     role: String,
     quota_label: String,
@@ -832,58 +843,6 @@ struct NewTokenView {
     name: String,
     scopes: String,
     user: String,
-}
-
-struct CollectionVisibilityView {
-    slug: String,
-    name: String,
-    visibility: String,
-}
-
-#[derive(Template)]
-#[template(path = "admin/torrents.html")]
-struct TorrentsAdminPage {
-    theme: &'static str,
-    nav: &'static str,
-    active: &'static str,
-    status: TorrentsStatus,
-    torrent_total: String,
-    torrent_indexed: String,
-    torrent_bytes: String,
-    torrents_held: String,
-    dht: Option<DhtAdminView>,
-    dht_runs: Vec<DhtRunView>,
-    blocklist: Vec<DhtBlockView>,
-}
-
-struct DhtAdminView {
-    nodes: String,
-    stale_nodes: String,
-    discoveries: String,
-    pending: String,
-    fetched: String,
-    failed: String,
-    blocked: String,
-    skipped: String,
-    observations: String,
-    blocklist: String,
-    queue_depth: String,
-    last_run: String,
-}
-
-struct DhtRunView {
-    id: String,
-    started: String,
-    finished: String,
-    counters: String,
-    stopped: String,
-}
-
-struct DhtBlockView {
-    hash: String,
-    reason: String,
-    added: String,
-    source: String,
 }
 
 #[derive(Template)]
@@ -1573,41 +1532,34 @@ async fn users(
     Theme(theme): Theme,
     Query(query): Query<UsersQuery>,
 ) -> Response {
-    render_users_page(&admin, theme, query.user.as_deref(), None).await
+    if let Some(id) = query
+        .user
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+    {
+        if id
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_')
+        {
+            return Redirect::to(&format!("/admin/users/{id}")).into_response();
+        }
+        return error_response(AdminError::Invalid("invalid user id".to_string()));
+    }
+    render_users_page(&admin, theme).await
 }
 
-async fn render_users_page(
-    admin: &Arc<AdminState>,
-    theme: &'static str,
-    selected_id: Option<&str>,
-    new_token: Option<NewTokenView>,
-) -> Response {
+async fn render_users_page(admin: &Arc<AdminState>, theme: &'static str) -> Response {
     let auth_enabled = admin
         .config
         .as_ref()
         .map(|config| config.auth.enabled)
         .unwrap_or(false);
-    let result: Result<_, AdminError> = async {
-        let rows = user_ops::list_users(&admin.pool).await?;
-        let collections = user_ops::list_collection_visibility(&admin.pool).await?;
-        let selected = match selected_id.filter(|id| !id.is_empty()) {
-            Some(id) => Some(user_ops::get_user(&admin.pool, id).await?),
-            None => None,
-        };
-        let tokens = match selected.as_ref() {
-            Some(user) => user_ops::list_tokens(&admin.pool, &user.id).await?,
-            None => Vec::new(),
-        };
-        Ok((rows, collections, selected, tokens))
-    }
-    .await;
-    let (rows, collections, selected, tokens) = match result {
-        Ok(values) => values,
+    let rows = match user_ops::list_users(&admin.pool).await {
+        Ok(rows) => rows,
         Err(err) => return error_response(err),
     };
-
     let users = rows.iter().map(user_row).collect::<Vec<_>>();
-    let selected_view = selected.as_ref().map(user_detail_view);
     render(&UsersPage {
         theme: theme.to_string(),
         nav: "admin",
@@ -1616,10 +1568,47 @@ async fn render_users_page(
         any_users: !users.is_empty(),
         users,
         roles: user_roles(),
-        selected: selected_view,
+    })
+}
+
+async fn user_detail(
+    State(admin): State<Arc<AdminState>>,
+    Path(id): Path<String>,
+    Theme(theme): Theme,
+) -> Response {
+    render_user_detail_page(&admin, theme, &id, None).await
+}
+
+async fn render_user_detail_page(
+    admin: &Arc<AdminState>,
+    theme: &'static str,
+    id: &str,
+    new_token: Option<NewTokenView>,
+) -> Response {
+    let auth_enabled = admin
+        .config
+        .as_ref()
+        .map(|config| config.auth.enabled)
+        .unwrap_or(false);
+    let result: Result<_, AdminError> = async {
+        let selected = user_ops::get_user(&admin.pool, id).await?;
+        let tokens = user_ops::list_tokens(&admin.pool, &selected.id).await?;
+        Ok((selected, tokens))
+    }
+    .await;
+    let (selected, tokens) = match result {
+        Ok(values) => values,
+        Err(err) => return error_response(err),
+    };
+    render(&UserPage {
+        theme: theme.to_string(),
+        nav: "admin",
+        active: "users",
+        auth_enabled,
+        detail: user_detail_view(&selected),
+        roles: user_roles(),
         tokens: tokens.iter().map(token_row).collect(),
         new_token,
-        collections: collections.iter().map(collection_row).collect(),
     })
 }
 
@@ -1659,6 +1648,7 @@ fn user_row(user: &user_ops::UserSummary) -> UserRowView {
 fn user_detail_view(user: &user_ops::UserSummary) -> UserDetailView {
     UserDetailView {
         id: user.id.clone(),
+        initial: avatar_initial(&user.username),
         username: user.username.clone(),
         role: user.role.clone(),
         quota_label: user_ops::format_quota(user.quota_bytes),
@@ -1694,14 +1684,6 @@ fn token_row(token: &user_ops::TokenSummary) -> TokenRowView {
             .expires_at
             .map(date_label)
             .unwrap_or_else(|| "never".to_string()),
-    }
-}
-
-fn collection_row(collection: &user_ops::CollectionVisibility) -> CollectionVisibilityView {
-    CollectionVisibilityView {
-        slug: collection.slug.clone(),
-        name: collection.name.clone(),
-        visibility: collection.visibility.clone(),
     }
 }
 
@@ -1803,7 +1785,7 @@ async fn create_user(
         quota_bytes: quota,
     };
     match user_ops::create_user(&admin, &actor, request).await {
-        Ok(user) => redirect_to(form.next, &format!("/admin/users?user={}", user.id)),
+        Ok(user) => redirect_to(form.next, &format!("/admin/users/{}", user.id)),
         Err(err) => error_response(err),
     }
 }
@@ -1835,7 +1817,7 @@ async fn update_user(
         force_logout: false,
     };
     match user_ops::update_user(&admin, &actor, &id, patch).await {
-        Ok(_) => redirect_to(form.next, &format!("/admin/users?user={id}")),
+        Ok(_) => redirect_to(form.next, &format!("/admin/users/{id}")),
         Err(err) => error_response(err),
     }
 }
@@ -1847,7 +1829,7 @@ async fn force_logout_user(
     Form(form): Form<ActionForm>,
 ) -> Response {
     match user_ops::force_logout(&admin, &actor, &id).await {
-        Ok(()) => redirect_to(form.next, &format!("/admin/users?user={id}")),
+        Ok(()) => redirect_to(form.next, &format!("/admin/users/{id}")),
         Err(err) => error_response(err),
     }
 }
@@ -1896,10 +1878,10 @@ async fn create_user_token(
                 .await
                 .map(|user| user.username)
                 .unwrap_or_else(|_| id.clone());
-            render_users_page(
+            render_user_detail_page(
                 &admin,
                 theme,
-                Some(&id),
+                &id,
                 Some(NewTokenView {
                     token: created.token,
                     name: created.name,
@@ -1920,7 +1902,7 @@ async fn revoke_user_token(
     Form(form): Form<ActionForm>,
 ) -> Response {
     match user_ops::revoke_user_token(&admin, &actor, &id, &token_id).await {
-        Ok(_) => redirect_to(form.next, &format!("/admin/users?user={id}#tokens")),
+        Ok(_) => redirect_to(form.next, &format!("/admin/users/{id}#tokens")),
         Err(err) => error_response(err),
     }
 }
@@ -1938,7 +1920,7 @@ async fn set_collection_visibility(
     Form(form): Form<VisibilityForm>,
 ) -> Response {
     match user_ops::set_collection_visibility(&admin, &actor, &slug, &form.visibility).await {
-        Ok(_) => redirect_to(form.next, "/admin/users#visibility"),
+        Ok(_) => redirect_to(form.next, "/admin/users"),
         Err(err) => error_response(err),
     }
 }
