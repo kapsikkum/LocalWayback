@@ -5,9 +5,6 @@
     <span class="t-xs t-3 mono">{{ actions.target }}</span>
   </div>
   <div class="panel-b stack">
-    {% if !actions.has_captures %}
-    <p class="t-sm t-2">No stored copy of this URL yet. Fetch a live copy now, watch it on a schedule, or import older copies from the Internet Archive.</p>
-    {% endif %}
     {% if !actions.crawl_enabled %}
     <div class="alert s-warn-box" id="web-crawl-disabled"><svg class="i"><use href="#i-alert"/></svg><div>The crawler is disabled, so capturing and watching are unavailable. Set <span class="mono">[crawl] enabled = true</span> in <span class="mono">config.toml</span> and restart the server; see <a href="/admin/crawl">/admin/crawl</a>. The Internet Archive backfill still works.</div></div>
     {% else if !actions.queue_available %}

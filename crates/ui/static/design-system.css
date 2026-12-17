@@ -813,6 +813,8 @@ input[type="file"]::file-selector-button:hover { background: var(--paper-3); }
 .wb-url-search { display: flex; align-items: center; gap: var(--s2); width: min(340px, 100%); flex: none; }
 .wb-url-search .input-wrap { min-width: 0; }
 .wb-side { position: sticky; top: calc(56px + var(--s4)); }
+.wb-actions .panel-h h2 { min-width: 0; }
+.wb-actions .panel-h span { min-width: 0; overflow-wrap: anywhere; }
 .wb-action b { display: block; font: 500 13px/20px var(--font-sans); color: var(--ink); }
 .wb-action p { margin-top: var(--s1); }
 .wb-watch-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); }

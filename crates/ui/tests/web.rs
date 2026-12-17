@@ -190,6 +190,13 @@ fn assert_open_full_page(html: &str, expected: &str) {
     );
 }
 
+fn section<'a>(html: &'a str, from: &str, to: &str) -> &'a str {
+    let start = html.find(from).unwrap_or_else(|| panic!("{from} missing"));
+    let rest = &html[start..];
+    let end = rest.find(to).unwrap_or(rest.len());
+    &rest[..end]
+}
+
 fn html_capture() -> &'static [u8] {
     b"HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n\
       Set-Cookie: tracking=yes; Path=/\r\nX-Powered-By: test\r\n\r\n\
@@ -1528,13 +1535,14 @@ async fn wayback_url_page_has_histogram_calendar_day_filter_and_actions() {
 
     let (status, html) = body(router.clone(), &format!("{page}&status=4xx-5xx")).await;
     assert_eq!(status, StatusCode::OK);
+    let table = section(&html, "id=\"web-captures\"", "</section>");
     assert!(
-        html.contains("2000-01-01 12:00:00"),
-        "404 capture should remain: {html}"
+        table.contains("2000-01-01 12:00:00"),
+        "404 capture should remain in the captures table: {table}"
     );
     assert!(
-        !html.contains("2000-01-01 00:00:00"),
-        "200 capture should be filtered out: {html}"
+        !table.contains("2000-01-01 00:00:00"),
+        "200 capture should be filtered from the captures table: {table}"
     );
     assert!(
         html.contains("year=2000&#38;status=4xx-5xx"),
@@ -1584,13 +1592,17 @@ async fn wayback_url_page_has_histogram_calendar_day_filter_and_actions() {
         html.contains("Captures on 2000-01-01"),
         "day panel missing: {html}"
     );
+    let day = section(&html, "id=\"web-day\"", "</section>");
     assert!(
-        html.contains("/web/20000101000000/http://example.com/page"),
-        "{html}"
+        day.contains("<th>Date</th><th>Status</th><th>Type</th><th>Source</th>"),
+        "day table should use simplified columns: {day}"
     );
+    assert!(day.contains("2000-01-01 00:00:00"), "{day}");
+    assert!(day.contains("2000-01-01 12:00:00"), "{day}");
+    assert!(day.contains("not stored"), "{day}");
     assert!(
-        html.contains("/web/20000101120000/http://example.com/page"),
-        "{html}"
+        !day.contains("href=\"/web/20000101000000/http://example.com/page\""),
+        "missing day payload should not be a replay link: {day}"
     );
 }
 

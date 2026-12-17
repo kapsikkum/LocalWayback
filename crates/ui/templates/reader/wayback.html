@@ -126,6 +126,7 @@
 </div>
 {% else %}
 {% if view.total_count == 0 %}
+{% if view.error.is_none() %}
 <div class="stack wb-empty">
   <section class="panel" id="web-empty">
     <div class="panel-b stack-sm">
@@ -136,6 +137,7 @@
   {% if let Some(actions) = actions %}{% call web_actions::panel(actions) %}{% endif %}
   <p class="t-xs t-3 wb-machine-links">Machine-readable: <a class="mono" href="{{ view.timemap_href }}">TimeMap</a> · <a class="mono" href="{{ view.timegate_href }}">TimeGate</a></p>
 </div>
+{% endif %}
 {% else %}
 <div class="cols-aside">
 <div class="stack">
@@ -216,16 +218,14 @@
       {% else %}
       <div class="tbl-wrap">
         <table class="tbl">
-          <thead><tr><th>Captured</th><th>URL</th><th class="num">Status</th><th>MIME</th><th>Origin</th><th>Replay</th></tr></thead>
+          <thead><tr><th>Date</th><th>Status</th><th>Type</th><th>Source</th></tr></thead>
           <tbody>
           {% for capture in day.captures %}
-            <tr data-href="{{ capture.href }}" tabindex="0" aria-label="Open the {{ capture.display }} UTC capture of {{ capture.url }}">
-              <td class="nw">{{ capture.display }}</td>
-              <td class="mono t-xs">{{ capture.url }}</td>
-              <td class="num"><span class="status {{ capture.status_css }}">{{ capture.status }}</span></td>
-              <td>{{ capture.mime }}</td>
+            <tr{% if capture.payload %} data-href="{{ capture.href }}" tabindex="0" aria-label="Open the {{ capture.display }} UTC capture of {{ capture.url }}"{% endif %}>
+              <td class="nw">{% if capture.payload %}<a class="mono" href="{{ capture.href }}">{{ capture.display }}</a>{% else %}<span class="mono t-3">{{ capture.display }}</span> <span class="t-xs t-3">not stored</span>{% endif %}</td>
+              <td><span class="status {{ capture.status_css }}">{{ capture.status }}</span></td>
+              <td>{{ capture.mime_short }}</td>
               <td><span class="origin {{ capture.origin_css }}">{{ capture.origin }}</span></td>
-              <td><a href="{{ capture.href }}">open</a></td>
             </tr>
           {% endfor %}
           </tbody>

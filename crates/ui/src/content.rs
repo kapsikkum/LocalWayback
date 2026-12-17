@@ -3157,7 +3157,7 @@ fn capture_view(record: &ia_repo::CaptureRecord) -> CaptureView {
         status_css: status_css(record.status),
         mime_short: short_mime(&mime),
         mime,
-        origin: capture_origin_label(&record.origin),
+        origin: crate::view::capture_origin_label(&record.origin),
         origin_css: capture_origin_css(&record.origin),
         payload: *record.payload_present || record.warc_blob_hash.is_some(),
         digest: record
@@ -3194,19 +3194,6 @@ fn short_mime(mime: &str) -> String {
             .strip_prefix("text/")
             .map(str::to_string)
             .unwrap_or_else(|| other.to_string()),
-    }
-}
-
-fn capture_origin_label(origin: &str) -> String {
-    match origin {
-        "ia_wayback" | "ia_cdx" | "ia_item" => "Internet Archive".to_string(),
-        "crawl" | "live_crawl" => "Crawl".to_string(),
-        "warc_import" | "local_warc" => "Upload/WARC".to_string(),
-        "upload" | "folder_import" => "Upload".to_string(),
-        "git" => "Git".to_string(),
-        "torrent" => "Torrent".to_string(),
-        "manual" => "Manual".to_string(),
-        other => other.replace('_', " "),
     }
 }
 
@@ -4072,7 +4059,6 @@ struct WebActions {
     target: String,
     crawl_enabled: bool,
     queue_available: bool,
-    has_captures: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -4274,7 +4260,6 @@ async fn web(
             target: view.target.clone(),
             crawl_enabled: app.config.crawl.enabled,
             queue_available: app.jobs.is_some(),
-            has_captures: view.total_count > 0,
         }),
         _ => None,
     };
@@ -4995,7 +4980,7 @@ fn replay_view_for(
             .map(|status| status.to_string())
             .unwrap_or_else(|| "—".to_string()),
         mime: row.mime.clone().unwrap_or_else(|| "—".to_string()),
-        origin: capture_origin_label(&row.origin),
+        origin: crate::view::capture_origin_label(&row.origin),
         origin_css: capture_origin_css(&row.origin),
         by_line: ia_replay::capture_by_line(&row.origin, &row.display_timestamp()),
         payload: *row.payload_present || row.warc_blob_hash.is_some(),

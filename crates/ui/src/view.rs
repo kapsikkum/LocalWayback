@@ -110,12 +110,15 @@ impl CaptureCardView {
     }
 }
 
-fn capture_origin_label(origin: &str) -> String {
+pub fn capture_origin_label(origin: &str) -> String {
     match origin {
-        "ia_wayback" => "IA · wayback".to_string(),
-        "ia_cdx" => "IA · CDX".to_string(),
-        "crawl" | "live_crawl" => "crawl".to_string(),
-        "warc_import" | "local_warc" => "WARC".to_string(),
+        "ia_wayback" | "ia_cdx" | "ia_item" => "Internet Archive".to_string(),
+        "crawl" | "live_crawl" => "Crawl".to_string(),
+        "warc_import" | "local_warc" | "warc" => "Upload/WARC".to_string(),
+        "upload" | "folder_import" => "Upload".to_string(),
+        "git" => "Git".to_string(),
+        "torrent" => "Torrent".to_string(),
+        "manual" => "Manual".to_string(),
         other => other.replace('_', " "),
     }
 }
@@ -423,18 +426,7 @@ pub fn origin_css(origin: &str) -> String {
 }
 
 pub fn origin_label(origin: &str) -> String {
-    match origin {
-        "ia_item" => "IA · item",
-        "ia_wayback" => "IA · wayback",
-        "warc" => "WARC",
-        "upload" => "upload",
-        "crawl" => "crawl",
-        "git" => "git",
-        "torrent" => "torrent",
-        "manual" => "manual",
-        other => other,
-    }
-    .to_string()
+    capture_origin_label(origin)
 }
 
 pub fn media_label(kind: &str) -> String {
