@@ -1647,3 +1647,35 @@ pub async fn fallback(headers: HeaderMap, uri: axum::http::Uri) -> Response {
     });
     not_found(&headers, requested, uri.path().to_string())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn search_params_href_keeps_filters_and_encodes_values() {
+        let params = SearchParams {
+            q: "a b&c".to_string(),
+            origin: Some("ia_item".to_string()),
+            media_kind: Some("text".to_string()),
+            tag: Some("ns:a b".to_string()),
+            collection: Some("col/1".to_string()),
+            saved: Some("id&1".to_string()),
+        };
+        let href = params.href();
+        assert_eq!(
+            href,
+            "/search?q=a+b%26c&origin=ia_item&media_kind=text&tag=ns%3Aa+b&collection=col%2F1&saved=id%261"
+        );
+        let toggled = params.toggle_origin("ia_item");
+        assert!(
+            !toggled.contains("origin=ia_item") && toggled.contains("media_kind=text"),
+            "{toggled}"
+        );
+        assert!(toggled.contains("tag=ns%3Aa+b"), "{toggled}");
+        assert!(toggled.contains("collection=col%2F1"), "{toggled}");
+        assert!(!toggled.contains("saved="), "{toggled}");
+        let page = params.page_href(20, 10);
+        assert!(page.ends_with("&offset=20&limit=10"), "{page}");
+    }
+}

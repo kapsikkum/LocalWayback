@@ -706,3 +706,43 @@ async fn integrity_page_gives_parity_its_own_panel_and_blob_page_has_no_stale_co
     assert!(!body.contains("Not implemented"));
     assert!(!body.contains("Phase 5"));
 }
+
+#[tokio::test]
+async fn crawl_seed_form_validates_and_rejects_cli_only_kinds() {
+    let env = env().await;
+    let app = app(env.state.clone());
+    let long_url = format!("url={}&kind=url", "a".repeat(2049));
+    let long_name = format!(
+        "url=https%3A%2F%2Fexample.org&kind=url&name={}",
+        "a".repeat(121)
+    );
+    for (body, needle) in [
+        ("url=&name=&kind=url", "A seed URL is required."),
+        (
+            "url=https%3A%2F%2Fexample.org&kind=nonsense",
+            "unknown SeedKind",
+        ),
+        (
+            "url=https%3A%2F%2Fexample.org&kind=url&schedule=bad%20cron",
+            "must be an alias or 5 fields",
+        ),
+        (
+            "url=https%3A%2F%2Fexample.org&kind=manifest",
+            "only available from the CLI",
+        ),
+        (
+            "url=https%3A%2F%2Fexample.org&kind=local_list",
+            "only available from the CLI",
+        ),
+        (long_url.as_str(), "2048 characters"),
+        (long_name.as_str(), "120 characters"),
+    ] {
+        let (status, response) = post_form_body(&app, "/admin/crawl/seeds", body).await;
+        assert_eq!(
+            status,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{body}: {response}"
+        );
+        assert!(response.contains(needle), "{body}: {response}");
+    }
+}
