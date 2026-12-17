@@ -356,6 +356,58 @@ pub async fn count_with_payload_for_keys(pool: &AnyPool, keys: &[String]) -> Res
     Ok(builder.build_query_scalar::<i64>().fetch_one(pool).await?)
 }
 
+/// First and last timestamp for any of the lookup keys, oldest-first order.
+pub async fn timestamp_bounds_for_keys(
+    pool: &AnyPool,
+    keys: &[String],
+) -> Result<Option<(String, String)>> {
+    if keys.is_empty() {
+        return Ok(None);
+    }
+    let mut builder: QueryBuilder<'_> = QueryBuilder::new(
+        "SELECT MIN(timestamp_14), MAX(timestamp_14) FROM web_captures WHERE url_key IN (",
+    );
+    {
+        let mut separated = builder.separated(", ");
+        for key in keys {
+            separated.push_bind(key);
+        }
+    }
+    builder.push(")");
+    let (first, last): (Option<String>, Option<String>) =
+        builder.build_query_as().fetch_one(pool).await?;
+    Ok(match (first, last) {
+        (Some(first), Some(last)) => Some((first, last)),
+        _ => None,
+    })
+}
+
+/// Newest capture with a stored payload for any of the lookup keys.
+pub async fn latest_with_payload_for_keys(
+    pool: &AnyPool,
+    keys: &[String],
+) -> Result<Option<CaptureRecord>> {
+    if keys.is_empty() {
+        return Ok(None);
+    }
+    let mut builder: QueryBuilder<'_> = QueryBuilder::new(format!(
+        "SELECT {CAPTURE_COLUMNS} FROM web_captures WHERE url_key IN ("
+    ));
+    {
+        let mut separated = builder.separated(", ");
+        for key in keys {
+            separated.push_bind(key);
+        }
+    }
+    builder.push(
+        ") AND (payload_present = 1 OR warc_blob_hash IS NOT NULL) ORDER BY timestamp_14 DESC LIMIT 1",
+    );
+    Ok(builder
+        .build_query_as::<CaptureRecord>()
+        .fetch_optional(pool)
+        .await?)
+}
+
 pub async fn count(pool: &AnyPool) -> Result<i64> {
     Ok(
         localwayback_core::db::query_scalar::<i64>("SELECT COUNT(*) FROM web_captures")

@@ -36,6 +36,25 @@ async fn capture(pool: &sqlx::AnyPool, url: &str, timestamp: &str, status: Optio
     repo::insert_capture(pool, &row).await.expect("insert");
 }
 
+async fn capture_with_payload(
+    pool: &sqlx::AnyPool,
+    url: &str,
+    timestamp: &str,
+    payload_present: bool,
+) {
+    let mut row = NewCapture::new(
+        url.to_string(),
+        timestamp.to_string(),
+        "ia_cdx",
+        "ia_wayback",
+    );
+    row.status = Some(200);
+    row.mime = Some("text/html".to_string());
+    row.digest = Some(format!("sha1:{timestamp}:{url}"));
+    row.payload_present = localwayback_core::db::DbBool(payload_present);
+    repo::insert_capture(pool, &row).await.expect("insert");
+}
+
 #[tokio::test]
 async fn sites_group_by_host_and_site_urls_filter_by_range_and_status() {
     let pool = pool().await;
@@ -224,6 +243,57 @@ async fn year_month_day_queries_and_recent_order() {
     assert_eq!(recent[0].timestamp_14, "20010101000000");
     assert_eq!(recent[1].timestamp_14, "20000301000000");
     assert_eq!(recent[2].timestamp_14, "20000102000000");
+}
+
+#[tokio::test]
+async fn url_summary_queries_bounds_and_latest_payload_across_url_keys() {
+    let pool = pool().await;
+    capture_with_payload(&pool, "http://example.com/page", "20000101000000", true).await;
+    capture_with_payload(&pool, "https://example.com/page", "20050101000000", false).await;
+    capture_with_payload(&pool, "http://other.example/page", "19950101000000", true).await;
+
+    let keys = localwayback_ia::url_key_variants("http://example.com/page");
+    assert_eq!(
+        repo::timestamp_bounds_for_keys(&pool, &keys)
+            .await
+            .expect("bounds"),
+        Some(("20000101000000".to_string(), "20050101000000".to_string()))
+    );
+    let latest = repo::latest_with_payload_for_keys(&pool, &keys)
+        .await
+        .expect("latest payload")
+        .expect("capture with payload");
+    assert_eq!(
+        latest.timestamp_14, "20000101000000",
+        "newer capture without stored payload must be skipped"
+    );
+    assert_eq!(latest.original_url, "http://example.com/page");
+
+    let only_payload_present = localwayback_ia::url_key_variants("http://example.com/only");
+    assert_eq!(
+        repo::timestamp_bounds_for_keys(&pool, &only_payload_present)
+            .await
+            .expect("missing bounds"),
+        None
+    );
+    assert!(
+        repo::latest_with_payload_for_keys(&pool, &only_payload_present)
+            .await
+            .expect("missing latest")
+            .is_none()
+    );
+    assert_eq!(
+        repo::timestamp_bounds_for_keys(&pool, &[])
+            .await
+            .expect("empty bounds"),
+        None
+    );
+    assert!(
+        repo::latest_with_payload_for_keys(&pool, &[])
+            .await
+            .expect("empty latest")
+            .is_none()
+    );
 }
 
 #[test]

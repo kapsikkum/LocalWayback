@@ -29,6 +29,7 @@
     <a class="btn btn-sm" href="{{ nav.href }}" title="Capture at {{ nav.timestamp }}"><span class="nw">{{ nav.display }}</span><svg class="i"><use href="#i-chev-r"/></svg></a>
     {% when None %}{% endmatch %}
     <a class="btn btn-sm" href="{{ capture.all_href }}" title="All captures of this URL"><svg class="i"><use href="#i-clock"/></svg><span class="nw">Captures</span></a>
+    {% if capture.payload %}<a class="btn btn-sm" href="{{ capture.frame_href }}" target="_blank" rel="noopener noreferrer" title="Open the archived page on its own, without this bar"><svg class="i"><use href="#i-external"/></svg><span class="nw">Open full page</span></a>{% endif %}
     <a class="btn btn-sm" href="{{ capture.raw_href }}" title="Unmodified archived bytes"><svg class="i"><use href="#i-file"/></svg><span class="nw">Raw</span></a>
   </div>
 </div>

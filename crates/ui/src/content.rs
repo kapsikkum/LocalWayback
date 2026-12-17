@@ -2956,18 +2956,17 @@ async fn git_wiki(
 
 #[derive(Debug, Clone, Default)]
 struct CaptureView {
-    timestamp: String,
     display: String,
     url: String,
     href: String,
     status: String,
     status_css: String,
     mime: String,
+    mime_short: String,
     origin: String,
     origin_css: String,
     payload: bool,
     digest: String,
-    nearest: bool,
     host: String,
     path: String,
     letter: String,
@@ -3085,10 +3084,13 @@ struct WaybackSiteTmpl {
 struct WebView {
     target: String,
     count: i64,
+    total_count: i64,
     payload_count: i64,
+    without_payload_count: i64,
+    summary: String,
+    latest_href: Option<String>,
     captures: Vec<CaptureView>,
     years: Vec<YearView>,
-    nearest: Option<CaptureView>,
     recent: Vec<CaptureView>,
     error: Option<String>,
     status_chips: Vec<StatusChip>,
@@ -3143,8 +3145,8 @@ fn capture_view(record: &ia_repo::CaptureRecord) -> CaptureView {
         .find(|ch| ch.is_ascii_alphanumeric())
         .map(|ch| ch.to_ascii_uppercase().to_string())
         .unwrap_or_else(|| "·".to_string());
+    let mime = record.mime.clone().unwrap_or_else(|| "—".to_string());
     CaptureView {
-        timestamp: record.timestamp_14.clone(),
         display: record.display_timestamp(),
         url: record.original_url.clone(),
         href: ia_replay::replay_path(&record.timestamp_14, &record.original_url),
@@ -3153,8 +3155,9 @@ fn capture_view(record: &ia_repo::CaptureRecord) -> CaptureView {
             .map(|status| status.to_string())
             .unwrap_or_else(|| "—".to_string()),
         status_css: status_css(record.status),
-        mime: record.mime.clone().unwrap_or_else(|| "—".to_string()),
-        origin: capture_origin_label(&record.origin),
+        mime_short: short_mime(&mime),
+        mime,
+        origin: crate::view::capture_origin_label(&record.origin),
         origin_css: capture_origin_css(&record.origin),
         payload: *record.payload_present || record.warc_blob_hash.is_some(),
         digest: record
@@ -3162,7 +3165,6 @@ fn capture_view(record: &ia_repo::CaptureRecord) -> CaptureView {
             .clone()
             .filter(|digest| !digest.trim().is_empty())
             .unwrap_or_else(|| "—".to_string()),
-        nearest: false,
         host,
         path,
         letter,
@@ -3170,24 +3172,93 @@ fn capture_view(record: &ia_repo::CaptureRecord) -> CaptureView {
     }
 }
 
-fn capture_origin_label(origin: &str) -> String {
-    match origin {
-        "ia_wayback" => "IA · wayback".to_string(),
-        "ia_cdx" => "IA · CDX".to_string(),
-        "crawl" => "crawl".to_string(),
-        "warc_import" => "WARC".to_string(),
-        other => other.replace('_', " "),
+fn short_mime(mime: &str) -> String {
+    let essence = mime
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    match essence.as_str() {
+        "" | "—" => "—".to_string(),
+        "text/html" | "application/xhtml+xml" => "html".to_string(),
+        "text/plain" => "text".to_string(),
+        "text/css" => "css".to_string(),
+        "text/javascript" | "application/javascript" | "application/x-javascript" => {
+            "js".to_string()
+        }
+        "application/json" => "json".to_string(),
+        "application/xml" | "text/xml" => "xml".to_string(),
+        "application/pdf" => "pdf".to_string(),
+        other => other
+            .strip_prefix("text/")
+            .map(str::to_string)
+            .unwrap_or_else(|| other.to_string()),
     }
 }
 
 fn capture_origin_css(origin: &str) -> String {
     match origin {
         "ia_wayback" => "o-ia-wayback".to_string(),
-        "ia_cdx" => "o-ia-item".to_string(),
-        "crawl" => "o-crawl".to_string(),
-        "warc_import" => "o-warc".to_string(),
+        "ia_cdx" | "ia_item" => "o-ia-item".to_string(),
+        "crawl" | "live_crawl" => "o-crawl".to_string(),
+        "warc_import" | "local_warc" => "o-warc".to_string(),
+        "upload" | "folder_import" => "o-upload".to_string(),
+        "git" => "o-git".to_string(),
+        "torrent" => "o-torrent".to_string(),
         _ => "o-ia-item".to_string(),
     }
+}
+
+fn format_capture_day(timestamp_14: &str) -> String {
+    if timestamp_14.len() < 8 {
+        return timestamp_14.to_string();
+    }
+    let year = &timestamp_14[0..4];
+    let month: usize = timestamp_14[4..6].parse().unwrap_or(0);
+    let day: u8 = timestamp_14[6..8].parse().unwrap_or(0);
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    match MONTHS.get(month.wrapping_sub(1)) {
+        Some(name) if day > 0 => format!("{day} {name} {year}"),
+        _ => format!(
+            "{}-{}-{}",
+            &timestamp_14[0..4],
+            &timestamp_14[4..6],
+            &timestamp_14[6..8]
+        ),
+    }
+}
+
+fn capture_span_summary(
+    total: i64,
+    without_payload: i64,
+    first: Option<&str>,
+    last: Option<&str>,
+) -> String {
+    if total <= 0 {
+        return "No captures yet".to_string();
+    }
+    let count = if total == 1 {
+        "1 capture".to_string()
+    } else {
+        format!("{} captures", crate::view::format_count(total))
+    };
+    let first = first.map(format_capture_day);
+    let last = last.map(format_capture_day);
+    let span = match (first, last) {
+        (Some(first), Some(last)) if first == last => format!(" on {first}"),
+        (Some(first), Some(last)) => format!(" between {first} and {last}"),
+        (Some(first), None) => format!(" on {first}"),
+        _ => String::new(),
+    };
+    let missing = if without_payload > 0 {
+        format!(", {without_payload} without stored copy")
+    } else {
+        String::new()
+    };
+    format!("{count}{span}{missing}")
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -3795,14 +3866,37 @@ async fn load_url_view(
         Ok(count) => view.count = count,
         Err(err) => record_error(&mut view.error, err),
     }
+    match ia_repo::count_for_keys(&app.pool, &keys).await {
+        Ok(count) => view.total_count = count,
+        Err(err) => record_error(&mut view.error, err),
+    }
     match ia_repo::count_with_payload_for_keys(&app.pool, &keys).await {
         Ok(count) => view.payload_count = count,
         Err(err) => record_error(&mut view.error, err),
     }
-    match ia_repo::nearest(&app.pool, &keys, "99999999999999").await {
-        Ok(row) => view.nearest = row.map(|row| capture_view(&row)),
+    view.without_payload_count = (view.total_count - view.payload_count).max(0);
+    let mut bounds: Option<(String, String)> = None;
+    match ia_repo::timestamp_bounds_for_keys(&app.pool, &keys).await {
+        Ok(found) => bounds = found,
         Err(err) => record_error(&mut view.error, err),
     }
+    match ia_repo::latest_with_payload_for_keys(&app.pool, &keys).await {
+        Ok(Some(row)) => {
+            view.latest_href = Some(ia_replay::replay_path(&row.timestamp_14, &row.original_url));
+        }
+        Ok(None) => {}
+        Err(err) => record_error(&mut view.error, err),
+    }
+    let (first_ts, last_ts) = match &bounds {
+        Some((first, last)) => (Some(first.as_str()), Some(last.as_str())),
+        None => (None, None),
+    };
+    view.summary = capture_span_summary(
+        view.total_count,
+        view.without_payload_count,
+        first_ts,
+        last_ts,
+    );
     let year_counts = match ia_repo::counts_by_year_band(&app.pool, &keys, status).await {
         Ok(rows) => rows,
         Err(err) => {
@@ -3878,11 +3972,6 @@ async fn load_url_view(
                 });
             }
             Err(err) => view.error = Some(err.to_string()),
-        }
-    }
-    if let Some(nearest) = &view.nearest {
-        for capture in &mut view.captures {
-            capture.nearest = capture.timestamp == nearest.timestamp;
         }
     }
     view
@@ -3970,7 +4059,6 @@ struct WebActions {
     target: String,
     crawl_enabled: bool,
     queue_available: bool,
-    has_captures: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -4172,7 +4260,6 @@ async fn web(
             target: view.target.clone(),
             crawl_enabled: app.config.crawl.enabled,
             queue_available: app.jobs.is_some(),
-            has_captures: view.count > 0,
         }),
         _ => None,
     };
@@ -4893,7 +4980,7 @@ fn replay_view_for(
             .map(|status| status.to_string())
             .unwrap_or_else(|| "—".to_string()),
         mime: row.mime.clone().unwrap_or_else(|| "—".to_string()),
-        origin: capture_origin_label(&row.origin),
+        origin: crate::view::capture_origin_label(&row.origin),
         origin_css: capture_origin_css(&row.origin),
         by_line: ia_replay::capture_by_line(&row.origin, &row.display_timestamp()),
         payload: *row.payload_present || row.warc_blob_hash.is_some(),

@@ -140,6 +140,26 @@ async fn empty_lookup_shows_the_three_actions() {
     let state = state(true, true).await;
     let (status, html) = get(content::router_with_state(state), PAGE_QUERY).await;
     assert_eq!(status, StatusCode::OK);
+    assert!(
+        html.contains("id=\"web-empty\""),
+        "empty state missing: {html}"
+    );
+    assert!(html.contains("Nothing captured yet"), "{html}");
+    assert!(
+        html.contains("id=\"web-actions\""),
+        "actions panel missing: {html}"
+    );
+    assert!(html.contains("Get more captures"), "{html}");
+    assert!(
+        !html.contains("class=\"cols-aside\""),
+        "zero-capture actions should sit in the main column: {html}"
+    );
+    let empty_at = html.find("id=\"web-empty\"").expect("empty state");
+    let actions_at = html.find("id=\"web-actions\"").expect("actions panel");
+    assert!(
+        empty_at < actions_at,
+        "empty state should precede actions: {html}"
+    );
     assert!(html.contains("action=\"/web/backfill\""), "{html}");
     assert!(html.contains("action=\"/web/capture\""));
     assert!(html.contains("action=\"/web/watch\""));
@@ -155,7 +175,7 @@ async fn empty_lookup_shows_the_three_actions() {
     }
     assert!(html.contains("<option value=\"daily\" selected>"));
     assert!(!html.contains("web-crawl-disabled"));
-    let forms = section(&html, "id=\"web-backfill\"", "class=\"cols-aside\"");
+    let forms = section(&html, "id=\"web-backfill\"", "</section>");
     assert!(!forms.contains(" disabled"), "everything is available");
 }
 
@@ -174,12 +194,32 @@ async fn lookup_with_captures_still_offers_recapture_and_watch() {
         .expect("insert");
     let (status, html) = get(content::router_with_state(state), PAGE_QUERY).await;
     assert_eq!(status, StatusCode::OK);
-    assert!(html.contains("1 total"), "{html}");
-    assert!(html.contains("/web/backfill"), "{html}");
+    assert!(
+        html.contains("1 capture on 1 Jan 2000, 1 without stored copy"),
+        "plain summary missing: {html}"
+    );
+    assert!(html.contains("class=\"cols-aside\""), "{html}");
+    assert!(html.contains("wb-side"), "sticky sidebar missing: {html}");
+    assert!(html.contains("Get more captures"), "{html}");
+    assert!(html.contains("action=\"/web/backfill\""), "{html}");
     assert!(html.contains("action=\"/web/capture\""), "{html}");
     assert!(html.contains("action=\"/web/watch\""), "{html}");
-    assert!(html.contains("Capture again"), "{html}");
+    assert_eq!(
+        html.matches(&format!("type=\"hidden\" name=\"url\" value=\"{PAGE}\""))
+            .count(),
+        3,
+        "each form carries the exact URL"
+    );
+    assert!(html.contains("Capture now"), "{html}");
     assert!(html.contains("Watch"), "{html}");
+    assert!(html.contains("Import from Internet Archive"), "{html}");
+    assert!(html.contains("not stored"), "{html}");
+    let main_at = html.find("id=\"web-captures\"").expect("captures table");
+    let actions_at = html.find("id=\"web-actions\"").expect("actions panel");
+    assert!(
+        main_at < actions_at,
+        "actions panel should sit in the sidebar after the captures list"
+    );
 }
 
 #[tokio::test]
@@ -189,11 +229,11 @@ async fn disabled_crawler_disables_capture_and_watch_but_not_backfill() {
     assert!(html.contains("id=\"web-crawl-disabled\""), "{html}");
     assert!(html.contains("href=\"/admin/crawl\""));
     assert!(html.contains("[crawl] enabled = true"));
-    let backfill = section(&html, "id=\"web-backfill\"", "id=\"web-capture\"");
+    let backfill = section(&html, "id=\"web-backfill\"", "</section>");
     assert!(!backfill.contains(" disabled"), "backfill stays available");
     let capture = section(&html, "id=\"web-capture\"", "id=\"web-watch\"");
     assert!(capture.contains("type=\"submit\" disabled"));
-    let watch = section(&html, "id=\"web-watch\"", "class=\"cols-aside\"");
+    let watch = section(&html, "id=\"web-watch\"", "id=\"web-backfill\"");
     assert!(watch.contains("type=\"submit\" disabled"));
 }
 

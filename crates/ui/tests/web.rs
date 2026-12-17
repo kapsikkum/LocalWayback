@@ -147,6 +147,56 @@ async fn body(router: axum::Router, uri: &str) -> (StatusCode, String) {
     (status, String::from_utf8_lossy(&bytes).to_string())
 }
 
+fn attr_in<'a>(fragment: &'a str, attr: &str) -> &'a str {
+    let marker = format!("{attr}=\"");
+    let start = fragment
+        .find(&marker)
+        .unwrap_or_else(|| panic!("{attr} missing in fragment"))
+        + marker.len();
+    let end = fragment[start..]
+        .find('"')
+        .expect("attribute closing quote")
+        + start;
+    &fragment[start..end]
+}
+
+fn iframe_src(html: &str) -> &str {
+    let start = html.find("<iframe").expect("iframe missing");
+    attr_in(&html[start..], "src")
+}
+
+fn open_full_page_href(html: &str) -> &str {
+    let text = html
+        .find("Open full page")
+        .expect("Open full page link missing");
+    let start = html[..text]
+        .rfind("<a ")
+        .expect("Open full page anchor missing");
+    attr_in(&html[start..], "href")
+}
+
+fn assert_open_full_page(html: &str, expected: &str) {
+    assert_eq!(
+        iframe_src(html),
+        open_full_page_href(html),
+        "Open full page href must equal the iframe src"
+    );
+    assert_eq!(open_full_page_href(html), expected, "{html}");
+    assert!(
+        html.contains(
+            "target=\"_blank\" rel=\"noopener noreferrer\" title=\"Open the archived page on its own, without this bar\""
+        ),
+        "Open full page link attributes missing: {html}"
+    );
+}
+
+fn section<'a>(html: &'a str, from: &str, to: &str) -> &'a str {
+    let start = html.find(from).unwrap_or_else(|| panic!("{from} missing"));
+    let rest = &html[start..];
+    let end = rest.find(to).unwrap_or(rest.len());
+    &rest[..end]
+}
+
 fn html_capture() -> &'static [u8] {
     b"HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n\
       Set-Cookie: tracking=yes; Path=/\r\nX-Powered-By: test\r\n\r\n\
@@ -179,13 +229,41 @@ async fn web_screens_read_real_captures() {
     let router = content::router_with_state(state.clone());
     let (status, html) = body(router.clone(), "/web?url=http%3A%2F%2Fexample.com%2Fpage").await;
     assert_eq!(status, StatusCode::OK);
-    assert!(html.contains("3 total"), "timeline count missing: {html}");
+    assert!(
+        html.contains("3 captures between 1 Jan 2000 and 1 Jan 2002, 1 without stored copy"),
+        "plain capture summary missing: {html}"
+    );
     assert!(html.contains("2000-01-01 00:00:00"), "capture rows missing");
-    assert!(html.contains("Nearest capture"), "nearest panel missing");
     assert!(html.contains("2002-01-01 00:00:00"));
     assert!(
-        html.contains("data-href=\"/web/20000101000000/http://example.com/page\""),
-        "capture rows should open the replay when clicked: {html}"
+        !html.contains("Nearest capture"),
+        "nearest panel should be gone"
+    );
+    assert!(html.contains("<th>Date</th><th>Status</th><th>Type</th><th>Source</th>"));
+    assert!(html.contains(">html<"), "short mime missing: {html}");
+    assert!(
+        html.contains(">Internet Archive<"),
+        "source badge missing: {html}"
+    );
+    assert!(
+        html.contains("not stored"),
+        "missing payload marker absent: {html}"
+    );
+    assert!(
+        html.contains("View latest"),
+        "View latest button missing: {html}"
+    );
+    assert!(
+        html.contains("href=\"/web/20010101000000/http://example.com/page\""),
+        "View latest should link the newest capture with payload: {html}"
+    );
+    assert!(
+        html.contains("href=\"/web/20000101000000/http://example.com/page\""),
+        "capture dates should link to replay: {html}"
+    );
+    assert!(
+        !html.contains("data-href=\"/web/20020101000000/http://example.com/page\""),
+        "capture without payload should not be a replay link: {html}"
     );
 
     let (status, html) = body(router.clone(), "/web/timemap/example.com%2Fpage").await;
@@ -268,6 +346,7 @@ async fn replay_serves_html_in_a_sandboxed_frame() {
         outer.contains("/web/20000101000000if_/http://example.com/page"),
         "frame href missing: {outer}"
     );
+    assert_open_full_page(&outer, "/web/20000101000000if_/http://example.com/page");
     assert!(
         headers.get("set-cookie").is_none(),
         "the archived cookie must not be replayed"
@@ -726,6 +805,10 @@ async fn configured_replay_origin_runs_scripts_and_injects_the_shim() {
         ),
         "iframe must load the replay origin: {outer}"
     );
+    assert_open_full_page(
+        &outer,
+        "http://localhost:18421/web/20000101000000if_/http://example.com/page",
+    );
     assert!(
         outer.contains("sandbox=\"allow-scripts allow-same-origin allow-forms\""),
         "configured iframe allows scripts without popups: {outer}"
@@ -863,6 +946,10 @@ async fn configured_replay_origin_mints_and_checks_tokens_when_auth_is_on() {
         rest[end..].starts_with("/20000101000000if_/http://example.com/page\""),
         "unexpected replay URL: {outer}"
     );
+    assert_open_full_page(
+        &outer,
+        &format!("http://localhost:18421/r/{token}/20000101000000if_/http://example.com/page"),
+    );
 
     let replay = content::replay_router(state.clone());
     let token_url = format!("/r/{token}/20000101000000if_/http://example.com/page");
@@ -870,6 +957,7 @@ async fn configured_replay_origin_mints_and_checks_tokens_when_auth_is_on() {
         replay.clone(),
         attach_origin(
             Request::get(&token_url)
+                .header("sec-fetch-dest", "document")
                 .body(Body::empty())
                 .expect("request"),
         ),
@@ -877,6 +965,10 @@ async fn configured_replay_origin_mints_and_checks_tokens_when_auth_is_on() {
     .await;
     assert_eq!(status, StatusCode::OK);
     let inner = String::from_utf8_lossy(&bytes);
+    assert!(
+        !inner.contains("replay-bar") && inner.contains("<title>Hi</title>"),
+        "top-level replay-origin visit must serve the archived document: {inner}"
+    );
     let prefix_marker = "\"prefix\":\"/r/";
     let prefix_start =
         inner.find(prefix_marker).expect("shim prefix mismatch") + "\"prefix\":\"".len();
@@ -1423,23 +1515,34 @@ async fn wayback_url_page_has_histogram_calendar_day_filter_and_actions() {
     assert!(html.contains("year=2000"), "year bar link missing: {html}");
     assert!(html.contains("year=2001"), "year bar link missing: {html}");
     assert!(
-        html.contains("Capture again"),
-        "recapture action missing: {html}"
+        html.contains("Get more captures"),
+        "actions panel missing: {html}"
+    );
+    assert!(
+        html.contains("Capture now"),
+        "capture action missing: {html}"
     );
     assert!(html.contains("action=\"/web/capture\""), "{html}");
     assert!(html.contains("action=\"/web/watch\""), "{html}");
+    assert!(html.contains("action=\"/web/backfill\""), "{html}");
+    assert!(html.contains("Captures by year"), "{html}");
     assert!(html.contains("TimeMap"), "TimeMap link missing: {html}");
     assert!(html.contains("TimeGate"), "TimeGate link missing: {html}");
+    assert!(
+        html.contains("Machine-readable:"),
+        "machine-readable links missing: {html}"
+    );
 
     let (status, html) = body(router.clone(), &format!("{page}&status=4xx-5xx")).await;
     assert_eq!(status, StatusCode::OK);
+    let table = section(&html, "id=\"web-captures\"", "</section>");
     assert!(
-        html.contains("data-href=\"/web/20000101120000/http://example.com/page\""),
-        "404 capture should remain: {html}"
+        table.contains("2000-01-01 12:00:00"),
+        "404 capture should remain in the captures table: {table}"
     );
     assert!(
-        !html.contains("data-href=\"/web/20000101000000/http://example.com/page\""),
-        "200 capture should be filtered out: {html}"
+        !table.contains("2000-01-01 00:00:00"),
+        "200 capture should be filtered from the captures table: {table}"
     );
     assert!(
         html.contains("year=2000&#38;status=4xx-5xx"),
@@ -1489,13 +1592,17 @@ async fn wayback_url_page_has_histogram_calendar_day_filter_and_actions() {
         html.contains("Captures on 2000-01-01"),
         "day panel missing: {html}"
     );
+    let day = section(&html, "id=\"web-day\"", "</section>");
     assert!(
-        html.contains("/web/20000101000000/http://example.com/page"),
-        "{html}"
+        day.contains("<th>Date</th><th>Status</th><th>Type</th><th>Source</th>"),
+        "day table should use simplified columns: {day}"
     );
+    assert!(day.contains("2000-01-01 00:00:00"), "{day}");
+    assert!(day.contains("2000-01-01 12:00:00"), "{day}");
+    assert!(day.contains("not stored"), "{day}");
     assert!(
-        html.contains("/web/20000101120000/http://example.com/page"),
-        "{html}"
+        !day.contains("href=\"/web/20000101000000/http://example.com/page\""),
+        "missing day payload should not be a replay link: {day}"
     );
 }
 
