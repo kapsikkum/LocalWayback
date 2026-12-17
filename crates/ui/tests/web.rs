@@ -463,3 +463,213 @@ async fn crafted_urls_never_reach_response_headers() {
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert!(headers.get("x-evil").is_none());
 }
+
+#[tokio::test]
+async fn captured_redirects_are_rewritten_in_the_same_mode() {
+    let state = state().await;
+    insert_capture(
+        &state,
+        "20000101000000",
+        "http://example.com/dir/old",
+        Some((
+            b"HTTP/1.1 302 Found\r\nContent-Type: text/html\r\nLocation: /next?x=1\r\n\r\n<html>moved</html>",
+            "text/html",
+        )),
+    )
+    .await;
+    let router = content::router_with_state(state);
+
+    let (status, headers, _) = request(
+        router.clone(),
+        Request::get(format!("{API}/20000101000000/http://example.com/dir/old"))
+            .body(Body::empty())
+            .expect("request"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FOUND);
+    assert_eq!(
+        headers
+            .get("location")
+            .and_then(|value| value.to_str().ok()),
+        Some("/web/20000101000000/http://example.com/next%3Fx=1")
+    );
+
+    let (status, headers, _) = request(
+        router.clone(),
+        Request::get(format!(
+            "{API}/20000101000000if_/http://example.com/dir/old"
+        ))
+        .body(Body::empty())
+        .expect("request"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FOUND);
+    assert_eq!(
+        headers
+            .get("location")
+            .and_then(|value| value.to_str().ok()),
+        Some("/web/20000101000000if_/http://example.com/next%3Fx=1")
+    );
+
+    let (status, headers, _) = request(
+        router,
+        Request::get(format!(
+            "{API}/20000101000000id_/http://example.com/dir/old"
+        ))
+        .body(Body::empty())
+        .expect("request"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FOUND);
+    assert_eq!(
+        headers
+            .get("location")
+            .and_then(|value| value.to_str().ok()),
+        Some("/web/20000101000000id_/http://example.com/next%3Fx=1")
+    );
+}
+
+#[tokio::test]
+async fn replay_decodes_legacy_charsets_and_serves_utf8() {
+    let state = state().await;
+    insert_capture(
+        &state,
+        "20000101000000",
+        "http://example.com/cafe",
+        Some((
+            b"HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=windows-1252\r\n\r\n\
+              <html><body>caf\xe9</body></html>",
+            "text/html",
+        )),
+    )
+    .await;
+    let router = content::router_with_state(state.clone());
+
+    let (status, headers, bytes) = request(
+        router.clone(),
+        Request::get(format!("{API}/20000101000000if_/http://example.com/cafe"))
+            .body(Body::empty())
+            .expect("request"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        headers
+            .get("content-type")
+            .and_then(|value| value.to_str().ok()),
+        Some("text/html; charset=utf-8")
+    );
+    let body = std::str::from_utf8(&bytes).expect("valid utf-8");
+    assert!(body.contains("café"), "{body}");
+
+    insert_capture(
+        &state,
+        "20010101000000",
+        "http://example.com/style.css",
+        Some((
+            b"HTTP/1.1 200 OK\r\nContent-Type: text/css; charset=iso-8859-1\r\n\r\n\
+              body::after{content:'caf\xe9'}",
+            "text/css",
+        )),
+    )
+    .await;
+    let (status, headers, bytes) = request(
+        router,
+        Request::get(format!(
+            "{API}/20010101000000if_/http://example.com/style.css"
+        ))
+        .body(Body::empty())
+        .expect("request"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        headers
+            .get("content-type")
+            .and_then(|value| value.to_str().ok()),
+        Some("text/css; charset=utf-8")
+    );
+    let body = std::str::from_utf8(&bytes).expect("valid utf-8");
+    assert!(body.contains("café"), "{body}");
+}
+
+#[tokio::test]
+async fn iframe_navigation_serves_inner_mode_without_the_banner() {
+    let state = state().await;
+    insert_capture(
+        &state,
+        "20000101000000",
+        "http://example.com/page",
+        Some((html_capture(), "text/html")),
+    )
+    .await;
+    let router = content::router_with_state(state);
+
+    let (status, headers, bytes) = request(
+        router,
+        Request::get(format!("{API}/20000101000000/http://example.com/page"))
+            .header("sec-fetch-dest", "iframe")
+            .body(Body::empty())
+            .expect("request"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let inner = String::from_utf8_lossy(&bytes);
+    assert!(!inner.contains("replay-bar"), "banner nested: {inner}");
+    assert!(
+        inner.contains("/web/20000101000000/http://example.com/assets/next.html"),
+        "inner rewriting missing: {inner}"
+    );
+    assert!(
+        headers
+            .get("content-security-policy")
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|value| value.contains("sandbox") && value.contains("default-src 'none'")),
+        "iframe destination must keep the sandboxed inner CSP"
+    );
+}
+
+#[tokio::test]
+async fn lazy_attributes_and_plain_web_paths_are_rewritten() {
+    let state = state().await;
+    insert_capture(
+        &state,
+        "20000101000000",
+        "http://example.com/page",
+        Some((
+            b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n\
+              <html><head></head><body><img data-lazy-src=\"/lazy.png\" \
+              data-lazy-srcset=\"a.png 1x, b.png 2x\">\
+              <object data=\"/movie.swf\"></object>\
+              <a href=\"/web/app.js\">plain web path</a></body></html>",
+            "text/html",
+        )),
+    )
+    .await;
+    let router = content::router_with_state(state);
+    let (status, _, bytes) = request(
+        router,
+        Request::get(format!("{API}/20000101000000if_/http://example.com/page"))
+            .body(Body::empty())
+            .expect("request"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let inner = String::from_utf8_lossy(&bytes);
+    assert!(
+        inner.contains("data-lazy-src=\"/web/20000101000000/http://example.com/lazy.png\""),
+        "{inner}"
+    );
+    assert!(
+        inner.contains("data-lazy-srcset=\"/web/20000101000000/http://example.com/a.png 1x"),
+        "{inner}"
+    );
+    assert!(
+        inner.contains("<object data=\"/web/20000101000000/http://example.com/movie.swf\""),
+        "{inner}"
+    );
+    assert!(
+        inner.contains("href=\"/web/20000101000000/http://example.com/web/app.js\""),
+        "{inner}"
+    );
+}

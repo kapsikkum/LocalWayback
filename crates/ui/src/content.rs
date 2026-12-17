@@ -3121,6 +3121,21 @@ fn essence_of(content_type: &str) -> String {
         .to_ascii_lowercase()
 }
 
+/// Rewritten HTML/CSS is always UTF-8 regardless of the archived charset.
+fn utf8_content_type(content_type: &str) -> String {
+    format!("{}; charset=utf-8", essence_of(content_type))
+}
+
+impl ReplayMode {
+    fn suffix(self) -> &'static str {
+        match self {
+            Self::Frame => "",
+            Self::Inner => "if_",
+            Self::Raw => "id_",
+        }
+    }
+}
+
 fn safe_header(value: &str) -> Option<HeaderValue> {
     if value.is_empty() || value.bytes().any(|byte| byte < 0x20 || byte == 0x7f) {
         return None;
@@ -3217,6 +3232,8 @@ fn payload_response(
     relation: ia_replay::NearestRelation,
     requested_timestamp: &str,
     content_type: &str,
+    mode: ReplayMode,
+    prefix: &str,
     csp: &'static str,
     body: Body,
 ) -> Response {
@@ -3239,6 +3256,24 @@ fn payload_response(
         {
             builder = builder.header(name, value);
         }
+    }
+    if (300..400).contains(&status)
+        && let Some(location) = payload
+            .headers
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case("location"))
+            .map(|(_, value)| value.as_str())
+        && let Ok(base) = Url::parse(&capture.original_url)
+        && let Some(rewritten) = ia_replay::rewrite_redirect_location(
+            location,
+            &base,
+            &capture.timestamp_14,
+            prefix,
+            mode.suffix(),
+        )
+        && let Some(value) = safe_header(&rewritten)
+    {
+        builder = builder.header(header::LOCATION, value);
     }
     builder = builder
         .header(
@@ -3445,7 +3480,7 @@ async fn web_replay(
     Extension(Theme(theme)): Extension<Theme>,
     app: Option<Extension<Arc<AppState>>>,
     Path((segment, url)): Path<(String, String)>,
-    _headers: HeaderMap,
+    headers: HeaderMap,
 ) -> Response {
     let Some(Extension(app)) = app else {
         return error_page(
@@ -3454,7 +3489,15 @@ async fn web_replay(
             "No capture database is attached to this UI shard.",
         );
     };
-    let (raw_timestamp, mode) = split_replay_segment(&segment);
+    let (raw_timestamp, mut mode) = split_replay_segment(&segment);
+    if mode == ReplayMode::Frame
+        && headers
+            .get("sec-fetch-dest")
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|value| value.trim().eq_ignore_ascii_case("iframe"))
+    {
+        mode = ReplayMode::Inner;
+    }
     let requested_timestamp = ia_replay::normalize_requested_timestamp(&raw_timestamp);
     let keys = url_key_variants(&url);
     if keys.is_empty() {
@@ -3572,7 +3615,21 @@ async fn web_replay(
         .or_else(|_| Url::parse(&url))
         .unwrap_or_else(|_| Url::parse("http://invalid.local/").expect("static URL"));
 
-    if mode == ReplayMode::Frame && is_html {
+    let effective_status = if payload.headers.is_empty() && payload.content_type.is_none() {
+        capture
+            .status
+            .and_then(|status| u16::try_from(status).ok())
+            .unwrap_or(payload.status)
+    } else {
+        payload.status
+    };
+    let redirect_with_location = (300..400).contains(&effective_status)
+        && payload
+            .headers
+            .iter()
+            .any(|(name, _)| name.eq_ignore_ascii_case("location"));
+
+    if mode == ReplayMode::Frame && is_html && !redirect_with_location {
         return render_replay_frame(
             &app,
             theme,
@@ -3595,6 +3652,8 @@ async fn web_replay(
             relation,
             &requested_timestamp,
             &content_type,
+            mode,
+            "/web/",
             "sandbox",
             Body::from(body),
         );
@@ -3603,19 +3662,20 @@ async fn web_replay(
     if is_html {
         let max_rewrite = app.config.wayback.max_rewrite_bytes as usize;
         let raw_body = std::mem::take(&mut payload.body);
-        let body = if raw_body.len() > max_rewrite {
+        let decoded = ia_replay::decode_html(&raw_body, Some(&content_type));
+        let body = if decoded.len() > max_rewrite {
             let stream = ia_replay::rewrite_html_stream(
-                raw_body,
+                decoded.into_bytes(),
                 page_url,
                 capture.timestamp_14.clone(),
                 64 * 1024,
             );
             Body::from_stream(stream)
         } else {
-            let text = String::from_utf8_lossy(&raw_body);
-            let rewritten = ia_replay::rewrite_html(&text, &page_url, &capture.timestamp_14);
+            let rewritten = ia_replay::rewrite_html(&decoded, &page_url, &capture.timestamp_14);
             Body::from(rewritten)
         };
+        let content_type = utf8_content_type(&content_type);
         return payload_response(
             &app,
             &capture,
@@ -3623,14 +3683,17 @@ async fn web_replay(
             relation,
             &requested_timestamp,
             &content_type,
+            mode,
+            "/web/",
             REPLAY_CSP,
             body,
         );
     }
 
     if is_css {
-        let text = String::from_utf8_lossy(&payload.body);
+        let text = ia_replay::decode_css(&payload.body, Some(&content_type));
         let rewritten = ia_replay::rewrite_css(&text, &page_url, &capture.timestamp_14);
+        let content_type = utf8_content_type(&content_type);
         return payload_response(
             &app,
             &capture,
@@ -3638,6 +3701,8 @@ async fn web_replay(
             relation,
             &requested_timestamp,
             &content_type,
+            mode,
+            "/web/",
             "default-src 'none'",
             Body::from(rewritten),
         );
@@ -3651,6 +3716,8 @@ async fn web_replay(
         relation,
         &requested_timestamp,
         &content_type,
+        mode,
+        "/web/",
         "default-src 'none'",
         Body::from(body),
     )
@@ -3734,17 +3801,18 @@ async fn missing_asset_response(
                         );
                         return response;
                     }
+                    let rewrites_text = html || essence == "text/css";
                     let body = if html {
                         let page_url = Url::parse(&capture.original_url)
                             .unwrap_or_else(|_| Url::parse("http://invalid.local/").expect("url"));
-                        let text = String::from_utf8_lossy(&payload.body);
+                        let text = ia_replay::decode_html(&payload.body, Some(&content_type));
                         let rewritten =
                             ia_replay::rewrite_html(&text, &page_url, &capture.timestamp_14);
                         Body::from(rewritten)
                     } else if essence == "text/css" {
                         let page_url = Url::parse(&capture.original_url)
                             .unwrap_or_else(|_| Url::parse("http://invalid.local/").expect("url"));
-                        let text = String::from_utf8_lossy(&payload.body);
+                        let text = ia_replay::decode_css(&payload.body, Some(&content_type));
                         Body::from(ia_replay::rewrite_css(
                             &text,
                             &page_url,
@@ -3753,13 +3821,20 @@ async fn missing_asset_response(
                     } else {
                         Body::from(payload.body.clone())
                     };
+                    let response_type = if rewrites_text {
+                        utf8_content_type(&content_type)
+                    } else {
+                        content_type.clone()
+                    };
                     let mut response = payload_response(
                         app,
                         &capture,
                         &payload,
                         ia_replay::NearestRelation::Exact,
                         requested_timestamp,
-                        &content_type,
+                        &response_type,
+                        mode,
+                        "/web/",
                         REPLAY_CSP,
                         body,
                     );
@@ -3825,7 +3900,7 @@ async fn missing_asset_response(
                     let page_url = Url::parse(&capture.original_url)
                         .unwrap_or_else(|_| Url::parse("http://invalid.local/").expect("url"));
                     let body = if html {
-                        let text = String::from_utf8_lossy(&payload.body);
+                        let text = ia_replay::decode_html(&payload.body, Some(&content_type));
                         Body::from(ia_replay::rewrite_html(
                             &text,
                             &page_url,
@@ -3834,13 +3909,20 @@ async fn missing_asset_response(
                     } else {
                         Body::from(payload.body.clone())
                     };
+                    let response_type = if html {
+                        utf8_content_type(&content_type)
+                    } else {
+                        content_type.clone()
+                    };
                     let mut response = payload_response(
                         app,
                         &capture,
                         &payload,
                         ia_replay::NearestRelation::Exact,
                         requested_timestamp,
-                        &content_type,
+                        &response_type,
+                        mode,
+                        "/web/",
                         REPLAY_CSP,
                         body,
                     );
