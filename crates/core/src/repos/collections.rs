@@ -85,19 +85,21 @@ pub async fn create(
     name: &str,
     description: Option<&str>,
     parent_id: Option<&str>,
+    visibility: &str,
 ) -> Result<String> {
     let id = new_id();
     let now = now_ms();
     let result = crate::db::query(
         "INSERT INTO collections
              (id, parent_id, slug, name, description, visibility, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, 'public', ?, ?)",
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&id)
     .bind(parent_id)
     .bind(slug)
     .bind(name)
     .bind(description)
+    .bind(visibility)
     .bind(now)
     .bind(now)
     .execute(pool)
@@ -170,6 +172,26 @@ pub async fn get_by_slug(pool: &AnyPool, slug: &str) -> Result<Option<Collection
     .fetch_optional(pool)
     .await?;
     Ok(row)
+}
+
+/// Resolve a collection slug (preferred) or ULID to its record.
+pub async fn resolve(pool: &AnyPool, value: &str) -> Result<Option<CollectionRecord>> {
+    if let Some(found) = get_by_slug(pool, value).await? {
+        return Ok(Some(found));
+    }
+    get(pool, value).await
+}
+
+/// Resolve a slug or id among collections the caller may read.
+pub async fn resolve_visible(
+    pool: &AnyPool,
+    value: &str,
+    access: Access,
+) -> Result<Option<CollectionRecord>> {
+    if let Some(found) = get_visible_by_slug(pool, value, access).await? {
+        return Ok(Some(found));
+    }
+    get_visible(pool, value, access).await
 }
 
 pub async fn list(pool: &AnyPool) -> Result<Vec<CollectionRecord>> {

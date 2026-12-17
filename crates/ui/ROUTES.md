@@ -13,6 +13,7 @@ template with live data.
 | `/collections/{slug}` | `reader/collection.html` | `collections::{get_by_slug,ancestors,list_with_counts}`, `items::list_by_collection`, `items::count_by_origin_in_collection` |
 | `/tags/{tag}` | `reader/tag.html` | `tags::{get_by_name,item_count,co_occurring}`, filtered `items::list` |
 | `/upload` | `content/upload.html` | `collections::list_with_counts`, chunked `/api/v1/uploads` or streaming multipart fallback |
+| `/account` | `account/index.html` | `AuthService` session, `users::get/set_password`, own `api_tokens` list, `sessions::list_sessions`; `/account/password`, `/account/tokens*`, `/account/sessions/logout-others` mutate only the signed-in user. `/preferences` redirects here. |
 | any unmatched path | `reader/not_found.html` | requested path |
 
 ## API downloads
@@ -25,7 +26,6 @@ template with live data.
 
 ## Fixture-backed for now
 
-`/admin*`, `/git*`, `/torrents*`, `/web*`, `/ingest`, `/export` and
-`/preferences` render `fixtures/` until their repositories exist. `/web*`
-templates are shared with the future capture backend but currently use the
-fixture capture.
+`/admin*`, `/git*`, `/torrents*`, `/web*`, `/ingest` and `/export` render
+`fixtures/` until their repositories exist. `/web*` templates are shared with the
+future capture backend but currently use the fixture capture.

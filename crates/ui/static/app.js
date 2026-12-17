@@ -48,6 +48,24 @@
     if (message && !window.confirm(message)) e.preventDefault();
   });
 
+  // Slugs derive from their name field until the slug itself is edited.
+  document.querySelectorAll('input[data-slug-source]').forEach(function (slug) {
+    var source = document.getElementById(slug.getAttribute('data-slug-source'));
+    if (!source) return;
+    var touched = slug.value.length > 0;
+    slug.addEventListener('input', function () {
+      touched = slug.value.length > 0;
+    });
+    source.addEventListener('input', function () {
+      if (touched) return;
+      slug.value = source.value.toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-+/, '')
+        .slice(0, 64)
+        .replace(/-+$/, '');
+    });
+  });
+
   // Error pages: "Go back" returns to the form that failed when there is history.
   document.addEventListener('click', function (e) {
     var link = e.target && e.target.closest && e.target.closest('[data-history-back]');

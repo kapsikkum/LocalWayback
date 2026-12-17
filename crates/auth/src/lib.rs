@@ -20,13 +20,19 @@ pub use password::{
     HashedPassword, MIN_PASSWORD_LENGTH, hash_password, verify_dummy, verify_password,
 };
 pub use peer::PeerAddr;
-pub use principal::{AuthPrincipal, AuthVia, RequiredAccess, SINGLE_OPERATOR};
+pub use principal::{
+    AuthPrincipal, AuthVia, ItemEditError, RequiredAccess, SINGLE_OPERATOR, may_edit_item,
+    require_item_editor,
+};
 pub use service::{AuthError, AuthService, CreatedLogin};
 pub use session::{
-    CSRF_COOKIE, CreatedSession, SESSION_COOKIE, SessionUser, create_session, delete_session,
-    delete_session_by_id, delete_sessions_for_user,
+    CSRF_COOKIE, CreatedSession, SESSION_COOKIE, SessionSummary, SessionUser, create_session,
+    delete_other_sessions, delete_session, delete_session_by_id, delete_sessions_for_user,
+    list_sessions,
 };
-pub use token::{CreatedToken, TokenUser, create_token, revoke_token, token_hash};
+pub use token::{
+    CreatedToken, TokenUser, create_token, revoke_owned_token, revoke_token, token_hash,
+};
 pub use viewer::{Caller, Viewer};
 
 /// Result alias for authentication operations.
