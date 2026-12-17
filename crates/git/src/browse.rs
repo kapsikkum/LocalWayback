@@ -217,7 +217,7 @@ pub async fn commit_detail(binary: &Path, bare: &Path, rev: &str) -> Result<Comm
         return Err(GitError::InvalidReference(rev.to_string()));
     }
     if !bare.join("HEAD").exists() {
-        return Err(GitError::Provider(
+        return Err(GitError::NotFound(
             "repository mirror is not present".to_string(),
         ));
     }
@@ -276,7 +276,8 @@ pub async fn commit_detail(binary: &Path, bare: &Path, rev: &str) -> Result<Comm
         MAX_STDOUT_BYTES,
         GIT_TIMEOUT,
     )
-    .await?
+    .await
+    .unwrap_or_default()
     .trim()
     .to_string();
     Ok(CommitDetail {

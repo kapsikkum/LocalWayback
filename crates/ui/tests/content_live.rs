@@ -243,6 +243,8 @@ async fn live_git_routes_404_for_unknown_rows() {
     let (status, html) = get(state.clone(), "/git/github/acme/widgets/wiki/missing").await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert!(html.contains("Wiki page not archived"));
+    let (status, _) = get(state.clone(), "/git/github/acme/widgets/commits/deadbeef").await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "missing mirror is a 404");
     let (status, _) = get(state, "/git/github/acme/widgets/issues/999").await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
@@ -481,6 +483,24 @@ async fn raw_payload_routes_and_empty_issue_pull_lists() {
     );
 
     let repo_id = repo_id(&state).await;
+    localwayback_core::db::query("UPDATE git_repos SET upstream_url = ? WHERE id = ?")
+        .bind("https://user:tok@github.com/acme/widgets.git")
+        .bind(&repo_id)
+        .execute(&state.pool)
+        .await
+        .expect("repo upstream");
+    let (status, html) = get(state.clone(), "/git/github/acme/widgets/issues/7").await;
+    assert_eq!(status, StatusCode::OK, "{html}");
+    assert!(!html.contains("user:tok"), "{html}");
+    assert!(
+        html.contains("https://github.com/acme/widgets/issues/7"),
+        "{html}"
+    );
+    let (status, html) = get(state.clone(), "/git/github/acme/widgets").await;
+    assert_eq!(status, StatusCode::OK, "{html}");
+    assert!(!html.contains("user:tok"), "{html}");
+    assert!(html.contains("https://github.com/acme/widgets"), "{html}");
+
     let pull = ParsedThread {
         number: 3,
         external_id: Some("3".into()),

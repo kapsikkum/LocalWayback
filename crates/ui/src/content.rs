@@ -1126,17 +1126,44 @@ struct GitCommitsQuery {
 
 const COMMITS_PER_PAGE: i64 = 25;
 
+fn upstream_base_url(upstream_url: &str) -> Option<url::Url> {
+    let mut parsed = url::Url::parse(upstream_url.trim()).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return None;
+    }
+    let _ = parsed.set_username("");
+    let _ = parsed.set_password(None);
+    parsed.set_query(None);
+    parsed.set_fragment(None);
+    Some(parsed)
+}
+
+fn sanitized_upstream(upstream_url: &str) -> String {
+    match upstream_base_url(upstream_url) {
+        Some(parsed) => parsed
+            .as_str()
+            .trim_end_matches('/')
+            .trim_end_matches(".git")
+            .to_string(),
+        None => upstream_url
+            .trim()
+            .trim_end_matches('/')
+            .trim_end_matches(".git")
+            .to_string(),
+    }
+}
+
 fn upstream_pr_link(upstream_url: &str, number: i64) -> (String, String) {
-    let Ok(parsed) = url::Url::parse(upstream_url) else {
+    let Some(parsed) = upstream_base_url(upstream_url) else {
         return (String::new(), String::new());
     };
-    if !matches!(parsed.scheme(), "http" | "https") {
-        return (String::new(), String::new());
-    }
     let Some(host) = parsed.host_str().map(str::to_ascii_lowercase) else {
         return (String::new(), String::new());
     };
-    let base = upstream_url.trim_end_matches('/').trim_end_matches(".git");
+    let base = parsed
+        .as_str()
+        .trim_end_matches('/')
+        .trim_end_matches(".git");
     let (path, provider) = if host.contains("github") {
         (format!("pull/{number}"), "GitHub")
     } else if host.contains("gitlab") {
@@ -1864,7 +1891,7 @@ async fn git_repo_live(
         owner: record.owner.clone(),
         repo: record.name.clone(),
         description: record.description.clone().unwrap_or_default(),
-        upstream_url: record.upstream_url.clone(),
+        upstream_url: sanitized_upstream(&record.upstream_url),
         language: "Code".to_string(),
         licence: record
             .license
@@ -2071,7 +2098,7 @@ async fn git_issue_live(
             .unwrap_or_default(),
         upstream: format!(
             "{}/issues/{}",
-            record.upstream_url.trim_end_matches(".git"),
+            sanitized_upstream(&record.upstream_url),
             thread.number
         ),
         events: view_events,
@@ -2563,7 +2590,7 @@ async fn git_discussion_live(
         snapshot_time: fmt_ms(Some(thread.snapshot_at), HHMM),
         upstream: format!(
             "{}/discussions/{}",
-            record.upstream_url.trim_end_matches(".git"),
+            sanitized_upstream(&record.upstream_url),
             thread.number
         ),
         events: view_events,
@@ -2631,7 +2658,7 @@ async fn git_wiki_live(
         title: thread.title,
         body: markdown_html(thread.body_md.as_deref().unwrap_or_default()),
         snapshot: fmt_ms(Some(thread.snapshot_at), MINUTE),
-        wiki_url: localwayback_git::wiki_upstream_url(&record.upstream_url),
+        wiki_url: localwayback_git::wiki_upstream_url(&sanitized_upstream(&record.upstream_url)),
         page_count: u32::try_from(pages.len()).unwrap_or(0),
         pages,
     };
@@ -5085,4 +5112,35 @@ struct NotFoundTmpl {
     nav: &'static str,
     heading: &'static str,
     detail: &'static str,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn upstream_links_strip_credentials() {
+        let upstream = "https://user:tok@github.com/o/r.git";
+        assert_eq!(
+            upstream_pr_link(upstream, 7),
+            (
+                "https://github.com/o/r/pull/7".to_string(),
+                "Original on GitHub".to_string()
+            )
+        );
+        assert_eq!(sanitized_upstream(upstream), "https://github.com/o/r");
+        assert!(!sanitized_upstream(upstream).contains("tok"));
+        assert_eq!(
+            upstream_pr_link("https://gitlab.com/o/r.git", 2).0,
+            "https://gitlab.com/o/r/-/merge_requests/2"
+        );
+        assert_eq!(
+            upstream_pr_link("https://gitea.example/o/r", 3).0,
+            "https://gitea.example/o/r/pulls/3"
+        );
+        assert_eq!(
+            upstream_pr_link("git@github.com:o/r.git", 4),
+            (String::new(), String::new())
+        );
+    }
 }
