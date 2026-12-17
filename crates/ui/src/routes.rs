@@ -43,6 +43,7 @@ pub struct SearchQuery {
 struct IndexPage {
     theme: &'static str,
     nav: &'static str,
+    is_admin: bool,
     stats: view::Stats,
     recent: Vec<ItemView>,
     collections: Vec<view::CollectionView>,
@@ -167,6 +168,7 @@ fn internal(err: impl std::fmt::Display) -> Response {
 async fn index(
     State(state): State<Arc<AppState>>,
     Viewer(access): Viewer,
+    principal: Option<Extension<AuthPrincipal>>,
     headers: HeaderMap,
     Query(query): Query<ThemeQuery>,
 ) -> Response {
@@ -243,9 +245,13 @@ async fn index(
     });
     collections.truncate(6);
 
+    let is_admin = principal
+        .map(|Extension(principal)| principal.is_admin())
+        .unwrap_or(!state.auth_enabled);
     render(IndexPage {
         theme: theme::resolve(&headers, query.theme.as_deref()),
         nav: "browse",
+        is_admin,
         stats: view::Stats {
             items: view::format_count(item_count),
             captures: view::format_count(capture_count),

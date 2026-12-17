@@ -20,10 +20,6 @@
       <div class="input-wrap lg grow"><svg class="i"><use href="#i-search"/></svg><input class="input input-lg" type="search" name="q" placeholder="Search titles, descriptions, tags and collections" aria-label="Search the archive"></div>
       <button class="btn btn-primary btn-lg" type="submit">Search</button>
     </form>
-    <div class="row-wrap t-sm t-2">
-      <span>Browse by origin</span>
-      {% for origin in origins %}<a class="chip" href="/search?origin={{ origin.key }}"><span class="ns">origin:</span>{{ origin.label }} <span class="mono dim">{{ origin.count_label }}</span></a>{% endfor %}
-    </div>
   </div>
 </section>
 
@@ -88,7 +84,7 @@
   </section>
 
   <section class="panel">
-    <div class="panel-h"><h2><svg class="i"><use href="#i-hard-drive"/></svg>Held on</h2><a class="t-xs" href="/admin">Storage</a></div>
+    <div class="panel-h"><h2><svg class="i"><use href="#i-hard-drive"/></svg>Held on</h2>{% if is_admin %}<a class="t-xs" href="/admin">Storage</a>{% endif %}</div>
     <div class="panel-b stack-sm t-sm">
       {% for tier in tiers %}
       <div class="spread"><span class="tier">{{ tier.role }} · {{ tier.name }}</span><span class="t-2">{{ tier.count_label }} present</span></div>
