@@ -38,6 +38,34 @@
       </dl>
     </div>
   </section>
+
+  {% if detail.can_curate %}
+  <section class="panel" id="manage-collection" aria-label="Manage collection">
+    <div class="panel-h"><h2><svg class="i"><use href="#i-edit"/></svg>Edit collection</h2></div>
+    <div class="panel-b stack">
+      <form method="post" action="/collections/{{ detail.collection.slug }}/edit" class="stack">
+        <label class="field"><span class="label-t">Name</span><input class="input" name="name" required maxlength="256" value="{{ detail.collection.name }}"></label>
+        <label class="field"><span class="label-t">Description</span><textarea class="textarea" name="description" rows="3">{{ detail.collection.description }}</textarea></label>
+        <div class="row"><button class="btn" type="submit"><svg class="i"><use href="#i-check"/></svg>Save changes</button></div>
+      </form>
+      <form method="post" action="/collections/{{ detail.collection.slug }}/visibility" class="stack">
+        <label class="field"><span class="label-t">Visibility</span>
+          <select class="select" name="visibility" aria-label="Visibility for {{ detail.collection.name }}">
+            <option value="public"{% if detail.visibility == "public" %} selected{% endif %}>public</option>
+            <option value="unlisted"{% if detail.visibility == "unlisted" %} selected{% endif %}>unlisted</option>
+            <option value="private"{% if detail.visibility == "private" %} selected{% endif %}>private</option>
+          </select>
+        </label>
+        <div class="row"><button class="btn" type="submit">Save visibility</button></div>
+      </form>
+      <form method="post" action="/collections/{{ detail.collection.slug }}/delete" class="stack" data-confirm="Delete this collection? Items are not deleted; the collection must already be empty.">
+        <p class="t-xs t-3">Deleting removes the collection only. It is refused while the collection still contains items or child collections; items themselves are never deleted.</p>
+        <label class="check"><input type="checkbox" name="confirm" value="yes" required> I understand: delete this collection</label>
+        <div class="row"><button class="btn btn-danger" type="submit"><svg class="i"><use href="#i-x"/></svg>Delete collection</button></div>
+      </form>
+    </div>
+  </section>
+  {% endif %}
 </aside>
 
 <div class="stack-lg">

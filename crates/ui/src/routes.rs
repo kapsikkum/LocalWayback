@@ -10,7 +10,9 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 use localwayback_app::AppState;
-use localwayback_auth::{AuthPrincipal, Viewer};
+use localwayback_auth::{AuthPrincipal, Caller, RequiredAccess, Viewer};
+use localwayback_core::Access;
+use localwayback_core::domain::Visibility;
 use localwayback_core::repos::{blobs, collections, items, replicas, saved_searches, tags};
 use localwayback_core::search::{self, SearchFilter};
 use localwayback_export::{ExportFormat, ExportScope, ExportService};
@@ -87,6 +89,7 @@ struct CollectionsPage {
     collections: Vec<view::CollectionView>,
     recent: Vec<ItemView>,
     total: String,
+    can_write: bool,
 }
 
 #[derive(Template)]
@@ -124,8 +127,21 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/search/saved/{id}/feed", post(create_saved_feed))
         .route("/search/saved/{id}/feed/revoke", post(revoke_saved_feed))
         .route("/items/{id}", get(item))
-        .route("/collections", get(collections_page))
+        .route("/items/{id}/edit", post(edit_item))
+        .route("/items/{id}/delete", post(delete_item))
+        .route("/items/{id}/pin", post(pin_item))
+        .route("/items/{id}/unpin", post(unpin_item))
+        .route(
+            "/collections",
+            get(collections_page).post(create_collection),
+        )
         .route("/collections/{slug}", get(collection_page))
+        .route("/collections/{slug}/edit", post(edit_collection))
+        .route(
+            "/collections/{slug}/visibility",
+            post(set_collection_visibility),
+        )
+        .route("/collections/{slug}/delete", post(delete_collection))
         .route("/tags/{tag}", get(tag_page))
         .route("/export", get(export_page).post(create_export))
 }
@@ -162,6 +178,85 @@ fn internal(err: impl std::fmt::Display) -> Response {
         "the archive could not answer this request\n",
     )
         .into_response()
+}
+
+fn can_write(principal: &AuthPrincipal) -> bool {
+    principal.is_admin() || principal.allows(RequiredAccess::Write)
+}
+
+fn can_curate(principal: &AuthPrincipal) -> bool {
+    principal.is_admin() || principal.allows(RequiredAccess::Curate)
+}
+
+fn may_edit_item(principal: &AuthPrincipal, owner: Option<&str>) -> bool {
+    if can_curate(principal) {
+        return true;
+    }
+    if !principal.allows(RequiredAccess::Write) {
+        return false;
+    }
+    match (owner, principal.user_id.as_deref()) {
+        (Some(owner), Some(user)) => owner == user,
+        _ => false,
+    }
+}
+
+fn forbidden(headers: &HeaderMap) -> Response {
+    crate::auth::render_error(
+        headers,
+        StatusCode::FORBIDDEN,
+        "Forbidden",
+        "Your role or token scope does not allow this action.",
+    )
+}
+
+fn rejected(headers: &HeaderMap, detail: impl Into<String>) -> Response {
+    crate::auth::render_error(
+        headers,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "Invalid request",
+        detail,
+    )
+}
+
+fn core_error_response(headers: &HeaderMap, err: localwayback_core::CoreError) -> Response {
+    let (status, title, detail) = match err {
+        localwayback_core::CoreError::Conflict(message) => {
+            (StatusCode::CONFLICT, "Conflict", message)
+        }
+        localwayback_core::CoreError::InvalidInput(message) => {
+            (StatusCode::UNPROCESSABLE_ENTITY, "Invalid request", message)
+        }
+        localwayback_core::CoreError::NotFound(message) => {
+            (StatusCode::NOT_FOUND, "Not found", message)
+        }
+        other => {
+            tracing::error!(error = %other, "reader mutation failed");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Server error",
+                "The archive could not complete this request.".to_string(),
+            )
+        }
+    };
+    crate::auth::render_error(headers, status, title, detail)
+}
+
+async fn load_visible_item(
+    state: &AppState,
+    headers: &HeaderMap,
+    access: Access,
+    id: &str,
+) -> Result<items::ItemRecord, Response> {
+    let record = match items::get(&state.pool, id).await {
+        Ok(Some(record)) => record,
+        Ok(None) => return Err(not_found(headers, None, format!("/items/{id}"))),
+        Err(err) => return Err(core_error_response(headers, err)),
+    };
+    if record.deleted_at.is_some() || !access.can_read_state(&record) {
+        return Err(not_found(headers, None, format!("/items/{id}")));
+    }
+    Ok(record)
 }
 
 async fn index(
@@ -670,6 +765,7 @@ async fn revoke_saved_feed(
 async fn item(
     State(state): State<Arc<AppState>>,
     Viewer(access): Viewer,
+    Caller(principal): Caller,
     headers: HeaderMap,
     Path(id): Path<String>,
     Query(query): Query<ThemeQuery>,
@@ -691,6 +787,8 @@ async fn item(
         let deleted = record.deleted_at.is_some();
         let item_tags = tags::for_item(&state.pool, &id).await?;
         let item_collections = collections::for_item(&state.pool, &id).await?;
+        let all_collections = collections::list_visible(&state.pool, access).await?;
+        let owner = items::created_by(&state.pool, &id).await?;
         let checks = items::origin_checks(&state.pool, &id).await?;
         let blob_hash = record.primary_blob_hash.clone();
         let mut related = Vec::new();
@@ -721,6 +819,8 @@ async fn item(
             record,
             item_tags,
             item_collections,
+            all_collections,
+            owner,
             checks,
             related,
             replica_rows,
@@ -729,14 +829,46 @@ async fn item(
     }
     .await;
 
-    let (record, item_tags, item_collections, checks, related, replica_rows, sha256) = match result
-    {
+    let (
+        record,
+        item_tags,
+        item_collections,
+        all_collections,
+        owner,
+        checks,
+        related,
+        replica_rows,
+        sha256,
+    ) = match result {
         Ok(Some(values)) => values,
         Ok(None) => return not_found(&headers, query.theme.as_deref(), format!("/items/{id}")),
         Err(err) => return internal(err),
     };
 
     let deleted = record.deleted_at.is_some();
+    let can_curate = can_curate(&principal);
+    let can_edit = !deleted && may_edit_item(&principal, owner.as_deref());
+    let tags_input = item_tags
+        .iter()
+        .map(|tag| view::tag_name(&tag.namespace, &tag.value))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let collection_value = match item_collections.len() {
+        0 => String::new(),
+        1 => item_collections[0].slug.clone(),
+        _ => "__keep__".to_string(),
+    };
+    let mut collection_options: Vec<view::CollectionLink> = Vec::new();
+    if can_edit {
+        for collection in all_collections.iter().chain(item_collections.iter()) {
+            if !collection_options
+                .iter()
+                .any(|link| link.slug == collection.slug)
+            {
+                collection_options.push(view::collection_link(collection));
+            }
+        }
+    }
     let detail = view::ItemDetail {
         item: ItemView::from_record(&record),
         provenance_json: record.provenance_json.clone(),
@@ -771,6 +903,11 @@ async fn item(
         deleted,
         takedown_notice: record.takedown_notice.clone(),
         takedown_at: record.deleted_at.map(view::format_datetime),
+        can_edit,
+        can_curate,
+        tags_input,
+        collection_value,
+        collection_options,
     };
 
     render(ItemPage {
@@ -778,6 +915,286 @@ async fn item(
         nav: "browse",
         detail,
     })
+}
+
+#[derive(Deserialize)]
+struct EditItemForm {
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    description: Option<String>,
+    #[serde(default)]
+    tags: Option<String>,
+    #[serde(default)]
+    collection: Option<String>,
+}
+
+fn parse_tag_list(raw: &str) -> Vec<String> {
+    let mut tags: Vec<String> = raw
+        .split(',')
+        .map(str::trim)
+        .filter(|tag| !tag.is_empty())
+        .map(str::to_string)
+        .collect();
+    tags.sort();
+    tags.dedup();
+    tags
+}
+
+fn same_tag_set(left: &[String], right: &[String]) -> bool {
+    let mut left = left.to_vec();
+    let mut right = right.to_vec();
+    left.sort();
+    right.sort();
+    left.dedup();
+    right.dedup();
+    left == right
+}
+
+async fn edit_item(
+    State(state): State<Arc<AppState>>,
+    Viewer(access): Viewer,
+    Caller(principal): Caller,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Form(form): Form<EditItemForm>,
+) -> Response {
+    if !can_write(&principal) {
+        return forbidden(&headers);
+    }
+    if let Err(response) = load_visible_item(&state, &headers, access, &id).await {
+        return response;
+    }
+    let owner = match items::created_by(&state.pool, &id).await {
+        Ok(owner) => owner,
+        Err(err) => return core_error_response(&headers, err),
+    };
+    if !may_edit_item(&principal, owner.as_deref()) {
+        return forbidden(&headers);
+    }
+    let is_curator = can_curate(&principal);
+
+    let title_update = match form.title.as_deref() {
+        Some(title) => {
+            let trimmed = title.trim();
+            if trimmed.is_empty() || trimmed.chars().count() > 1024 {
+                return rejected(&headers, "title must be 1..=1024 characters");
+            }
+            Some(trimmed.to_string())
+        }
+        None => None,
+    };
+    if let Some(description) = form.description.as_deref()
+        && description.chars().count() > 65_536
+    {
+        return rejected(&headers, "description is too long");
+    }
+
+    let current_tags: Vec<String> = match tags::for_item(&state.pool, &id).await {
+        Ok(rows) => rows
+            .iter()
+            .map(|tag| view::tag_name(&tag.namespace, &tag.value))
+            .collect(),
+        Err(err) => return core_error_response(&headers, err),
+    };
+    let mut tag_change: Option<Vec<String>> = None;
+    if let Some(raw) = form.tags.as_deref() {
+        let requested = parse_tag_list(raw);
+        if requested.len() > 32 {
+            return rejected(&headers, "at most 32 tags are supported");
+        }
+        if !same_tag_set(&current_tags, &requested) {
+            if !is_curator {
+                return forbidden(&headers);
+            }
+            for tag in &requested {
+                if !tags::valid_tag(tag) {
+                    return rejected(
+                        &headers,
+                        format!("invalid tag {:?}", tag.chars().take(64).collect::<String>()),
+                    );
+                }
+            }
+            tag_change = Some(requested);
+        }
+    }
+
+    let current_collections = match collections::for_item(&state.pool, &id).await {
+        Ok(rows) => rows,
+        Err(err) => return core_error_response(&headers, err),
+    };
+    // `None` leaves membership unchanged; `Some(None)` clears it; `Some(Some(id))` selects one.
+    let mut collection_change: Option<Option<String>> = None;
+    if let Some(raw) = form.collection.as_deref() {
+        let raw = raw.trim();
+        if raw != "__keep__" {
+            let target = if raw.is_empty() {
+                None
+            } else {
+                let found = match collections::get_visible_by_slug(&state.pool, raw, access).await {
+                    Ok(found) => match found {
+                        Some(collection) => Some(collection),
+                        None => match collections::get_visible(&state.pool, raw, access).await {
+                            Ok(found) => found,
+                            Err(err) => return core_error_response(&headers, err),
+                        },
+                    },
+                    Err(err) => return core_error_response(&headers, err),
+                };
+                match found {
+                    Some(collection) => Some(collection),
+                    None => return rejected(&headers, "choose a collection that exists"),
+                }
+            };
+            let changed = match &target {
+                None => !current_collections.is_empty(),
+                Some(collection) => {
+                    !(current_collections.len() == 1 && current_collections[0].id == collection.id)
+                }
+            };
+            if changed {
+                if !is_curator {
+                    return forbidden(&headers);
+                }
+                collection_change = Some(target.map(|collection| collection.id));
+            }
+        }
+    }
+
+    if title_update.is_some() || form.description.is_some() {
+        let description = form.description.as_deref();
+        match items::update(&state.pool, &id, title_update.as_deref(), description, None).await {
+            Ok(Some(_)) => {}
+            Ok(None) => {
+                return not_found(&headers, None, format!("/items/{id}"));
+            }
+            Err(err) => return core_error_response(&headers, err),
+        }
+    }
+
+    if let Some(requested) = tag_change {
+        let current_set: std::collections::HashSet<&str> =
+            current_tags.iter().map(String::as_str).collect();
+        let requested_set: std::collections::HashSet<&str> =
+            requested.iter().map(String::as_str).collect();
+        for old in &current_tags {
+            if !requested_set.contains(old.as_str())
+                && let Err(err) = tags::untag_item(&state.pool, &id, old).await
+            {
+                return core_error_response(&headers, err);
+            }
+        }
+        for new in &requested {
+            if !current_set.contains(new.as_str())
+                && let Err(err) = tags::tag_item(&state.pool, &id, new).await
+            {
+                return core_error_response(&headers, err);
+            }
+        }
+        if let Err(err) = search::refresh_item(&state.pool, &id).await {
+            return core_error_response(&headers, err);
+        }
+    }
+
+    if let Some(target_id) = collection_change {
+        for current in &current_collections {
+            if target_id.as_deref() != Some(current.id.as_str())
+                && let Err(err) = collections::detach_item(&state.pool, &id, &current.id).await
+            {
+                return core_error_response(&headers, err);
+            }
+        }
+        if let Some(target) = target_id.as_deref()
+            && !current_collections
+                .iter()
+                .any(|current| current.id == target)
+            && let Err(err) = collections::attach_item(&state.pool, &id, target).await
+        {
+            return core_error_response(&headers, err);
+        }
+        if let Err(err) = search::refresh_item(&state.pool, &id).await {
+            return core_error_response(&headers, err);
+        }
+    }
+
+    Redirect::to(&format!("/items/{id}")).into_response()
+}
+
+#[derive(Deserialize)]
+struct ConfirmForm {
+    #[serde(default)]
+    confirm: Option<String>,
+}
+
+async fn delete_item(
+    State(state): State<Arc<AppState>>,
+    Viewer(access): Viewer,
+    Caller(principal): Caller,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Form(form): Form<ConfirmForm>,
+) -> Response {
+    if !can_write(&principal) {
+        return forbidden(&headers);
+    }
+    if let Err(response) = load_visible_item(&state, &headers, access, &id).await {
+        return response;
+    }
+    let owner = match items::created_by(&state.pool, &id).await {
+        Ok(owner) => owner,
+        Err(err) => return core_error_response(&headers, err),
+    };
+    if !may_edit_item(&principal, owner.as_deref()) {
+        return forbidden(&headers);
+    }
+    if form.confirm.as_deref() != Some("yes") {
+        return rejected(
+            &headers,
+            "Tick the confirmation checkbox to delete this item. The delete is a soft delete; stored bytes are retained.",
+        );
+    }
+    match items::soft_delete(&state.pool, &id).await {
+        Ok(()) => Redirect::to("/").into_response(),
+        Err(err) => core_error_response(&headers, err),
+    }
+}
+
+async fn pin_item(
+    State(state): State<Arc<AppState>>,
+    Viewer(access): Viewer,
+    Caller(principal): Caller,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    if !can_curate(&principal) {
+        return forbidden(&headers);
+    }
+    if let Err(response) = load_visible_item(&state, &headers, access, &id).await {
+        return response;
+    }
+    match items::set_pinned(&state.pool, &id, true).await {
+        Ok(()) => Redirect::to(&format!("/items/{id}")).into_response(),
+        Err(err) => core_error_response(&headers, err),
+    }
+}
+
+async fn unpin_item(
+    State(state): State<Arc<AppState>>,
+    Viewer(access): Viewer,
+    Caller(principal): Caller,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    if !can_curate(&principal) {
+        return forbidden(&headers);
+    }
+    if let Err(response) = load_visible_item(&state, &headers, access, &id).await {
+        return response;
+    }
+    match items::set_pinned(&state.pool, &id, false).await {
+        Ok(()) => Redirect::to(&format!("/items/{id}")).into_response(),
+        Err(err) => core_error_response(&headers, err),
+    }
 }
 
 #[derive(serde::Deserialize)]
@@ -1003,6 +1420,7 @@ async fn load_more_preview(
 async fn collections_page(
     State(state): State<Arc<AppState>>,
     Viewer(access): Viewer,
+    Caller(principal): Caller,
     headers: HeaderMap,
     Query(query): Query<ThemeQuery>,
 ) -> Response {
@@ -1043,12 +1461,225 @@ async fn collections_page(
         collections,
         recent: recent.items.iter().map(ItemView::from_record).collect(),
         total: view::format_count(total),
+        can_write: can_write(&principal),
     })
+}
+
+#[derive(Deserialize)]
+struct NewCollectionForm {
+    name: String,
+    #[serde(default)]
+    slug: Option<String>,
+    #[serde(default)]
+    description: Option<String>,
+    #[serde(default)]
+    visibility: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct EditCollectionForm {
+    name: String,
+    #[serde(default)]
+    description: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct CollectionVisibilityForm {
+    visibility: String,
+}
+
+fn slugify(name: &str) -> String {
+    let mut out = String::new();
+    let mut separator = false;
+    for ch in name.chars() {
+        if ch.is_ascii_alphanumeric() {
+            if separator && !out.is_empty() {
+                out.push('-');
+            }
+            separator = false;
+            out.push(ch.to_ascii_lowercase());
+        } else {
+            separator = true;
+        }
+    }
+    out.truncate(64);
+    while out.ends_with('-') {
+        out.pop();
+    }
+    out
+}
+
+fn parse_collection_visibility(value: Option<&str>) -> Result<String, &'static str> {
+    let value = value
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or("public");
+    value
+        .parse::<Visibility>()
+        .map(|visibility| visibility.as_str().to_string())
+        .map_err(|_| "visibility must be public, unlisted or private")
+}
+
+async fn find_collection(
+    state: &AppState,
+    key: &str,
+) -> Result<Option<collections::CollectionRecord>, localwayback_core::CoreError> {
+    if let Some(found) = collections::get_by_slug(&state.pool, key).await? {
+        return Ok(Some(found));
+    }
+    collections::get(&state.pool, key).await
+}
+
+async fn create_collection(
+    State(state): State<Arc<AppState>>,
+    Caller(principal): Caller,
+    headers: HeaderMap,
+    Form(form): Form<NewCollectionForm>,
+) -> Response {
+    if !can_write(&principal) {
+        return forbidden(&headers);
+    }
+    let name = form.name.trim();
+    if name.is_empty() || name.chars().count() > 256 {
+        return rejected(&headers, "name must be 1..=256 characters");
+    }
+    let slug = match form.slug.as_deref().map(str::trim) {
+        Some(value) if !value.is_empty() => value.to_string(),
+        _ => slugify(name),
+    };
+    if !collections::valid_slug(&slug) {
+        return rejected(
+            &headers,
+            "slug must be 1..=64 lower-case letters, digits or '-'; leave it blank to derive one from the name",
+        );
+    }
+    let visibility = match parse_collection_visibility(form.visibility.as_deref()) {
+        Ok(value) => value,
+        Err(message) => return rejected(&headers, message),
+    };
+    let description = form
+        .description
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let id = match collections::create(&state.pool, &slug, name, description, None).await {
+        Ok(id) => id,
+        Err(err) => return core_error_response(&headers, err),
+    };
+    if visibility != "public"
+        && let Err(err) =
+            collections::update(&state.pool, &id, None, None, None, None, Some(&visibility)).await
+    {
+        return core_error_response(&headers, err);
+    }
+    Redirect::to(&format!("/collections/{slug}")).into_response()
+}
+
+async fn edit_collection(
+    State(state): State<Arc<AppState>>,
+    Caller(principal): Caller,
+    headers: HeaderMap,
+    Path(slug): Path<String>,
+    Form(form): Form<EditCollectionForm>,
+) -> Response {
+    if !can_curate(&principal) {
+        return forbidden(&headers);
+    }
+    let found = match find_collection(&state, &slug).await {
+        Ok(Some(found)) => found,
+        Ok(None) => return not_found(&headers, None, format!("/collections/{slug}")),
+        Err(err) => return core_error_response(&headers, err),
+    };
+    let name = form.name.trim();
+    if name.is_empty() || name.chars().count() > 256 {
+        return rejected(&headers, "name must be 1..=256 characters");
+    }
+    let description = form.description.as_deref().map(str::trim);
+    match collections::update(
+        &state.pool,
+        &found.id,
+        Some(name),
+        description,
+        None,
+        None,
+        None,
+    )
+    .await
+    {
+        Ok(Some(_)) => Redirect::to(&format!("/collections/{}", found.slug)).into_response(),
+        Ok(None) => not_found(&headers, None, format!("/collections/{}", found.slug)),
+        Err(err) => core_error_response(&headers, err),
+    }
+}
+
+async fn set_collection_visibility(
+    State(state): State<Arc<AppState>>,
+    Caller(principal): Caller,
+    headers: HeaderMap,
+    Path(slug): Path<String>,
+    Form(form): Form<CollectionVisibilityForm>,
+) -> Response {
+    if !can_curate(&principal) {
+        return forbidden(&headers);
+    }
+    let found = match find_collection(&state, &slug).await {
+        Ok(Some(found)) => found,
+        Ok(None) => return not_found(&headers, None, format!("/collections/{slug}")),
+        Err(err) => return core_error_response(&headers, err),
+    };
+    let visibility = match parse_collection_visibility(Some(&form.visibility)) {
+        Ok(value) => value,
+        Err(message) => return rejected(&headers, message),
+    };
+    match collections::update(
+        &state.pool,
+        &found.id,
+        None,
+        None,
+        None,
+        None,
+        Some(&visibility),
+    )
+    .await
+    {
+        Ok(Some(_)) => Redirect::to(&format!("/collections/{}", found.slug)).into_response(),
+        Ok(None) => not_found(&headers, None, format!("/collections/{}", found.slug)),
+        Err(err) => core_error_response(&headers, err),
+    }
+}
+
+async fn delete_collection(
+    State(state): State<Arc<AppState>>,
+    Caller(principal): Caller,
+    headers: HeaderMap,
+    Path(slug): Path<String>,
+    Form(form): Form<ConfirmForm>,
+) -> Response {
+    if !can_curate(&principal) {
+        return forbidden(&headers);
+    }
+    let found = match find_collection(&state, &slug).await {
+        Ok(Some(found)) => found,
+        Ok(None) => return not_found(&headers, None, format!("/collections/{slug}")),
+        Err(err) => return core_error_response(&headers, err),
+    };
+    if form.confirm.as_deref() != Some("yes") {
+        return rejected(
+            &headers,
+            "Tick the confirmation checkbox to delete this collection. Only the collection is removed; items are never deleted, and the collection must have no items or child collections.",
+        );
+    }
+    match collections::delete(&state.pool, &found.id).await {
+        Ok(true) => Redirect::to("/collections").into_response(),
+        Ok(false) => not_found(&headers, None, format!("/collections/{}", found.slug)),
+        Err(err) => core_error_response(&headers, err),
+    }
 }
 
 async fn collection_page(
     State(state): State<Arc<AppState>>,
     Viewer(access): Viewer,
+    Caller(principal): Caller,
     headers: HeaderMap,
     Path(slug): Path<String>,
     Query(query): Query<ThemeQuery>,
@@ -1127,6 +1758,7 @@ async fn collection_page(
         item_count_label: view::format_count(count),
         total_bytes: view::format_bytes(bytes),
         visibility: found.visibility.clone(),
+        can_curate: can_curate(&principal),
     };
 
     render(CollectionPage {

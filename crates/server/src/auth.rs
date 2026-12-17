@@ -337,20 +337,37 @@ fn need_for(path: &str, method: &Method) -> Need {
 fn needs_curator(path: &str, method: &Method) -> bool {
     // PATCH and DELETE of one item are open to uploaders; the handler checks
     // that the caller created the item unless they are a curator or admin.
-    if let Some(rest) = path.strip_prefix("/api/v1/items/")
-        && !rest.is_empty()
-        && !rest.contains('/')
-        && matches!(*method, Method::PATCH | Method::DELETE)
-    {
-        return false;
+    if let Some(rest) = path.strip_prefix("/api/v1/items/") {
+        if !rest.is_empty()
+            && !rest.contains('/')
+            && matches!(*method, Method::PATCH | Method::DELETE)
+        {
+            return false;
+        }
+        return !rest.is_empty();
     }
-    let Some(rest) = path.strip_prefix("/api/v1/items/") else {
-        return path
-            .strip_prefix("/api/v1/collections/")
-            .is_some_and(|rest| !rest.is_empty())
-            && matches!(*method, Method::PATCH | Method::DELETE);
-    };
-    !rest.is_empty()
+    if let Some(rest) = path.strip_prefix("/api/v1/collections/") {
+        return !rest.is_empty() && matches!(*method, Method::PATCH | Method::DELETE);
+    }
+    // Reader UI collection edits, visibility changes and deletion mirror the
+    // collection API: curators and admins only. Creating a collection stays a
+    // writer action and is handled by the default Write rule.
+    if path.starts_with("/collections/")
+        && matches!(*method, Method::POST | Method::PATCH | Method::DELETE)
+    {
+        return true;
+    }
+    // Reader UI item pin/unpin mirror the curator-only API routes. Item edit
+    // and delete stay uploader actions here because the handler checks owner.
+    if let Some(rest) = path.strip_prefix("/items/") {
+        if matches!(*method, Method::PATCH | Method::DELETE) {
+            return false;
+        }
+        if *method == Method::POST {
+            return rest.ends_with("/pin") || rest.ends_with("/unpin");
+        }
+    }
+    false
 }
 
 fn status_title(status: StatusCode) -> &'static str {
@@ -696,6 +713,22 @@ mod tests {
             Need::Curate
         );
         assert_eq!(need_for("/api/v1/uploads/u1", &Method::PATCH), Need::Write);
+
+        // Reader UI forms mirror the API: collection edits/deletes and item
+        // pinning need a curator; collection creation and item edit/delete
+        // stay writer actions (handlers enforce ownership/curation).
+        assert_eq!(need_for("/collections", &Method::POST), Need::Write);
+        for path in [
+            "/collections/photos/edit",
+            "/collections/photos/visibility",
+            "/collections/photos/delete",
+            "/items/01ABC/pin",
+            "/items/01ABC/unpin",
+        ] {
+            assert_eq!(need_for(path, &Method::POST), Need::Curate, "{path}");
+        }
+        assert_eq!(need_for("/items/01ABC/edit", &Method::POST), Need::Write);
+        assert_eq!(need_for("/items/01ABC/delete", &Method::POST), Need::Write);
     }
 
     #[test]
