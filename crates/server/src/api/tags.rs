@@ -11,6 +11,7 @@ use serde_json::json;
 use localwayback_auth::Viewer;
 use localwayback_core::repos::tags::{self, TagCount};
 use localwayback_core::search;
+use localwayback_core::validation::validate_tag_count;
 
 use crate::AppState;
 use crate::api::{ApiError, ApiResult, require_item, tag_strings};
@@ -79,8 +80,8 @@ pub async fn attach(
     if requested.is_empty() {
         return Err(ApiError::bad_request("no tags supplied"));
     }
-    if requested.len() > 32 {
-        return Err(ApiError::bad_request("at most 32 tags per request"));
+    if let Err(message) = validate_tag_count(requested.len()) {
+        return Err(ApiError::bad_request(message));
     }
     for tag in &requested {
         if !tags::valid_tag(tag) {

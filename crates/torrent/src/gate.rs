@@ -148,8 +148,8 @@ pub async fn warn_if_unacknowledged(pool: &AnyPool, config: &Config) {
         Ok(Some(_)) => {}
         Ok(None) => tracing::warn!(
             "torrents.enabled = true but schema_meta has no torrents.acknowledged_at; \
-             torrent support remains OFF. Review the warning at /setup/torrents and run \
-             `localwayback setup torrents --accept-risk` (or POST /setup/torrents)."
+             torrent support remains OFF. Review the warning at /torrents/setup and run \
+             `localwayback setup torrents --accept-risk` (or POST /torrents/setup)."
         ),
         Err(err) => tracing::warn!(
             error = %err,

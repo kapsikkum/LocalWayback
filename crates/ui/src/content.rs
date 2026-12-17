@@ -1,9 +1,7 @@
 //! Content shard: git browsing, ingest and upload.
 //!
-//! `router()` is the whole shard. It owns `ContentState` (fixtures today, plus
-//! the app state needed for the torrent consent gate) and every handler.
-
-use crate::fixtures::content as fixture_data;
+//! `router_with_state()` is the whole shard. It owns `ContentState` (the live
+//! application state) and every handler.
 
 use std::sync::Arc;
 
@@ -44,7 +42,6 @@ use serde::Serialize;
 
 use pulldown_cmark::{Options as MdOptions, Parser as MdParser, html as md_html};
 
-use fixture_data::{ContentState as Fixtures, GitRepo, Issue, Pull, Releases, Wiki};
 use localwayback_ia::{
     CdxRequest, IaClient, IaError, IaService, ItemRequest, replay as ia_replay, repo as ia_repo,
     url_key_variants,
@@ -64,27 +61,16 @@ pub fn asset(name: &str) -> Option<rust_embed::EmbeddedFile> {
 }
 
 pub struct ContentState {
-    data: Fixtures,
-    app: Option<Arc<AppState>>,
+    app: Arc<AppState>,
 }
 
 impl ContentState {
-    fn fixtures() -> Self {
-        Self {
-            data: fixture_data::state(),
-            app: None,
-        }
-    }
-
     fn live(app: Arc<AppState>) -> Self {
-        Self {
-            data: fixture_data::state(),
-            app: Some(app),
-        }
+        Self { app }
     }
 
-    fn app(&self) -> Option<&Arc<AppState>> {
-        self.app.as_ref()
+    fn app(&self) -> &Arc<AppState> {
+        &self.app
     }
 }
 
@@ -113,21 +99,9 @@ const REPLAY_CSP: &str = "sandbox allow-forms allow-same-origin allow-popups; \
      default-src 'none'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; \
      font-src 'self' data:; media-src 'self' data:; frame-src 'self'; frame-ancestors 'self'";
 
-/// Build the content router (fixtures only; used by the shard tests).
-pub fn router() -> Router {
-    build(None)
-}
-
 /// Build the content router with the real application state.
 pub fn router_with_state(app: Arc<AppState>) -> Router {
-    build(Some(app))
-}
-
-fn build(app: Option<Arc<AppState>>) -> Router {
-    let state = Arc::new(match app.clone() {
-        Some(ref app) => ContentState::live(app.clone()),
-        None => ContentState::fixtures(),
-    });
+    let state = Arc::new(ContentState::live(app.clone()));
     // Replay responses own their CSP: the outer frame and the inner archived
     // document need different policies, so they are layered separately.
     let content = Router::new()
@@ -209,11 +183,7 @@ fn build(app: Option<Arc<AppState>>) -> Router {
             header::REFERRER_POLICY,
             HeaderValue::from_static("same-origin"),
         ));
-    let router = match app {
-        Some(app) => router.layer(Extension(app)),
-        None => router,
-    };
-    router.with_state(state)
+    router.layer(Extension(app)).with_state(state)
 }
 
 fn render<T: Template>(t: T) -> Response {
@@ -241,16 +211,9 @@ fn not_found(theme: &'static str, heading: &'static str, detail: &'static str) -
     res
 }
 
-fn matches_repo(state: &ContentState, source: &str, owner: &str, repo: &str) -> bool {
-    source == state.data.repo.source
-        && owner == state.data.repo.owner
-        && repo == state.data.repo.repo
-}
-
 // ------------------------------------------------------------ live git views
 //
-// These owned structs mirror the fixture shapes field-for-field so the same
-// templates render both sources.
+// Owned view structs consumed by the shared templates.
 
 #[derive(Serialize)]
 struct LiveLabel {
@@ -849,9 +812,8 @@ async fn git_index(
     Query(query): Query<GitIndexQuery>,
 ) -> Response {
     let mut rows = Vec::new();
-    if let Some(app) = state.app()
-        && let Ok(repos) = git_store::list_repos(&app.pool).await
-    {
+    let app = state.app();
+    if let Ok(repos) = git_store::list_repos(&app.pool).await {
         let sync_states = git_store::latest_sync_states(&app.pool)
             .await
             .unwrap_or_default();
@@ -907,7 +869,7 @@ async fn git_index(
             });
         }
     }
-    let queue_available = state.app().is_some_and(|app| app.jobs.is_some());
+    let queue_available = state.app().jobs.is_some();
     render(GitIndexTmpl {
         theme,
         nav: "git",
@@ -1194,155 +1156,91 @@ async fn git_commits(
     Query(query): Query<GitCommitsQuery>,
 ) -> Response {
     let requested_page = query.page.unwrap_or(1).max(1);
-    if let Some(app) = state.app() {
-        let Some((_, record)) = find_repo(&state, &source, &owner, &repo).await else {
-            return not_found(
-                theme,
-                "Repository not archived",
-                "There is no snapshot for this repository in the archive.",
-            );
-        };
-        let snapshots = git_store::snapshots(&app.pool, &record.id)
-            .await
-            .unwrap_or_default();
-        let head = snapshots
-            .first()
-            .map(|snapshot| snapshot.head_sha.clone())
-            .or(record.last_commit_sha.clone())
-            .unwrap_or_default();
-        let bare = app.data_dir.join("git").join(format!("{}.git", record.id));
-        let (mut commits, total) = if head.is_empty() {
-            (Vec::new(), 0u32)
-        } else {
-            let total = browse::overview(&app.config.git.binary, &bare, &head)
-                .await
-                .map(|data| data.commit_count)
-                .unwrap_or(0);
-            let skip = (requested_page - 1)
-                .saturating_mul(COMMITS_PER_PAGE)
-                .clamp(0, i64::from(u32::MAX)) as u32;
-            let rows = browse::commit_log(
-                &app.config.git.binary,
-                &bare,
-                &head,
-                skip,
-                COMMITS_PER_PAGE as u32,
-            )
-            .await
-            .unwrap_or_default();
-            let commits = rows
-                .into_iter()
-                .map(|commit| GitCommitRowView {
-                    sha: short_sha(&commit.sha),
-                    href: format!(
-                        "/git/{}/{}/{}/commits/{}",
-                        record.source_name, record.owner, record.name, commit.sha
-                    ),
-                    message: commit.message,
-                    by: commit.author,
-                    date: commit.date,
-                })
-                .collect();
-            (commits, total)
-        };
-        let total_pages = if total == 0 {
-            0
-        } else {
-            (i64::from(total) + COMMITS_PER_PAGE - 1) / COMMITS_PER_PAGE
-        };
-        let page = if total_pages > 0 {
-            requested_page.min(total_pages)
-        } else {
-            1
-        };
-        if page != requested_page && total_pages > 0 {
-            // Keep the last page's rows when a stale page number is requested.
-            let skip = (page - 1).saturating_mul(COMMITS_PER_PAGE) as u32;
-            let rows = browse::commit_log(
-                &app.config.git.binary,
-                &bare,
-                &head,
-                skip,
-                COMMITS_PER_PAGE as u32,
-            )
-            .await
-            .unwrap_or_default();
-            commits = rows
-                .into_iter()
-                .map(|commit| GitCommitRowView {
-                    sha: short_sha(&commit.sha),
-                    href: format!(
-                        "/git/{}/{}/{}/commits/{}",
-                        record.source_name, record.owner, record.name, commit.sha
-                    ),
-                    message: commit.message,
-                    by: commit.author,
-                    date: commit.date,
-                })
-                .collect();
-        }
-        let root = format!(
-            "/git/{}/{}/{}/commits",
-            record.source_name, record.owner, record.name
-        );
-        let view = GitCommitsView {
-            source: record.source_name,
-            owner: record.owner,
-            repo: record.name,
-            commits,
-            total,
-            page,
-            pages: total_pages,
-            previous_href: if page > 1 {
-                format!("{root}?page={}", page - 1)
-            } else {
-                String::new()
-            },
-            next_href: if page < total_pages {
-                format!("{root}?page={}", page + 1)
-            } else {
-                String::new()
-            },
-        };
-        return render(LiveCommitsTmpl {
-            theme,
-            nav: "git",
-            commits: &view,
-        });
-    }
-    if !matches_repo(&state, &source, &owner, &repo) {
+    let app = state.app();
+    let Some((_, record)) = find_repo(&state, &source, &owner, &repo).await else {
         return not_found(
             theme,
             "Repository not archived",
             "There is no snapshot for this repository in the archive.",
         );
-    }
-    let repo = &state.data.repo;
-    let commits: Vec<GitCommitRowView> = repo
-        .commits
-        .iter()
+    };
+    let snapshots = git_store::snapshots(&app.pool, &record.id)
+        .await
+        .unwrap_or_default();
+    let head = snapshots
+        .first()
+        .map(|snapshot| snapshot.head_sha.clone())
+        .or(record.last_commit_sha.clone())
+        .unwrap_or_default();
+    let bare = app.data_dir.join("git").join(format!("{}.git", record.id));
+    let total = if head.is_empty() {
+        0u32
+    } else {
+        browse::overview(&app.config.git.binary, &bare, &head)
+            .await
+            .map(|data| data.commit_count)
+            .unwrap_or(0)
+    };
+    let total_pages = if total == 0 {
+        0
+    } else {
+        (i64::from(total) + COMMITS_PER_PAGE - 1) / COMMITS_PER_PAGE
+    };
+    let page = if total_pages > 0 {
+        requested_page.min(total_pages)
+    } else {
+        1
+    };
+    let commits = if head.is_empty() || total_pages == 0 {
+        Vec::new()
+    } else {
+        let skip = (page - 1)
+            .saturating_mul(COMMITS_PER_PAGE)
+            .clamp(0, i64::from(u32::MAX)) as u32;
+        browse::commit_log(
+            &app.config.git.binary,
+            &bare,
+            &head,
+            skip,
+            COMMITS_PER_PAGE as u32,
+        )
+        .await
+        .unwrap_or_default()
+        .into_iter()
         .map(|commit| GitCommitRowView {
-            sha: commit.sha.to_string(),
+            sha: short_sha(&commit.sha),
             href: format!(
                 "/git/{}/{}/{}/commits/{}",
-                repo.source, repo.owner, repo.repo, commit.sha
+                record.source_name, record.owner, record.name, commit.sha
             ),
-            message: commit.message.to_string(),
-            by: commit.by.to_string(),
-            date: commit.date.to_string(),
+            message: commit.message,
+            by: commit.author,
+            date: commit.date,
         })
-        .collect();
-    let total = commits.len() as u32;
+        .collect()
+    };
+    let root = format!(
+        "/git/{}/{}/{}/commits",
+        record.source_name, record.owner, record.name
+    );
     let view = GitCommitsView {
-        source: repo.source.to_string(),
-        owner: repo.owner.to_string(),
-        repo: repo.repo.to_string(),
+        source: record.source_name,
+        owner: record.owner,
+        repo: record.name,
         commits,
         total,
-        page: 1,
-        pages: if total == 0 { 0 } else { 1 },
-        previous_href: String::new(),
-        next_href: String::new(),
+        page,
+        pages: total_pages,
+        previous_href: if page > 1 {
+            format!("{root}?page={}", page - 1)
+        } else {
+            String::new()
+        },
+        next_href: if page < total_pages {
+            format!("{root}?page={}", page + 1)
+        } else {
+            String::new()
+        },
     };
     render(LiveCommitsTmpl {
         theme,
@@ -1356,80 +1254,44 @@ async fn git_commit(
     Extension(Theme(theme)): Extension<Theme>,
     Path((source, owner, repo, sha)): Path<(String, String, String, String)>,
 ) -> Response {
-    if let Some(app) = state.app() {
-        let Some((_, record)) = find_repo(&state, &source, &owner, &repo).await else {
-            return not_found(
-                theme,
-                "Repository not archived",
-                "There is no snapshot for this repository in the archive.",
-            );
-        };
-        let bare = app.data_dir.join("git").join(format!("{}.git", record.id));
-        let detail = match browse::commit_detail(&app.config.git.binary, &bare, &sha).await {
-            Ok(detail) => detail,
-            Err(localwayback_git::GitError::InvalidReference(_))
-            | Err(localwayback_git::GitError::NotFound(_)) => {
-                return not_found(
-                    theme,
-                    "Commit not archived",
-                    "That commit is not in the mirrored repository.",
-                );
-            }
-            Err(err) => {
-                tracing::error!(error = %err, repo = record.id, sha, "git commit read failed");
-                return (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "Commit could not be read from the archived mirror.\n",
-                )
-                    .into_response();
-            }
-        };
-        let view = GitCommitDetailView {
-            source: record.source_name,
-            owner: record.owner,
-            repo: record.name,
-            sha: detail.sha,
-            message: detail.message,
-            author: detail.author,
-            date: detail.date,
-            body: detail.body,
-            stat: detail.stat,
-        };
-        return render(LiveCommitTmpl {
-            theme,
-            nav: "git",
-            commit: &view,
-        });
-    }
-    if !matches_repo(&state, &source, &owner, &repo) {
+    let app = state.app();
+    let Some((_, record)) = find_repo(&state, &source, &owner, &repo).await else {
         return not_found(
             theme,
             "Repository not archived",
             "There is no snapshot for this repository in the archive.",
         );
-    }
-    let repo = &state.data.repo;
-    let Some(commit) = repo
-        .commits
-        .iter()
-        .find(|commit| commit.sha.starts_with(&sha) || sha.starts_with(commit.sha))
-    else {
-        return not_found(
-            theme,
-            "Commit not archived",
-            "That commit is not in the mirrored repository.",
-        );
+    };
+    let bare = app.data_dir.join("git").join(format!("{}.git", record.id));
+    let detail = match browse::commit_detail(&app.config.git.binary, &bare, &sha).await {
+        Ok(detail) => detail,
+        Err(localwayback_git::GitError::InvalidReference(_))
+        | Err(localwayback_git::GitError::NotFound(_)) => {
+            return not_found(
+                theme,
+                "Commit not archived",
+                "That commit is not in the mirrored repository.",
+            );
+        }
+        Err(err) => {
+            tracing::error!(error = %err, repo = record.id, sha, "git commit read failed");
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Commit could not be read from the archived mirror.\n",
+            )
+                .into_response();
+        }
     };
     let view = GitCommitDetailView {
-        source: repo.source.to_string(),
-        owner: repo.owner.to_string(),
-        repo: repo.repo.to_string(),
-        sha: commit.sha.to_string(),
-        message: commit.message.to_string(),
-        author: commit.by.to_string(),
-        date: commit.date.to_string(),
-        body: String::new(),
-        stat: String::new(),
+        source: record.source_name,
+        owner: record.owner,
+        repo: record.name,
+        sha: detail.sha,
+        message: detail.message,
+        author: detail.author,
+        date: detail.date,
+        body: detail.body,
+        stat: detail.stat,
     };
     render(LiveCommitTmpl {
         theme,
@@ -1461,82 +1323,24 @@ async fn git_threads_page(
     } else {
         "issue"
     };
-    if let Some(app) = state.app() {
-        let Some((_, record)) = find_repo(state, source, owner, repo).await else {
-            return not_found(
-                theme,
-                "Repository not archived",
-                "There is no snapshot for this repository in the archive.",
-            );
-        };
-        let items = git_store::threads(&app.pool, &record.id, kind)
-            .await
-            .unwrap_or_default()
-            .into_iter()
-            .map(|thread| live_thread_row(&record, thread))
-            .collect();
-        let view = GitThreadListView {
-            source: record.source_name,
-            owner: record.owner,
-            repo: record.name,
-            heading: heading.to_string(),
-            singular: singular.to_string(),
-            items,
-        };
-        return render(LiveThreadsTmpl {
-            theme,
-            nav: "git",
-            list: &view,
-        });
-    }
-    if !matches_repo(state, source, owner, repo) {
+    let app = state.app();
+    let Some((_, record)) = find_repo(state, source, owner, repo).await else {
         return not_found(
             theme,
             "Repository not archived",
             "There is no snapshot for this repository in the archive.",
         );
-    }
-    let repo = &state.data.repo;
-    let items = repo
-        .threads
-        .iter()
-        .filter(|thread| {
-            if pull_request {
-                thread.kind == "merged" || thread.by_line.starts_with("pull request")
-            } else {
-                !thread.by_line.starts_with("pull request")
-            }
-        })
-        .map(|thread| LiveThreadRow {
-            kind: thread.kind.to_string(),
-            title: thread.title.to_string(),
-            number: thread.number.to_string(),
-            labels: thread
-                .labels
-                .iter()
-                .map(|label| LiveLabel {
-                    text: label.text.to_string(),
-                    dot: label.dot.to_string(),
-                })
-                .collect(),
-            by_line: thread.by_line.to_string(),
-            state_kind: thread.state_kind.to_string(),
-            state_label: thread.state_label.to_string(),
-            comments: thread.comments,
-            updated: thread.updated.to_string(),
-            selected: false,
-            gone: thread.gone,
-            href: if thread.href.starts_with('/') {
-                thread.href.to_string()
-            } else {
-                String::new()
-            },
-        })
+    };
+    let items = git_store::threads(&app.pool, &record.id, kind)
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .map(|thread| live_thread_row(&record, thread))
         .collect();
     let view = GitThreadListView {
-        source: repo.source.to_string(),
-        owner: repo.owner.to_string(),
-        repo: repo.repo.to_string(),
+        source: record.source_name,
+        owner: record.owner,
+        repo: record.name,
         heading: heading.to_string(),
         singular: singular.to_string(),
         items,
@@ -1820,7 +1624,7 @@ async fn find_repo(
     owner: &str,
     repo: &str,
 ) -> Option<(Arc<AppState>, localwayback_git::GitRepoRecord)> {
-    let app = state.app()?.clone();
+    let app = state.app().clone();
     let source = git_store::source_by_name(&app.pool, source).await.ok()??;
     let record = git_store::repo_by_path(&app.pool, &source.id, owner, repo)
         .await
@@ -2912,42 +2716,12 @@ async fn git_attachment(
 
 // ---------------------------------------------------------------- git screens
 
-#[derive(Template)]
-#[template(path = "content/git_repo.html")]
-struct GitRepoTmpl<'a> {
-    theme: &'static str,
-    nav: &'static str,
-    repo: &'a GitRepo,
-}
-
 async fn git_repo(
     State(state): State<Arc<ContentState>>,
     Extension(Theme(theme)): Extension<Theme>,
     Path((source, owner, repo)): Path<(String, String, String)>,
 ) -> Response {
-    if state.app().is_some() {
-        return git_repo_live(&state, theme, &source, &owner, &repo).await;
-    }
-    if !matches_repo(&state, &source, &owner, &repo) {
-        return not_found(
-            theme,
-            "Repository not archived",
-            "There is no snapshot for this repository in the archive.",
-        );
-    }
-    render(GitRepoTmpl {
-        theme,
-        nav: "git",
-        repo: &state.data.repo,
-    })
-}
-
-#[derive(Template)]
-#[template(path = "content/git_issue.html")]
-struct IssueTmpl<'a> {
-    theme: &'static str,
-    nav: &'static str,
-    issue: &'a Issue,
+    git_repo_live(&state, theme, &source, &owner, &repo).await
 }
 
 async fn git_issue(
@@ -2955,36 +2729,7 @@ async fn git_issue(
     Extension(Theme(theme)): Extension<Theme>,
     Path((source, owner, repo, number)): Path<(String, String, String, String)>,
 ) -> Response {
-    if state.app().is_some() {
-        return git_issue_live(&state, theme, &source, &owner, &repo, &number).await;
-    }
-    if !matches_repo(&state, &source, &owner, &repo) {
-        return not_found(
-            theme,
-            "Repository not archived",
-            "There is no snapshot for this repository in the archive.",
-        );
-    }
-    if number != state.data.issue.number.to_string() {
-        return not_found(
-            theme,
-            "Issue not archived",
-            "That issue number is not in this snapshot.",
-        );
-    }
-    render(IssueTmpl {
-        theme,
-        nav: "git",
-        issue: &state.data.issue,
-    })
-}
-
-#[derive(Template)]
-#[template(path = "content/git_pr.html")]
-struct PullTmpl<'a> {
-    theme: &'static str,
-    nav: &'static str,
-    pull: &'a Pull,
+    git_issue_live(&state, theme, &source, &owner, &repo, &number).await
 }
 
 async fn git_pull(
@@ -2992,36 +2737,7 @@ async fn git_pull(
     Extension(Theme(theme)): Extension<Theme>,
     Path((source, owner, repo, number)): Path<(String, String, String, String)>,
 ) -> Response {
-    if state.app().is_some() {
-        return git_pull_live(&state, theme, &source, &owner, &repo, &number).await;
-    }
-    if !matches_repo(&state, &source, &owner, &repo) {
-        return not_found(
-            theme,
-            "Repository not archived",
-            "There is no snapshot for this repository in the archive.",
-        );
-    }
-    if number != state.data.pull.number.to_string() {
-        return not_found(
-            theme,
-            "Pull request not archived",
-            "That pull request number is not in this snapshot.",
-        );
-    }
-    render(PullTmpl {
-        theme,
-        nav: "git",
-        pull: &state.data.pull,
-    })
-}
-
-#[derive(Template)]
-#[template(path = "content/git_release.html")]
-struct ReleasesTmpl<'a> {
-    theme: &'static str,
-    nav: &'static str,
-    releases: &'a Releases,
+    git_pull_live(&state, theme, &source, &owner, &repo, &number).await
 }
 
 async fn git_releases(
@@ -3029,21 +2745,7 @@ async fn git_releases(
     Extension(Theme(theme)): Extension<Theme>,
     Path((source, owner, repo)): Path<(String, String, String)>,
 ) -> Response {
-    if state.app().is_some() {
-        return git_releases_live(&state, theme, &source, &owner, &repo).await;
-    }
-    if !matches_repo(&state, &source, &owner, &repo) {
-        return not_found(
-            theme,
-            "Repository not archived",
-            "There is no snapshot for this repository in the archive.",
-        );
-    }
-    render(ReleasesTmpl {
-        theme,
-        nav: "git",
-        releases: &state.data.releases,
-    })
+    git_releases_live(&state, theme, &source, &owner, &repo).await
 }
 
 async fn git_discussions(
@@ -3051,28 +2753,7 @@ async fn git_discussions(
     Extension(Theme(theme)): Extension<Theme>,
     Path((source, owner, repo)): Path<(String, String, String)>,
 ) -> Response {
-    if state.app().is_some() {
-        return git_discussions_live(&state, theme, &source, &owner, &repo).await;
-    }
-    if !matches_repo(&state, &source, &owner, &repo) {
-        return not_found(
-            theme,
-            "Repository not archived",
-            "There is no snapshot for this repository in the archive.",
-        );
-    }
-    let view = LiveDiscussions {
-        source,
-        owner,
-        repo,
-        items: Vec::new(),
-        note: "No discussions were archived for this repository.".to_string(),
-    };
-    render(LiveDiscussionsTmpl {
-        theme,
-        nav: "git",
-        discussions: &view,
-    })
+    git_discussions_live(&state, theme, &source, &owner, &repo).await
 }
 
 async fn git_discussion(
@@ -3080,22 +2761,7 @@ async fn git_discussion(
     Extension(Theme(theme)): Extension<Theme>,
     Path((source, owner, repo, number)): Path<(String, String, String, String)>,
 ) -> Response {
-    if state.app().is_some() {
-        return git_discussion_live(&state, theme, &source, &owner, &repo, &number).await;
-    }
-    not_found(
-        theme,
-        "Discussion not archived",
-        "That discussion number is not in this snapshot.",
-    )
-}
-
-#[derive(Template)]
-#[template(path = "content/git_wiki.html")]
-struct WikiTmpl<'a> {
-    theme: &'static str,
-    nav: &'static str,
-    wiki: &'a Wiki,
+    git_discussion_live(&state, theme, &source, &owner, &repo, &number).await
 }
 
 async fn git_wiki(
@@ -3103,28 +2769,7 @@ async fn git_wiki(
     Extension(Theme(theme)): Extension<Theme>,
     Path((source, owner, repo, page)): Path<(String, String, String, String)>,
 ) -> Response {
-    if state.app().is_some() {
-        return git_wiki_live(&state, theme, &source, &owner, &repo, &page).await;
-    }
-    if !matches_repo(&state, &source, &owner, &repo) {
-        return not_found(
-            theme,
-            "Repository not archived",
-            "There is no snapshot for this repository in the archive.",
-        );
-    }
-    if page != "installation" {
-        return not_found(
-            theme,
-            "Wiki page not archived",
-            "That wiki page is not in this snapshot.",
-        );
-    }
-    render(WikiTmpl {
-        theme,
-        nav: "git",
-        wiki: &state.data.wiki,
-    })
+    git_wiki_live(&state, theme, &source, &owner, &repo, &page).await
 }
 
 // ---------------------------------------------------------- export and ingest
@@ -5325,10 +4970,10 @@ async fn ingest_torrent_page(
     app: Option<Extension<Arc<AppState>>>,
 ) -> Response {
     let Some(Extension(app)) = app else {
-        return Redirect::to("/setup/torrents").into_response();
+        return Redirect::to("/torrents/setup").into_response();
     };
     if !torrents_enabled(Some(&app)).await {
-        return Redirect::to("/setup/torrents").into_response();
+        return Redirect::to("/torrents/setup").into_response();
     }
     torrent_page(theme, StatusCode::OK, String::new(), String::new(), None)
 }
@@ -5339,10 +4984,10 @@ async fn ingest_torrent_upload(
     mut multipart: Multipart,
 ) -> Response {
     let Some(Extension(app)) = app else {
-        return Redirect::to("/setup/torrents").into_response();
+        return Redirect::to("/torrents/setup").into_response();
     };
     if !torrents_enabled(Some(&app)).await {
-        return Redirect::to("/setup/torrents").into_response();
+        return Redirect::to("/torrents/setup").into_response();
     }
     let mut magnet = String::new();
     let mut identifier = String::new();

@@ -28,15 +28,14 @@ const ROUTES: &[&str] = &[
     "/admin/backups",
     "/admin/config",
     "/admin/logs",
-    "/admin/blobs",
-    "/admin/blobs/latest",
-    "/admin/crawl",
     "/admin/integrity",
-    "/admin/at-risk",
-    "/admin/notifications",
-    "/admin/torrents",
+    "/admin/integrity/blobs",
+    "/admin/integrity/blobs/latest",
+    "/admin/integrity/at-risk",
+    "/admin/integrity/notifications",
+    "/admin/crawl",
     "/admin/takedowns",
-    "/jobs",
+    "/admin/jobs",
 ];
 
 const CORE_HREFS: &[&str] = &[
@@ -276,6 +275,63 @@ async fn no_inline_script_or_style_anywhere() {
 }
 
 #[tokio::test]
+async fn admin_subnav_is_grouped_and_dropped_duplicates() {
+    let env = env().await;
+    let app = app(env.state.clone());
+    let (status, body, _) = get(&app, "/admin").await;
+    assert_eq!(status, StatusCode::OK);
+    let subnav = body
+        .split("<nav class=\"subnav\"")
+        .nth(1)
+        .and_then(|rest| rest.split("</nav>").next())
+        .expect("admin subnav");
+    for group in ["Monitor", "Sources", "Operations"] {
+        assert!(
+            subnav.contains(&format!(">{group}</div>")),
+            "missing group {group}"
+        );
+    }
+    for href in [
+        "/admin",
+        "/admin/integrity",
+        "/admin/jobs",
+        "/admin/logs",
+        "/admin/crawl",
+        "/torrents",
+        "/admin/users",
+        "/admin/takedowns",
+        "/admin/backups",
+        "/admin/audit",
+        "/admin/config",
+    ] {
+        assert!(
+            subnav.contains(&format!("href=\"{href}\"")),
+            "subnav missing {href}"
+        );
+    }
+    assert!(
+        !subnav.contains("href=\"/preferences\""),
+        "Preferences left the subnav"
+    );
+    assert!(
+        !subnav.contains("href=\"/admin/blobs\""),
+        "Blobs moved under Integrity"
+    );
+    assert!(
+        !subnav.contains("href=\"/admin/at-risk\""),
+        "At-risk moved under Integrity"
+    );
+    assert!(
+        !subnav.contains("href=\"/admin/notifications\""),
+        "Notifications moved under Integrity"
+    );
+    assert!(
+        !subnav.contains("href=\"/admin/torrents\""),
+        "Torrents moved to /torrents"
+    );
+}
+
+#[tokio::test]
 async fn audit_rows_are_escaped() {
     let env = env().await;
     localwayback_core::repos::audit::append(
@@ -301,7 +357,7 @@ async fn audit_rows_are_escaped() {
 async fn unknown_blob_hash_is_404_with_chrome() {
     let env = env().await;
     let app = app(env.state.clone());
-    let (status, body, _) = get(&app, "/admin/blobs/deadbeef").await;
+    let (status, body, _) = get(&app, "/admin/integrity/blobs/deadbeef").await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert!(body.contains("data-theme=\"light\""));
     assert!(body.contains("Skip to content"));
@@ -314,7 +370,7 @@ async fn blob_page_uses_real_identity_and_tier_names() {
     let env = env().await;
     let hash = seed_item(&env, b"hello blob", "hello.txt").await;
     let app = app(env.state.clone());
-    let (status, body, _) = get(&app, &format!("/admin/blobs/{}", &hash[..8])).await;
+    let (status, body, _) = get(&app, &format!("/admin/integrity/blobs/{}", &hash[..8])).await;
     assert_eq!(status, StatusCode::OK);
     assert!(body.contains(&hash), "full BLAKE3 identity is shown");
     assert!(body.contains("10 B"), "real byte size is shown");
@@ -354,7 +410,7 @@ async fn job_detail_retry_and_cancel_forms_work() {
         .expect("fail");
     let app = app(env.state.clone());
 
-    let (status, body, _) = get(&app, &format!("/jobs?job={id}")).await;
+    let (status, body, _) = get(&app, &format!("/admin/jobs?job={id}")).await;
     assert_eq!(status, StatusCode::OK);
     assert!(body.contains("preview_render"));
     assert!(body.contains(&id));
@@ -364,13 +420,13 @@ async fn job_detail_retry_and_cancel_forms_work() {
     let (status, headers) = post_form(
         &app,
         &format!("/admin/jobs/{id}/retry"),
-        &format!("next=%2Fjobs%3Fjob%3D{id}"),
+        &format!("next=%2Fadmin%2Fjobs%3Fjob%3D{id}"),
     )
     .await;
     assert_eq!(status, StatusCode::SEE_OTHER);
     assert_eq!(
         headers.get(header::LOCATION).and_then(|v| v.to_str().ok()),
-        Some(format!("/jobs?job={id}").as_str())
+        Some(format!("/admin/jobs?job={id}").as_str())
     );
     let row = env.queue.get(&id).await.expect("get").expect("job");
     assert_eq!(row.status, "queued");
@@ -383,7 +439,7 @@ async fn job_detail_retry_and_cancel_forms_work() {
     let (status, _) = post_form(
         &app,
         &format!("/admin/jobs/{second}/cancel"),
-        &format!("next=%2Fjobs%3Fjob%3D{second}"),
+        &format!("next=%2Fadmin%2Fjobs%3Fjob%3D{second}"),
     )
     .await;
     assert_eq!(status, StatusCode::SEE_OTHER);
@@ -500,13 +556,13 @@ async fn every_internal_href_is_routable() {
             let path = href.split(['?', '#']).next().unwrap_or(&href);
             let known = ROUTES.contains(&path)
                 || CORE_HREFS.contains(&path)
-                || path.starts_with("/admin/blobs/")
+                || path.starts_with("/admin/integrity/blobs/")
+                || path.starts_with("/admin/users/")
                 || path.starts_with("/admin/jobs/")
                 || path.starts_with("/items/")
                 || path.starts_with("/git/")
                 || path.starts_with("/web/")
                 || path.starts_with("/torrents/")
-                || path.starts_with("/setup/torrents")
                 || path == "/oai";
             assert!(known, "{route} links to unknown path {href}");
         }
@@ -570,6 +626,7 @@ async fn users_page_is_real_and_forms_create_tokens_and_set_visibility() {
     assert!(!body.contains("not implemented"));
     assert!(!body.contains("Phase 5"));
     assert!(!body.contains("No account data is shown"));
+    assert!(!body.contains("Collection visibility"));
 
     let (status, _) = post_form(
         &app,
@@ -584,12 +641,28 @@ async fn users_page_is_real_and_forms_create_tokens_and_set_visibility() {
             .fetch_one(&env.state.pool)
             .await
             .expect("created user");
-    let (status, body, _) = get(&app, &format!("/admin/users?user={id}")).await;
+    // Old selected-user URL redirects to the detail page.
+    let (status, _, headers) = get(&app, &format!("/admin/users?user={id}")).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert_eq!(
+        headers.get(header::LOCATION).and_then(|v| v.to_str().ok()),
+        Some(format!("/admin/users/{id}").as_str())
+    );
+    let (status, body, _) = get(&app, &format!("/admin/users/{id}")).await;
     assert_eq!(status, StatusCode::OK);
     assert!(body.contains("archivist"));
     assert!(body.contains("5.00 GiB"));
     assert!(body.contains("API tokens"));
+    assert!(body.contains("name=\"disabled\""), "single disable control");
+    assert!(!body.contains("/delete\""), "no duplicate Disable button");
+    assert!(!body.contains("Collection visibility"));
     assert!(!body.contains("No users exist yet."));
+
+    let (status, list, _) = get(&app, "/admin/users").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(list.contains(&format!("href=\"/admin/users/{id}\"")));
+    assert!(!list.contains("Collection visibility"));
+    assert!(!list.contains("API tokens</h2>"));
 
     let (status, body) = post_form_body(
         &app,
@@ -611,31 +684,101 @@ async fn users_page_is_real_and_forms_create_tokens_and_set_visibility() {
     let (status, _) = post_form(
         &app,
         &format!("/admin/users/{id}/tokens/{token_id}/delete"),
-        &format!("next=%2Fadmin%2Fusers%3Fuser%3D{id}%23tokens"),
+        &format!("next=%2Fadmin%2Fusers%2F{id}%23tokens"),
     )
     .await;
     assert_eq!(status, StatusCode::SEE_OTHER);
 
-    collections::create(&env.state.pool, "photos", "Photos", None, None)
+    collections::create(&env.state.pool, "photos", "Photos", None, None, "public")
         .await
         .expect("collection");
+    // The old collection-visibility and delete UI endpoints are gone; the
+    // collections page and the admin API own those operations now.
     let (status, _) = post_form(
         &app,
         "/admin/users/collections/photos",
-        "visibility=private&next=%2Fadmin%2Fusers%23visibility",
+        "visibility=private&next=%2Fadmin%2Fusers",
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = post_form(&app, &format!("/admin/users/{id}/delete"), "").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn old_admin_urls_redirect_to_new_locations() {
+    let env = env().await;
+    let app = app(env.state.clone());
+    let (status, _) = post_form(
+        &app,
+        "/admin/users",
+        "username=archivist&password=correct+horse+battery&role=admin&quota_gib=",
     )
     .await;
     assert_eq!(status, StatusCode::SEE_OTHER);
-    let record = collections::get_by_slug(&env.state.pool, "photos")
-        .await
-        .expect("read")
-        .expect("collection");
-    assert_eq!(record.visibility, "private");
-
-    let (status, body, _) = get(&app, "/admin/users").await;
-    assert_eq!(status, StatusCode::OK);
-    assert!(body.contains("Collection visibility"));
-    assert!(body.contains("private"));
+    let id: String =
+        localwayback_core::db::query_scalar("SELECT id FROM users WHERE username = 'archivist'")
+            .fetch_one(&env.state.pool)
+            .await
+            .expect("created user");
+    let hash = "a".repeat(64);
+    let too_long = format!("/admin/blobs/{}", "a".repeat(65));
+    for bad in [
+        "/admin/blobs/abc".to_string(),
+        "/admin/blobs/not-hex".to_string(),
+        too_long,
+    ] {
+        let (status, body, _) = get(&app, &bad).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{bad}: {body}");
+    }
+    for (old, new) in [
+        (
+            "/admin/blobs".to_string(),
+            "/admin/integrity/blobs".to_string(),
+        ),
+        (
+            "/admin/at-risk?format=flash".to_string(),
+            "/admin/integrity/at-risk?format=flash".to_string(),
+        ),
+        (
+            "/admin/notifications".to_string(),
+            "/admin/integrity/notifications".to_string(),
+        ),
+        ("/admin/torrents".to_string(), "/torrents/setup".to_string()),
+        (
+            "/jobs?status=failed".to_string(),
+            "/admin/jobs?status=failed".to_string(),
+        ),
+        (
+            "/admin/blobs/latest".to_string(),
+            "/admin/integrity/blobs/latest".to_string(),
+        ),
+        (
+            "/admin/blobs/deadbeef".to_string(),
+            "/admin/integrity/blobs/deadbeef".to_string(),
+        ),
+        (
+            format!("/admin/blobs/{hash}"),
+            format!("/admin/integrity/blobs/{hash}"),
+        ),
+    ] {
+        let (status, body, headers) = get(&app, &old).await;
+        assert!(
+            status.is_redirection(),
+            "{old} should redirect, got {status}"
+        );
+        assert_eq!(
+            headers.get(header::LOCATION).and_then(|v| v.to_str().ok()),
+            Some(new.as_str()),
+            "{old} -> {new}: {body}"
+        );
+    }
+    let (status, _, headers) = get(&app, &format!("/admin/users?user={id}")).await;
+    assert!(status.is_redirection());
+    assert_eq!(
+        headers.get(header::LOCATION).and_then(|v| v.to_str().ok()),
+        Some(format!("/admin/users/{id}").as_str())
+    );
 }
 
 #[tokio::test]
@@ -697,11 +840,20 @@ async fn integrity_page_gives_parity_its_own_panel_and_blob_page_has_no_stale_co
         between.contains("</section>"),
         "the at-risk panel closes before the parity panel opens"
     );
+    assert!(
+        body.contains("Blob inspector"),
+        "parity links to blob inspector"
+    );
+    let (_, overview, _) = get(&app, "/admin").await;
+    assert!(!overview.contains("action=\"/admin/integrity/scrub\""));
+    assert!(!overview.contains("action=\"/admin/integrity/doctor\""));
+    assert!(overview.contains("href=\"/admin/integrity\""));
+    assert!(!overview.contains("Replica problems</h2>"));
 
     let data = b"inspect me";
     seed_item(&env, data, "inspect.txt").await;
     let hash = blake3::hash(data).to_hex().to_string();
-    let (status, body, _) = get(&app, &format!("/admin/blobs/{hash}")).await;
+    let (status, body, _) = get(&app, &format!("/admin/integrity/blobs/{hash}")).await;
     assert_eq!(status, StatusCode::OK);
     assert!(!body.contains("Not implemented"));
     assert!(!body.contains("Phase 5"));
@@ -745,4 +897,44 @@ async fn crawl_seed_form_validates_and_rejects_cli_only_kinds() {
         );
         assert!(response.contains(needle), "{body}: {response}");
     }
+}
+
+#[tokio::test]
+async fn blob_inspector_creates_parity_and_integrity_keeps_raw_under_advanced() {
+    let env = env().await;
+    let mut config = (*env.state.config).clone();
+    config.parity.enabled = true;
+    // rebuild state with parity enabled
+    let data_dir = config.storage.data_dir.clone();
+    let ingest = IngestService::new(
+        env.state.pool.clone(),
+        env.state.router.clone(),
+        &data_dir,
+        config.uploads.clone(),
+    )
+    .expect("ingest");
+    let state = AppState::new(
+        env.state.pool.clone(),
+        env.state.router.clone(),
+        ingest,
+        Arc::new(config),
+        data_dir,
+        false,
+        Some(env.queue.clone()),
+        None,
+    );
+    let app_with_parity = router(state.clone()).merge(static_router());
+    let hash = seed_item(&env, b"parity me", "parity.txt").await;
+    let (status, body, _) = get(&app_with_parity, &format!("/admin/integrity/blobs/{hash}")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains("Create parity"));
+    assert!(body.contains(&format!("name=\"blob_hash\" value=\"{hash}\"")));
+    assert!(body.contains("action=\"/admin/integrity/parity\""));
+
+    let (status, body, _) = get(&app_with_parity, "/admin/integrity").await;
+    assert_eq!(status, StatusCode::OK);
+    let advanced = body.find("<details>").expect("advanced details");
+    let raw = body.find("id=\"parity-blob\"").expect("raw input");
+    assert!(advanced < raw, "raw blob input lives under Advanced");
+    assert!(body.contains("Create a parity set from the <a href=\"/admin/integrity/blobs\">"));
 }

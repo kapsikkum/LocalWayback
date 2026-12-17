@@ -15,8 +15,8 @@
 <section class="panel">
 <div class="panel-h"><h2><svg class="i"><use href="#i-filter"/></svg>Filter</h2><span class="t-xs t-3">{{ total_label }} jobs</span></div>
 <div class="panel-b stack">
-<div class="row-wrap"><a class="chip{% if status_filter == "" %} is-on{% endif %}" href="/jobs">All <span class="mono">{{ counts.all }}</span></a><a class="chip{% if status_filter == "running" %} is-on{% endif %}" href="/jobs?status=running">Running <span class="mono">{{ counts.running }}</span></a><a class="chip{% if status_filter == "queued" %} is-on{% endif %}" href="/jobs?status=queued">Waiting <span class="mono">{{ counts.waiting }}</span></a><a class="chip{% if status_filter == "failed" %} is-on{% endif %}" href="/jobs?status=failed">Failed <span class="mono">{{ counts.failed }}</span></a><a class="chip{% if status_filter == "succeeded" %} is-on{% endif %}" href="/jobs?status=succeeded">Done <span class="mono">{{ counts.done }}</span></a></div>
-<form class="grid-3" method="get" action="/jobs">
+<div class="row-wrap"><a class="chip{% if status_filter == "" %} is-on{% endif %}" href="/admin/jobs">All <span class="mono">{{ counts.all }}</span></a><a class="chip{% if status_filter == "running" %} is-on{% endif %}" href="/admin/jobs?status=running">Running <span class="mono">{{ counts.running }}</span></a><a class="chip{% if status_filter == "queued" %} is-on{% endif %}" href="/admin/jobs?status=queued">Waiting <span class="mono">{{ counts.waiting }}</span></a><a class="chip{% if status_filter == "failed" %} is-on{% endif %}" href="/admin/jobs?status=failed">Failed <span class="mono">{{ counts.failed }}</span></a><a class="chip{% if status_filter == "succeeded" %} is-on{% endif %}" href="/admin/jobs?status=succeeded">Done <span class="mono">{{ counts.done }}</span></a></div>
+<form class="grid-3" method="get" action="/admin/jobs">
 <div class="field"><label for="f-status">Status</label><select class="select" id="f-status" name="status"><option value=""{% if status_filter == "" %} selected{% endif %}>Any status</option><option value="queued"{% if status_filter == "queued" %} selected{% endif %}>queued</option><option value="running"{% if status_filter == "running" %} selected{% endif %}>running</option><option value="succeeded"{% if status_filter == "succeeded" %} selected{% endif %}>succeeded</option><option value="failed"{% if status_filter == "failed" %} selected{% endif %}>failed</option><option value="dead"{% if status_filter == "dead" %} selected{% endif %}>dead</option><option value="cancelled"{% if status_filter == "cancelled" %} selected{% endif %}>cancelled</option></select></div>
 <div class="field"><label for="f-kind">Kind</label><select class="select" id="f-kind" name="kind"><option value="">Any kind</option>{% for k in kinds %}<option value="{{ k }}"{% if kind_filter == k.as_str() %} selected{% endif %}>{{ k }}</option>{% endfor %}</select></div>
 <div class="field"><label for="f-submit">&nbsp;</label><button class="btn" id="f-submit" type="submit">Apply filters</button></div>
@@ -30,19 +30,19 @@
 <thead><tr><th>Job</th><th>Id</th><th>State</th><th class="w-prog">Progress</th><th class="num">Attempt</th><th class="num">Age</th></tr></thead>
 <tbody>
 {% for j in jobs %}
-<tr class="{% if j.bad %}is-bad {% endif %}{% if j.selected %}is-selected{% endif %}"><td class="mono"><a href="/jobs?job={{ j.id }}">{{ j.kind }}</a></td><td class="mono t-xs"><a href="/jobs?job={{ j.id }}">{{ j.id }}</a></td><td>{% call ui::status(j.status_class, j.status_label) %}</td><td>{% if j.has_pct %}<progress class="meter-ctl thin" value="{{ j.pct }}" max="100">{{ j.pct }}%</progress><span class="t-xs t-3 note-clip" title="{{ j.note }}">{{ j.note }}</span>{% else %}<span class="dim t-xs note-clip" title="{{ j.note }}">{{ j.note }}</span>{% endif %}</td><td class="num">{{ j.attempt }}</td><td class="num">{{ j.age }}</td></tr>
+<tr class="{% if j.bad %}is-bad {% endif %}{% if j.selected %}is-selected{% endif %}"><td class="mono"><a href="/admin/jobs?job={{ j.id }}">{{ j.kind }}</a></td><td class="mono t-xs"><a href="/admin/jobs?job={{ j.id }}">{{ j.id }}</a></td><td>{% call ui::status(j.status_class, j.status_label) %}</td><td>{% if j.has_pct %}<progress class="meter-ctl thin" value="{{ j.pct }}" max="100">{{ j.pct }}%</progress><span class="t-xs t-3 note-clip" title="{{ j.note }}">{{ j.note }}</span>{% else %}<span class="dim t-xs note-clip" title="{{ j.note }}">{{ j.note }}</span>{% endif %}</td><td class="num">{{ j.attempt }}</td><td class="num">{{ j.age }}</td></tr>
 {% endfor %}
 </tbody>
 </table>
 </div>
-<div class="panel-f">{% if jobs.is_empty() %}No jobs match this filter.{% else %}A job that exhausts its attempts moves to failed and stays until it is retried or cancelled.{% endif %}{% if let Some(cursor) = next_cursor %} <a href="/jobs?cursor={{ cursor }}">Older jobs</a>{% endif %}</div>
+<div class="panel-f">{% if jobs.is_empty() %}No jobs match this filter.{% else %}A job that exhausts its attempts moves to failed and stays until it is retried or cancelled.{% endif %}{% if let Some(cursor) = next_cursor %} <a href="/admin/jobs?cursor={{ cursor }}">Older jobs</a>{% endif %}</div>
 </section>
 
 <section class="panel" aria-labelledby="h-kinds">
 <div class="panel-h"><h2 id="h-kinds"><svg class="i"><use href="#i-pause"/></svg>Kind controls</h2><span class="t-xs t-3">pause sets concurrency to zero; resume restores the previous concurrency</span></div>
 <div class="panel-b stack-sm">
 {% for k in kinds %}
-<div class="spread list-row"><span class="mono">{{ k }}</span><span class="row"><form method="post" action="/admin/jobs/kinds/{{ k }}/pause"><input type="hidden" name="next" value="/jobs"><button class="btn btn-sm" type="submit">Pause</button></form><form method="post" action="/admin/jobs/kinds/{{ k }}/resume"><input type="hidden" name="next" value="/jobs"><button class="btn btn-sm" type="submit">Resume</button></form></span></div>
+<div class="spread list-row"><span class="mono">{{ k }}</span><span class="row"><form method="post" action="/admin/jobs/kinds/{{ k }}/pause"><input type="hidden" name="next" value="/admin/jobs"><button class="btn btn-sm" type="submit">Pause</button></form><form method="post" action="/admin/jobs/kinds/{{ k }}/resume"><input type="hidden" name="next" value="/admin/jobs"><button class="btn btn-sm" type="submit">Resume</button></form></span></div>
 {% endfor %}
 {% if kinds.is_empty() %}<p class="t-2">No job kinds have run yet.</p>{% endif %}
 </div>

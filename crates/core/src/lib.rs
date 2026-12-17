@@ -14,6 +14,7 @@ pub mod policy;
 pub mod repos;
 pub mod retention;
 pub mod search;
+pub mod validation;
 
 pub use access::Access;
 pub use error::{CoreError, Result};

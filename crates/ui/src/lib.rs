@@ -2,13 +2,12 @@
 //!
 //! Reader screens are driven by the real repositories through the shared
 //! `AppState`. Admin screens use `localwayback-admin`; content screens still
-//! render fixture data and are isolated in `content.rs` until their backends land.
+//! render live data through `AppState`.
 
 pub mod account;
 pub mod admin;
 pub mod auth;
 pub mod content;
-pub mod fixtures;
 pub mod routes;
 pub mod torrents;
 pub mod upload;
