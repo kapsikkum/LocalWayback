@@ -4,9 +4,11 @@
 use std::sync::Arc;
 
 use axum::body::Body;
-use axum::http::{Request, StatusCode, header};
+use axum::http::{HeaderMap, Request, StatusCode, header};
 use http_body_util::BodyExt;
 use localwayback_app::AppState;
+use localwayback_auth::{AuthPrincipal, AuthVia};
+use localwayback_core::domain::UserRole;
 use localwayback_ingest::IngestService;
 use localwayback_testing::test_env;
 use localwayback_torrent::{SourceSpec, TorrentService, gate};
@@ -134,8 +136,41 @@ async fn get_full(state: Arc<AppState>, path: &str) -> (StatusCode, String, axum
     )
 }
 
-async fn post_form(state: Arc<AppState>, path: &str, body: &str) -> StatusCode {
-    localwayback_ui::router(state)
+fn principal(name: &str, role: UserRole) -> AuthPrincipal {
+    AuthPrincipal {
+        authenticated: true,
+        user_id: Some(format!("{name}-id")),
+        name: name.to_string(),
+        role,
+        scopes: None,
+        via: AuthVia::Session,
+        csrf: None,
+    }
+}
+
+async fn get_as(
+    state: Arc<AppState>,
+    path: &str,
+    principal: AuthPrincipal,
+) -> (StatusCode, String) {
+    let mut request = Request::builder().uri(path).body(Body::empty()).unwrap();
+    request.extensions_mut().insert(principal);
+    let response = localwayback_ui::router(state)
+        .oneshot(request)
+        .await
+        .expect("response");
+    let status = response.status();
+    let body = response
+        .into_body()
+        .collect()
+        .await
+        .expect("body")
+        .to_bytes();
+    (status, String::from_utf8(body.to_vec()).expect("utf8"))
+}
+
+async fn post_form_full(state: Arc<AppState>, path: &str, body: &str) -> (StatusCode, HeaderMap) {
+    let response = localwayback_ui::router(state)
         .oneshot(
             Request::builder()
                 .method("POST")
@@ -144,6 +179,30 @@ async fn post_form(state: Arc<AppState>, path: &str, body: &str) -> StatusCode {
                 .body(Body::from(body.to_string()))
                 .unwrap(),
         )
+        .await
+        .expect("response");
+    (response.status(), response.headers().clone())
+}
+
+async fn post_form(state: Arc<AppState>, path: &str, body: &str) -> StatusCode {
+    post_form_full(state, path, body).await.0
+}
+
+async fn post_form_as(
+    state: Arc<AppState>,
+    path: &str,
+    body: &str,
+    principal: AuthPrincipal,
+) -> StatusCode {
+    let mut request = Request::builder()
+        .method("POST")
+        .uri(path)
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(Body::from(body.to_string()))
+        .unwrap();
+    request.extensions_mut().insert(principal);
+    localwayback_ui::router(state)
+        .oneshot(request)
         .await
         .expect("response")
         .status()
@@ -268,15 +327,17 @@ async fn setup_form_unlocks_enabled_config_and_dht_needs_its_own_ack() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(setup.matches("name=\"phrase\"").count(), 1);
     assert_eq!(setup.matches("type=\"checkbox\"").count(), 2);
-    // Old setup POST redirects to the merged page.
+    // Old setup POST redirects permanently to the merged page.
+    let (status, headers) = post_form_full(
+        state.clone(),
+        "/setup/torrents",
+        "accept=yes&phrase=I+understand",
+    )
+    .await;
+    assert_eq!(status, StatusCode::PERMANENT_REDIRECT);
     assert_eq!(
-        post_form(
-            state.clone(),
-            "/setup/torrents",
-            "accept=yes&phrase=I+understand",
-        )
-        .await,
-        StatusCode::SEE_OTHER
+        headers.get(header::LOCATION).and_then(|v| v.to_str().ok()),
+        Some("/torrents/setup")
     );
     let status = gate::status(&state.pool, &state.config)
         .await
@@ -334,10 +395,11 @@ async fn one_form_records_both_acknowledgements_with_one_phrase() {
         None,
     );
     assert_eq!(
-        post_form(
+        post_form_as(
             state.clone(),
             "/torrents/setup",
             "accept_torrents=yes&accept_dht=yes&phrase=I+understand",
+            principal("alice", UserRole::Admin),
         )
         .await,
         StatusCode::SEE_OTHER
@@ -347,11 +409,120 @@ async fn one_form_records_both_acknowledgements_with_one_phrase() {
         .expect("status");
     assert!(status.effective);
     assert!(status.dht_effective);
+    assert_eq!(status.acknowledged_by.as_deref(), Some("alice"));
+    assert_eq!(status.dht_acknowledged_by.as_deref(), Some("alice"));
     let (status, page) = get(state, "/torrents/setup").await;
     assert_eq!(status, StatusCode::OK);
     assert!(page.contains("Torrent acknowledged"));
     assert!(page.contains("DHT acknowledged"));
     assert!(!page.contains("name=\"phrase\""));
+}
+
+#[tokio::test]
+async fn legacy_setup_posts_are_permanent_redirects() {
+    let env = test_env().await;
+    let ingest = IngestService::new(
+        env.pool.clone(),
+        env.router.clone(),
+        &env.config.storage.data_dir,
+        env.config.uploads.clone(),
+    )
+    .expect("ingest");
+    let state = AppState::new(
+        env.pool.clone(),
+        env.router.clone(),
+        ingest,
+        Arc::new(env.config.clone()),
+        env.config.storage.data_dir.clone(),
+        false,
+        None,
+        None,
+    );
+    for path in ["/setup/torrents", "/setup/torrents/dht"] {
+        let (status, headers) =
+            post_form_full(state.clone(), path, "accept=yes&phrase=I+understand").await;
+        assert_eq!(status, StatusCode::PERMANENT_REDIRECT, "{path}");
+        assert_eq!(
+            headers.get(header::LOCATION).and_then(|v| v.to_str().ok()),
+            Some("/torrents/setup"),
+            "{path}"
+        );
+    }
+    let status = gate::status(&state.pool, &state.config)
+        .await
+        .expect("status");
+    assert!(!status.effective);
+    assert!(status.dht_acknowledged_at.is_none());
+}
+
+#[tokio::test]
+async fn setup_rejects_missing_phrase_and_dht_before_torrents() {
+    let mut env = test_env().await;
+    env.config.torrents.enabled = true;
+    env.config.torrents.dht_enabled = true;
+    let ingest = IngestService::new(
+        env.pool.clone(),
+        env.router.clone(),
+        &env.config.storage.data_dir,
+        env.config.uploads.clone(),
+    )
+    .expect("ingest");
+    let state = AppState::new(
+        env.pool.clone(),
+        env.router.clone(),
+        ingest,
+        Arc::new(env.config.clone()),
+        env.config.storage.data_dir.clone(),
+        false,
+        None,
+        None,
+    );
+    assert_eq!(
+        post_form(state.clone(), "/torrents/setup", "accept_torrents=yes").await,
+        StatusCode::BAD_REQUEST,
+        "missing phrase"
+    );
+    assert_eq!(
+        post_form(
+            state.clone(),
+            "/torrents/setup",
+            "accept_dht=yes&phrase=I+understand",
+        )
+        .await,
+        StatusCode::BAD_REQUEST,
+        "DHT before torrents"
+    );
+    let status = gate::status(&state.pool, &state.config)
+        .await
+        .expect("status");
+    assert!(status.acknowledged_at.is_none());
+    assert!(status.dht_acknowledged_at.is_none());
+}
+
+#[tokio::test]
+async fn viewer_sees_no_admin_torrent_panel_or_subnav() {
+    let (_dir, state, _hash) = app().await;
+    for path in ["/torrents", "/torrents/setup"] {
+        let (status, body) = get_as(state.clone(), path, principal("root", UserRole::Admin)).await;
+        assert_eq!(status, StatusCode::OK, "{path}");
+        assert!(body.contains("class=\"subnav\""), "{path}: admin subnav");
+        assert!(
+            body.contains("href=\"/torrents\" aria-current=\"page\""),
+            "{path}: Torrents active in admin subnav"
+        );
+        let (status, body) =
+            get_as(state.clone(), path, principal("viewer", UserRole::Viewer)).await;
+        assert_eq!(status, StatusCode::OK, "{path}");
+        assert!(!body.contains("class=\"subnav\""), "{path}: viewer subnav");
+        assert!(
+            !body.contains("admin-dht"),
+            "{path}: viewer admin DHT panel"
+        );
+        assert!(
+            !body.contains("Admin · DHT observation"),
+            "{path}: viewer DHT heading"
+        );
+    }
 }
 
 #[tokio::test]

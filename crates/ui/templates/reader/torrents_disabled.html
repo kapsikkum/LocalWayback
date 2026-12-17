@@ -1,6 +1,11 @@
 {% extends "base.html" %}
 {% block title %}Torrents disabled · LocalWayback{% endblock %}
 {% block content %}
+{% if show_admin %}
+<div class="cols-side">
+{% include "admin/_subnav.html" %}
+<div class="stack-lg">
+{% endif %}
 <nav class="crumbs" aria-label="Breadcrumb"><a href="/">Browse</a><span class="sep-dot"></span><span>Torrents</span></nav>
 <div class="page-head">
   <div>
@@ -15,4 +20,8 @@
     <div class="row-wrap"><a class="btn btn-primary" href="/torrents/setup">Open torrent setup</a><a class="btn" href="/">Back to the archive</a></div>
   </div>
 </section>
+{% if show_admin %}
+</div>
+</div>
+{% endif %}
 {% endblock %}

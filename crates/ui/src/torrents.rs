@@ -15,7 +15,7 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 use localwayback_app::AppState;
-use localwayback_auth::AuthPrincipal;
+use localwayback_auth::{AuthPrincipal, SINGLE_OPERATOR};
 use localwayback_core::repos::items;
 use localwayback_torrent::gate::{self, TorrentsStatus};
 use localwayback_torrent::model::{TorrentFacets, TorrentFilter, TorrentRecord};
@@ -81,6 +81,8 @@ struct TorrentsPage {
     theme: &'static str,
     nav: &'static str,
     active: &'static str,
+    tab: &'static str,
+    show_admin: bool,
     rows: Vec<TorrentRowView>,
     total_label: String,
     has_rows: bool,
@@ -97,6 +99,8 @@ struct TorrentsPage {
 struct TorrentPage {
     theme: &'static str,
     nav: &'static str,
+    active: &'static str,
+    show_admin: bool,
     t: TorrentView,
 }
 
@@ -105,6 +109,8 @@ struct TorrentPage {
 struct TorrentsDisabledPage {
     theme: &'static str,
     nav: &'static str,
+    active: &'static str,
+    show_admin: bool,
     path: String,
 }
 
@@ -114,6 +120,7 @@ struct SetupPage {
     theme: &'static str,
     nav: &'static str,
     active: &'static str,
+    tab: &'static str,
     status: TorrentsStatus,
     show_admin: bool,
     torrent_total: String,
@@ -255,13 +262,28 @@ struct SourceView {
     policy: String,
 }
 
+fn viewer_is_admin(principal: Option<Extension<AuthPrincipal>>, state: &AppState) -> bool {
+    principal
+        .map(|Extension(principal)| principal.is_admin())
+        .unwrap_or(!state.auth_enabled)
+}
+
+fn audit_actor(principal: Option<Extension<AuthPrincipal>>) -> String {
+    principal
+        .map(|Extension(principal)| principal.actor_name())
+        .filter(|actor| !actor.trim().is_empty() && actor != "anonymous")
+        .unwrap_or_else(|| SINGLE_OPERATOR.to_string())
+}
+
 async fn index(
     State(state): State<Arc<AppState>>,
+    principal: Option<Extension<AuthPrincipal>>,
     headers: HeaderMap,
     Query(query): Query<IndexQuery>,
 ) -> Response {
+    let show_admin = viewer_is_admin(principal, &state);
     if !gate::effective_torrents(&state.pool, &state.config).await {
-        return disabled(&headers, query.theme.as_deref(), "/torrents");
+        return disabled(&headers, query.theme.as_deref(), "/torrents", show_admin);
     }
     let filter = TorrentFilter {
         source: clean(query.source),
@@ -285,7 +307,9 @@ async fn index(
     render(TorrentsPage {
         theme: theme::resolve(&headers, query.theme.as_deref()),
         nav: "torrents",
-        active: "index",
+        active: "torrents",
+        tab: "index",
+        show_admin,
         has_rows: !rows.is_empty(),
         total_label: view::format_count(total),
         rows,
@@ -321,15 +345,18 @@ async fn index(
 
 async fn detail(
     State(state): State<Arc<AppState>>,
+    principal: Option<Extension<AuthPrincipal>>,
     headers: HeaderMap,
     Path(info_hash): Path<String>,
     Query(query): Query<DetailQuery>,
 ) -> Response {
+    let show_admin = viewer_is_admin(principal, &state);
     if !gate::effective_torrents(&state.pool, &state.config).await {
         return disabled(
             &headers,
             query.theme.as_deref(),
             &format!("/torrents/{info_hash}"),
+            show_admin,
         );
     }
     let result: localwayback_torrent::Result<_> = async {
@@ -365,6 +392,8 @@ async fn detail(
     render(TorrentPage {
         theme: theme::resolve(&headers, query.theme.as_deref()),
         nav: "torrents",
+        active: "torrents",
+        show_admin,
         t: detail_view(&detail, &item_links),
     })
 }
@@ -467,13 +496,12 @@ async fn setup(
         Ok(status) => status,
         Err(err) => return internal(err),
     };
-    let is_admin = principal
-        .map(|Extension(principal)| principal.is_admin())
-        .unwrap_or(!state.auth_enabled);
+    let is_admin = viewer_is_admin(principal, &state);
     let mut page = SetupPage {
         theme: theme::resolve(&headers, query.theme.as_deref()),
         nav: "torrents",
-        active: "setup",
+        active: "torrents",
+        tab: "setup",
         status,
         show_admin: is_admin,
         torrent_total: "0".to_string(),
@@ -547,13 +575,18 @@ async fn setup_redirect() -> Response {
 }
 
 async fn setup_post_redirect() -> Response {
-    Redirect::to("/torrents/setup").into_response()
+    Redirect::permanent("/torrents/setup").into_response()
 }
 
-async fn accept_setup(State(state): State<Arc<AppState>>, Form(form): Form<SetupForm>) -> Response {
+async fn accept_setup(
+    State(state): State<Arc<AppState>>,
+    principal: Option<Extension<AuthPrincipal>>,
+    Form(form): Form<SetupForm>,
+) -> Response {
     if !phrase_accepted(&form) {
         return (StatusCode::BAD_REQUEST, "You must type \"I understand\".\n").into_response();
     }
+    let actor = audit_actor(principal);
     let status = match gate::status(&state.pool, &state.config).await {
         Ok(status) => status,
         Err(err) => return internal(err),
@@ -580,13 +613,13 @@ async fn accept_setup(State(state): State<Arc<AppState>>, Form(form): Form<Setup
     }
     if want_torrents
         && status.acknowledged_at.is_none()
-        && let Err(err) = gate::acknowledge_torrents(&state.pool, "operator").await
+        && let Err(err) = gate::acknowledge_torrents(&state.pool, &actor).await
     {
         return (StatusCode::BAD_REQUEST, format!("{err}\n")).into_response();
     }
     if want_dht
         && status.dht_acknowledged_at.is_none()
-        && let Err(err) = gate::acknowledge_dht(&state.pool, "operator").await
+        && let Err(err) = gate::acknowledge_dht(&state.pool, &actor).await
     {
         return (StatusCode::CONFLICT, format!("{err}\n")).into_response();
     }
@@ -597,10 +630,17 @@ fn phrase_accepted(form: &SetupForm) -> bool {
     form.phrase.trim().eq_ignore_ascii_case("i understand")
 }
 
-fn disabled(headers: &HeaderMap, requested: Option<&str>, path: &str) -> Response {
+fn disabled(
+    headers: &HeaderMap,
+    requested: Option<&str>,
+    path: &str,
+    show_admin: bool,
+) -> Response {
     let page = TorrentsDisabledPage {
         theme: theme::resolve(headers, requested),
         nav: "torrents",
+        active: "torrents",
+        show_admin,
         path: path.to_string(),
     };
     // Honest 200: the route exists, it just explains that the feature is off.

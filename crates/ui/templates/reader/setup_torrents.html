@@ -1,6 +1,11 @@
 {% extends "base.html" %}
 {% block title %}Torrent setup · LocalWayback{% endblock %}
 {% block content %}
+{% if show_admin %}
+<div class="cols-side">
+{% include "admin/_subnav.html" %}
+<div class="stack-lg">
+{% endif %}
 <nav class="crumbs" aria-label="Breadcrumb"><a href="/">Browse</a><span class="sep-dot"></span><a href="/torrents">Torrents</a><span class="sep-dot"></span><span>Setup</span></nav>
 <div class="page-head">
   <div>
@@ -149,4 +154,8 @@
     </section>
   </aside>
 </div>
+{% if show_admin %}
+</div>
+</div>
+{% endif %}
 {% endblock %}
