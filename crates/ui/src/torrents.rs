@@ -9,16 +9,17 @@ use std::sync::Arc;
 use askama::Template;
 use axum::Router;
 use axum::body::Body;
-use axum::extract::{Form, Path, Query, State};
+use axum::extract::{Extension, Form, Path, Query, State};
 use axum::http::header::{CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_TYPE};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 use localwayback_app::AppState;
+use localwayback_auth::{AuthPrincipal, SINGLE_OPERATOR};
 use localwayback_core::repos::items;
 use localwayback_torrent::gate::{self, TorrentsStatus};
 use localwayback_torrent::model::{TorrentFacets, TorrentFilter, TorrentRecord};
-use localwayback_torrent::{DownloadPolicy, repo};
+use localwayback_torrent::{DownloadPolicy, dht, repo};
 use serde::Deserialize;
 use tokio::io::AsyncReadExt;
 
@@ -47,18 +48,31 @@ struct PolicyForm {
 
 #[derive(Debug, Deserialize)]
 struct SetupForm {
+    #[serde(default)]
     accept: Option<String>,
+    #[serde(default)]
+    accept_torrents: Option<String>,
+    #[serde(default)]
+    accept_dht: Option<String>,
+    #[serde(default)]
     phrase: String,
 }
 
 pub fn router() -> Router<Arc<AppState>> {
     Router::new()
         .route("/torrents", get(index))
+        .route("/torrents/setup", get(setup).post(accept_setup))
         .route("/torrents/{infohash}", get(detail))
         .route("/torrents/{infohash}/policy", post(set_policy))
         .route("/torrents/{infohash}/torrent", get(download))
-        .route("/setup/torrents", get(setup).post(accept_torrents))
-        .route("/setup/torrents/dht", post(accept_dht))
+        .route(
+            "/setup/torrents",
+            get(setup_redirect).post(setup_post_redirect),
+        )
+        .route(
+            "/setup/torrents/dht",
+            get(setup_redirect).post(setup_post_redirect),
+        )
 }
 
 #[derive(Template)]
@@ -66,6 +80,9 @@ pub fn router() -> Router<Arc<AppState>> {
 struct TorrentsPage {
     theme: &'static str,
     nav: &'static str,
+    active: &'static str,
+    tab: &'static str,
+    show_admin: bool,
     rows: Vec<TorrentRowView>,
     total_label: String,
     has_rows: bool,
@@ -82,6 +99,8 @@ struct TorrentsPage {
 struct TorrentPage {
     theme: &'static str,
     nav: &'static str,
+    active: &'static str,
+    show_admin: bool,
     t: TorrentView,
 }
 
@@ -90,6 +109,8 @@ struct TorrentPage {
 struct TorrentsDisabledPage {
     theme: &'static str,
     nav: &'static str,
+    active: &'static str,
+    show_admin: bool,
     path: String,
 }
 
@@ -98,7 +119,47 @@ struct TorrentsDisabledPage {
 struct SetupPage {
     theme: &'static str,
     nav: &'static str,
+    active: &'static str,
+    tab: &'static str,
     status: TorrentsStatus,
+    show_admin: bool,
+    torrent_total: String,
+    torrent_indexed: String,
+    torrent_bytes: String,
+    torrents_held: String,
+    dht: Option<DhtAdminView>,
+    dht_runs: Vec<DhtRunView>,
+    blocklist: Vec<DhtBlockView>,
+}
+
+struct DhtAdminView {
+    nodes: String,
+    stale_nodes: String,
+    discoveries: String,
+    pending: String,
+    fetched: String,
+    failed: String,
+    blocked: String,
+    skipped: String,
+    observations: String,
+    blocklist: String,
+    queue_depth: String,
+    last_run: String,
+}
+
+struct DhtRunView {
+    id: String,
+    started: String,
+    finished: String,
+    counters: String,
+    stopped: String,
+}
+
+struct DhtBlockView {
+    hash: String,
+    reason: String,
+    added: String,
+    source: String,
 }
 
 struct StatView {
@@ -201,13 +262,28 @@ struct SourceView {
     policy: String,
 }
 
+fn viewer_is_admin(principal: Option<Extension<AuthPrincipal>>, state: &AppState) -> bool {
+    principal
+        .map(|Extension(principal)| principal.is_admin())
+        .unwrap_or(!state.auth_enabled)
+}
+
+fn audit_actor(principal: Option<Extension<AuthPrincipal>>) -> String {
+    principal
+        .map(|Extension(principal)| principal.actor_name())
+        .filter(|actor| !actor.trim().is_empty() && actor != "anonymous")
+        .unwrap_or_else(|| SINGLE_OPERATOR.to_string())
+}
+
 async fn index(
     State(state): State<Arc<AppState>>,
+    principal: Option<Extension<AuthPrincipal>>,
     headers: HeaderMap,
     Query(query): Query<IndexQuery>,
 ) -> Response {
+    let show_admin = viewer_is_admin(principal, &state);
     if !gate::effective_torrents(&state.pool, &state.config).await {
-        return disabled(&headers, query.theme.as_deref(), "/torrents");
+        return disabled(&headers, query.theme.as_deref(), "/torrents", show_admin);
     }
     let filter = TorrentFilter {
         source: clean(query.source),
@@ -231,6 +307,9 @@ async fn index(
     render(TorrentsPage {
         theme: theme::resolve(&headers, query.theme.as_deref()),
         nav: "torrents",
+        active: "torrents",
+        tab: "index",
+        show_admin,
         has_rows: !rows.is_empty(),
         total_label: view::format_count(total),
         rows,
@@ -266,15 +345,18 @@ async fn index(
 
 async fn detail(
     State(state): State<Arc<AppState>>,
+    principal: Option<Extension<AuthPrincipal>>,
     headers: HeaderMap,
     Path(info_hash): Path<String>,
     Query(query): Query<DetailQuery>,
 ) -> Response {
+    let show_admin = viewer_is_admin(principal, &state);
     if !gate::effective_torrents(&state.pool, &state.config).await {
         return disabled(
             &headers,
             query.theme.as_deref(),
             &format!("/torrents/{info_hash}"),
+            show_admin,
         );
     }
     let result: localwayback_torrent::Result<_> = async {
@@ -310,6 +392,8 @@ async fn detail(
     render(TorrentPage {
         theme: theme::resolve(&headers, query.theme.as_deref()),
         nav: "torrents",
+        active: "torrents",
+        show_admin,
         t: detail_view(&detail, &item_links),
     })
 }
@@ -404,6 +488,7 @@ async fn download(State(state): State<Arc<AppState>>, Path(info_hash): Path<Stri
 
 async fn setup(
     State(state): State<Arc<AppState>>,
+    principal: Option<Extension<AuthPrincipal>>,
     headers: HeaderMap,
     Query(query): Query<DetailQuery>,
 ) -> Response {
@@ -411,52 +496,151 @@ async fn setup(
         Ok(status) => status,
         Err(err) => return internal(err),
     };
-    render(SetupPage {
+    let is_admin = viewer_is_admin(principal, &state);
+    let mut page = SetupPage {
         theme: theme::resolve(&headers, query.theme.as_deref()),
         nav: "torrents",
+        active: "torrents",
+        tab: "setup",
         status,
-    })
+        show_admin: is_admin,
+        torrent_total: "0".to_string(),
+        torrent_indexed: "0".to_string(),
+        torrent_bytes: "0 B".to_string(),
+        torrents_held: "0 B".to_string(),
+        dht: None,
+        dht_runs: Vec::new(),
+        blocklist: Vec::new(),
+    };
+    if is_admin && page.status.effective {
+        if let Ok(stats) = repo::stats(&state.pool).await {
+            page.torrent_total = view::format_count(stats.torrents);
+            page.torrent_indexed = view::format_count(stats.indexed);
+            page.torrent_bytes = view::format_bytes(stats.total_bytes);
+            page.torrents_held = view::format_bytes(stats.bytes_held);
+        }
+        if page.status.dht_effective {
+            if let Ok(summary) = dht::repo::summary(&state.pool).await {
+                page.dht = Some(DhtAdminView {
+                    nodes: view::format_count(summary.nodes),
+                    stale_nodes: view::format_count(summary.stale_nodes),
+                    discoveries: view::format_count(summary.discoveries),
+                    pending: view::format_count(summary.pending),
+                    fetched: view::format_count(summary.fetched),
+                    failed: view::format_count(summary.failed),
+                    blocked: view::format_count(summary.blocked),
+                    skipped: view::format_count(summary.skipped),
+                    observations: view::format_count(summary.observations),
+                    blocklist: view::format_count(summary.blocklist),
+                    queue_depth: view::format_count(summary.queue_depth),
+                    last_run: summary
+                        .last_run_at
+                        .map(view::format_datetime)
+                        .unwrap_or_else(|| "never".to_string()),
+                });
+            }
+            if let Ok(runs) = dht::repo::recent_runs(&state.pool, 10).await {
+                page.dht_runs = runs
+                    .iter()
+                    .map(|run| DhtRunView {
+                        id: run.id.clone(),
+                        started: view::format_datetime(run.started_at),
+                        finished: run
+                            .finished_at
+                            .map(view::format_datetime)
+                            .unwrap_or_else(|| "running".to_string()),
+                        counters: run.counters_json.clone().unwrap_or_default(),
+                        stopped: run.stopped_reason.clone().unwrap_or_default(),
+                    })
+                    .collect();
+            }
+            if let Ok(entries) = dht::repo::blocklist(&state.pool, 100).await {
+                page.blocklist = entries
+                    .iter()
+                    .map(|entry| DhtBlockView {
+                        hash: entry.sha1_hex.clone(),
+                        reason: entry.reason.clone().unwrap_or_default(),
+                        added: view::format_datetime(entry.added_at),
+                        source: entry.source.clone().unwrap_or_default(),
+                    })
+                    .collect();
+            }
+        }
+    }
+    render(&page)
 }
 
-async fn accept_torrents(
+async fn setup_redirect() -> Response {
+    Redirect::to("/torrents/setup").into_response()
+}
+
+async fn setup_post_redirect() -> Response {
+    Redirect::permanent("/torrents/setup").into_response()
+}
+
+async fn accept_setup(
     State(state): State<Arc<AppState>>,
+    principal: Option<Extension<AuthPrincipal>>,
     Form(form): Form<SetupForm>,
 ) -> Response {
-    if !accepted(&form) {
+    if !phrase_accepted(&form) {
+        return (StatusCode::BAD_REQUEST, "You must type \"I understand\".\n").into_response();
+    }
+    let actor = audit_actor(principal);
+    let status = match gate::status(&state.pool, &state.config).await {
+        Ok(status) => status,
+        Err(err) => return internal(err),
+    };
+    let want_torrents =
+        form.accept.as_deref() == Some("yes") || form.accept_torrents.as_deref() == Some("yes");
+    let want_dht = form.accept_dht.as_deref() == Some("yes");
+    if !want_torrents && !want_dht {
+        if status.acknowledged_at.is_some() && status.dht_acknowledged_at.is_some() {
+            return Redirect::to("/torrents/setup").into_response();
+        }
         return (
             StatusCode::BAD_REQUEST,
-            "You must tick the acknowledgement box and type \"I understand\".\n",
+            "Tick at least one acknowledgement.\n",
         )
             .into_response();
     }
-    match gate::acknowledge_torrents(&state.pool, "operator").await {
-        Ok(_) => Redirect::to("/setup/torrents").into_response(),
-        Err(err) => (StatusCode::BAD_REQUEST, format!("{err}\n")).into_response(),
-    }
-}
-
-async fn accept_dht(State(state): State<Arc<AppState>>, Form(form): Form<SetupForm>) -> Response {
-    if !accepted(&form) {
+    if want_dht && status.acknowledged_at.is_none() && !want_torrents {
         return (
             StatusCode::BAD_REQUEST,
-            "You must tick the acknowledgement box and type \"I understand\".\n",
+            "DHT cannot be acknowledged before the torrent legal warning is accepted.\n",
         )
             .into_response();
     }
-    match gate::acknowledge_dht(&state.pool, "operator").await {
-        Ok(_) => Redirect::to("/setup/torrents").into_response(),
-        Err(err) => (StatusCode::CONFLICT, format!("{err}\n")).into_response(),
+    if want_torrents
+        && status.acknowledged_at.is_none()
+        && let Err(err) = gate::acknowledge_torrents(&state.pool, &actor).await
+    {
+        return (StatusCode::BAD_REQUEST, format!("{err}\n")).into_response();
     }
+    if want_dht
+        && status.dht_acknowledged_at.is_none()
+        && let Err(err) = gate::acknowledge_dht(&state.pool, &actor).await
+    {
+        return (StatusCode::CONFLICT, format!("{err}\n")).into_response();
+    }
+    Redirect::to("/torrents/setup").into_response()
 }
 
-fn accepted(form: &SetupForm) -> bool {
-    form.accept.as_deref() == Some("yes") && form.phrase.trim().eq_ignore_ascii_case("i understand")
+fn phrase_accepted(form: &SetupForm) -> bool {
+    form.phrase.trim().eq_ignore_ascii_case("i understand")
 }
 
-fn disabled(headers: &HeaderMap, requested: Option<&str>, path: &str) -> Response {
+fn disabled(
+    headers: &HeaderMap,
+    requested: Option<&str>,
+    path: &str,
+    show_admin: bool,
+) -> Response {
     let page = TorrentsDisabledPage {
         theme: theme::resolve(headers, requested),
         nav: "torrents",
+        active: "torrents",
+        show_admin,
         path: path.to_string(),
     };
     // Honest 200: the route exists, it just explains that the feature is off.

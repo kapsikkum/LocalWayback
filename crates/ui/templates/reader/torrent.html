@@ -3,6 +3,11 @@
 {% block title %}{{ t.name }} · Torrents · LocalWayback{% endblock %}
 {% block head %}<script src="/static/torrents.js?v=9" defer></script>{% endblock %}
 {% block content %}
+{% if show_admin %}
+<div class="cols-side">
+{% include "admin/_subnav.html" %}
+<div class="stack-lg">
+{% endif %}
 <nav class="crumbs" aria-label="Breadcrumb"><a href="/">Browse</a><span class="sep-dot"></span><a href="/torrents">Torrents</a><span class="sep-dot"></span><span>{{ t.name }}</span></nav>
 <div class="page-head">
   <div>
@@ -131,4 +136,8 @@
     </section>
   </aside>
 </div>
+{% if show_admin %}
+</div>
+</div>
+{% endif %}
 {% endblock %}

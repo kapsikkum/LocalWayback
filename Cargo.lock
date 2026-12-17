@@ -1926,7 +1926,6 @@ dependencies = [
  "md-5 0.10.6",
  "parking_lot",
  "percent-encoding",
- "rand 0.9.5",
  "reqwest",
  "serde",
  "serde_json",

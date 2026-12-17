@@ -519,6 +519,16 @@ pub fn rewrite_redirect_location(
     prefix: &str,
     mode_suffix: &str,
 ) -> Option<String> {
+    let resolved = resolve_redirect_location(location, base)?;
+    Some(replay_path_with_mode(
+        prefix,
+        timestamp_14,
+        mode_suffix,
+        resolved.as_str(),
+    ))
+}
+
+fn resolve_redirect_location(location: &str, base: &Url) -> Option<Url> {
     let trimmed = location.trim();
     if trimmed.is_empty() || trimmed.starts_with('#') {
         return None;
@@ -535,12 +545,7 @@ pub fn rewrite_redirect_location(
     if !matches!(resolved.scheme(), "http" | "https") {
         return None;
     }
-    Some(replay_path_with_mode(
-        prefix,
-        timestamp_14,
-        mode_suffix,
-        resolved.as_str(),
-    ))
+    Some(resolved)
 }
 
 /// Lifetime of a replay-origin access token (12 hours).
@@ -574,8 +579,8 @@ fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
     result
 }
 
-fn replay_token_message(timestamp_14: &str, expires_at: u64, nonce_hex: &str) -> String {
-    format!("lw-replay:{timestamp_14}:{expires_at:x}:{nonce_hex}")
+fn replay_token_message(timestamp_14: &str, archived_origin: &str, expires_at: u64) -> String {
+    format!("lw-replay:{timestamp_14}:{archived_origin}:{expires_at:x}")
 }
 
 fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
@@ -588,42 +593,39 @@ fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
         == 0
 }
 
-/// Mint a replay-origin token bound to the capture timestamp, a per-page
-/// nonce and a 12-hour expiry.
-pub fn mint_replay_token(secret: &[u8; 32], timestamp_14: &str, now_secs: u64) -> String {
+/// Mint a replay-origin token bound to the capture timestamp, archived origin
+/// (`scheme://host[:port]`) and a 12-hour expiry.
+pub fn mint_replay_token(
+    secret: &[u8; 32],
+    timestamp_14: &str,
+    archived_origin: &str,
+    now_secs: u64,
+) -> String {
     let expires_at = now_secs.saturating_add(REPLAY_TOKEN_TTL_SECS);
-    let nonce = hex::encode(rand::random::<[u8; 16]>());
     let signature = hmac_sha256(
         secret,
-        replay_token_message(timestamp_14, expires_at, &nonce).as_bytes(),
+        replay_token_message(timestamp_14, archived_origin, expires_at).as_bytes(),
     );
-    format!("{expires_at:x}-{nonce}-{}", hex::encode(signature))
+    format!("{expires_at:x}-{}", hex::encode(signature))
 }
 
-/// Verify a replay-origin token for `timestamp_14` at `now_secs`.
+/// Verify a replay-origin token for `timestamp_14` and `archived_origin` at
+/// `now_secs`.
 pub fn verify_replay_token(
     secret: &[u8; 32],
     token: &str,
     timestamp_14: &str,
+    archived_origin: &str,
     now_secs: u64,
 ) -> bool {
-    let mut parts = token.split('-');
-    let Some(expires_hex) = parts.next() else {
+    let Some((expires_hex, signature_hex)) = token.split_once('-') else {
         return false;
     };
-    let Some(nonce) = parts.next() else {
-        return false;
-    };
-    let Some(signature_hex) = parts.next() else {
-        return false;
-    };
-    if parts.next().is_some() {
-        return false;
-    }
-    if expires_hex.is_empty() || nonce.len() != 32 || signature_hex.len() != 64 {
-        return false;
-    }
-    if hex::decode(nonce).is_err() {
+    if expires_hex.is_empty()
+        || signature_hex.len() != 64
+        || archived_origin.is_empty()
+        || signature_hex.contains('-')
+    {
         return false;
     }
     let Ok(expires_at) = u64::from_str_radix(expires_hex, 16) else {
@@ -637,7 +639,7 @@ pub fn verify_replay_token(
     };
     let expected = hmac_sha256(
         secret,
-        replay_token_message(timestamp_14, expires_at, nonce).as_bytes(),
+        replay_token_message(timestamp_14, archived_origin, expires_at).as_bytes(),
     );
     constant_time_eq(&supplied, &expected)
 }
@@ -753,12 +755,234 @@ fn is_url_scheme(value: &str) -> bool {
         && chars.all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '+' | '-' | '.'))
 }
 
-/// True only when `value` is a replay path we produced ourselves: the active
-/// prefix followed by 14 digits, an optional mode suffix and `/`.
-fn is_rewritten_replay_path(value: &str, prefix: &str) -> bool {
-    let Some(rest) = value.strip_prefix(prefix) else {
-        return false;
-    };
+/// Per-request token issuer for replay-origin URLs. The rewriter mints a
+/// distinct token for each target archived origin so nested cross-host
+/// resources carry a token bound to their own origin.
+#[derive(Debug, Clone)]
+pub struct ReplayTokenIssuer {
+    pub secret: [u8; 32],
+    pub now_secs: u64,
+}
+
+struct UrlRewrite<'a> {
+    timestamp: &'a str,
+    prefix: &'a str,
+    token: Option<&'a ReplayTokenIssuer>,
+}
+
+impl UrlRewrite<'_> {
+    fn replay_url(&self, resolved: &Url, mode_suffix: &str) -> String {
+        if let Some(token_cfg) = self.token {
+            let origin = resolved.origin().ascii_serialization();
+            let token = mint_replay_token(
+                &token_cfg.secret,
+                self.timestamp,
+                &origin,
+                token_cfg.now_secs,
+            );
+            format!(
+                "/r/{token}/{}{mode_suffix}/{}",
+                self.timestamp,
+                utf8_percent_encode(resolved.as_str(), PATH_ESCAPE)
+            )
+        } else {
+            replay_path_with_mode(self.prefix, self.timestamp, mode_suffix, resolved.as_str())
+        }
+    }
+
+    fn is_rewritten_path(&self, value: &str) -> bool {
+        if self.token.is_some() {
+            let Some(rest) = value.strip_prefix("/r/") else {
+                return false;
+            };
+            let Some((token, rest)) = rest.split_once('/') else {
+                return false;
+            };
+            !token.is_empty() && is_timestamp_replay_suffix(rest)
+        } else {
+            let Some(rest) = value.strip_prefix(self.prefix) else {
+                return false;
+            };
+            is_timestamp_replay_suffix(rest)
+        }
+    }
+
+    fn rewrite_url(&self, raw: &str, base: &Url) -> Option<String> {
+        let trimmed = raw.trim();
+        // Reserved runtime path injected by the replay-origin shim; never
+        // rewrite it into an archived URL.
+        if trimmed == "/__lw/replay.js" {
+            return None;
+        }
+        if trimmed.is_empty() || trimmed.starts_with('#') || self.is_rewritten_path(trimmed) {
+            return None;
+        }
+        if let Some((scheme, _)) = trimmed.split_once(':')
+            && is_url_scheme(scheme)
+        {
+            let scheme = scheme.to_ascii_lowercase();
+            if scheme != "http" && scheme != "https" {
+                // mailto:, tel:, data:, javascript:, blob:, about:, magnet:, …
+                return None;
+            }
+        }
+        let resolved = base.join(trimmed).ok()?;
+        if !matches!(resolved.scheme(), "http" | "https") {
+            return None;
+        }
+        Some(self.replay_url(&resolved, ""))
+    }
+
+    fn rewrite_srcset(&self, value: &str, base: &Url) -> String {
+        let mut out = Vec::new();
+        for candidate in value.split(',') {
+            let candidate = candidate.trim();
+            if candidate.is_empty() {
+                continue;
+            }
+            let split = candidate
+                .find(char::is_whitespace)
+                .unwrap_or(candidate.len());
+            let (url, descriptor) = candidate.split_at(split);
+            let descriptor = descriptor.trim();
+            let rewritten = self
+                .rewrite_url(url, base)
+                .unwrap_or_else(|| url.to_string());
+            if descriptor.is_empty() {
+                out.push(rewritten);
+            } else {
+                out.push(format!("{rewritten} {descriptor}"));
+            }
+        }
+        out.join(", ")
+    }
+
+    fn rewrite_css(&self, css: &str, base: &Url) -> String {
+        let bytes = css.as_bytes();
+        let mut out = String::with_capacity(css.len());
+        let mut i = 0usize;
+        let mut copy_from = 0usize;
+        while i < bytes.len() {
+            if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'*') {
+                i = find_bytes(bytes, i + 2, b"*/").map_or(bytes.len(), |pos| pos + 2);
+                continue;
+            }
+            if bytes[i] == b'"' || bytes[i] == b'\'' {
+                i = skip_css_string(bytes, i);
+                continue;
+            }
+            if starts_ident(bytes, i, b"url(")
+                && let Some((url, after)) = parse_css_url(css, i + 4)
+            {
+                let rewritten = self.rewrite_url(&url, base).unwrap_or(url);
+                out.push_str(&css[copy_from..i]);
+                push_css_url(&mut out, &rewritten);
+                i = after;
+                copy_from = after;
+                continue;
+            }
+            let image_set_len = if starts_ident(bytes, i, b"-webkit-image-set(") {
+                Some(18usize)
+            } else if starts_ident(bytes, i, b"image-set(") {
+                Some(10usize)
+            } else {
+                None
+            };
+            if let Some(len) = image_set_len {
+                if let Some((rewritten, after)) = self.rewrite_image_set(css, i + len, base) {
+                    out.push_str(&css[copy_from..i + len]);
+                    out.push_str(&rewritten);
+                    i = after;
+                    copy_from = after;
+                    continue;
+                }
+                i += len;
+                continue;
+            }
+            if starts_ident(bytes, i, b"@import") {
+                let mut j = i + 7;
+                while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                    j += 1;
+                }
+                if j < bytes.len() && (bytes[j] == b'"' || bytes[j] == b'\'') {
+                    out.push_str(&css[copy_from..i]);
+                    if let Some((value, after)) = parse_css_string(css, j) {
+                        let rewritten = self.rewrite_url(&value, base).unwrap_or(value);
+                        out.push_str("@import ");
+                        push_css_url(&mut out, &rewritten);
+                        i = after;
+                        copy_from = after;
+                        continue;
+                    }
+                }
+                i = j;
+                continue;
+            }
+            i += 1;
+        }
+        out.push_str(&css[copy_from..]);
+        out
+    }
+
+    /// Rewrite string and `url(...)` candidates inside `image-set(...)`. `at`
+    /// points just after the opening parenthesis; the returned string includes
+    /// the closing parenthesis. Scans at most 4 KiB per call.
+    fn rewrite_image_set(&self, css: &str, at: usize, base: &Url) -> Option<(String, usize)> {
+        let bytes = css.as_bytes();
+        let mut out = String::new();
+        let mut segment_start = at;
+        let mut i = at;
+        let mut depth = 1usize;
+        let scan_end = bytes.len().min(at.saturating_add(4096));
+        while i < scan_end {
+            if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'*') {
+                i = find_bytes(bytes, i + 2, b"*/").map_or(bytes.len(), |pos| pos + 2);
+                continue;
+            }
+            if bytes[i] == b'"' || bytes[i] == b'\'' {
+                if let Some((value, after)) = parse_css_string(css, i) {
+                    let rewritten = self.rewrite_url(&value, base).unwrap_or(value);
+                    out.push_str(&css[segment_start..i]);
+                    push_css_string(&mut out, &rewritten);
+                    i = after;
+                    segment_start = after;
+                    continue;
+                }
+                return None;
+            }
+            if starts_ident(bytes, i, b"url(")
+                && let Some((url, after)) = parse_css_url(css, i + 4)
+            {
+                let rewritten = self.rewrite_url(&url, base).unwrap_or(url);
+                out.push_str(&css[segment_start..i]);
+                push_css_url(&mut out, &rewritten);
+                i = after;
+                segment_start = after;
+                continue;
+            }
+            match bytes[i] {
+                b'(' => {
+                    depth += 1;
+                    i += 1;
+                }
+                b')' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        out.push_str(&css[segment_start..=i]);
+                        return Some((out, i + 1));
+                    }
+                    i += 1;
+                }
+                _ => {
+                    i += utf8_char_len(bytes, i);
+                }
+            }
+        }
+        None
+    }
+}
+
+fn is_timestamp_replay_suffix(rest: &str) -> bool {
     let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
     if digits != 14 {
         return false;
@@ -771,42 +995,22 @@ fn is_rewritten_replay_path(value: &str, prefix: &str) -> bool {
         || after.starts_with("cs_/")
 }
 
-/// Rewrite one URL to `{prefix}{ts}/{absolute}`. Returns `None` when the value
-/// must be preserved verbatim (fragment-only, non-HTTP scheme, empty, or
-/// already rewritten under `prefix`).
+fn prefix_context<'a>(timestamp_14: &'a str, prefix: &'a str) -> UrlRewrite<'a> {
+    UrlRewrite {
+        timestamp: timestamp_14,
+        prefix,
+        token: None,
+    }
+}
+
+/// Rewrite one URL to `{prefix}{ts}/{absolute}`.
 pub fn rewrite_url_with_prefix(
     raw: &str,
     base: &Url,
     timestamp_14: &str,
     prefix: &str,
 ) -> Option<String> {
-    let trimmed = raw.trim();
-    // Reserved runtime path injected by the replay-origin shim; never rewrite
-    // it into an archived URL.
-    if trimmed == "/__lw/replay.js" {
-        return None;
-    }
-    if trimmed.is_empty() || trimmed.starts_with('#') || is_rewritten_replay_path(trimmed, prefix) {
-        return None;
-    }
-    if let Some((scheme, _)) = trimmed.split_once(':')
-        && is_url_scheme(scheme)
-    {
-        let scheme = scheme.to_ascii_lowercase();
-        if scheme != "http" && scheme != "https" {
-            // mailto:, tel:, data:, javascript:, blob:, about:, magnet:, …
-            return None;
-        }
-    }
-    let resolved = base.join(trimmed).ok()?;
-    if !matches!(resolved.scheme(), "http" | "https") {
-        return None;
-    }
-    Some(replay_path_with_prefix(
-        prefix,
-        timestamp_14,
-        resolved.as_str(),
-    ))
+    prefix_context(timestamp_14, prefix).rewrite_url(raw, base)
 }
 
 /// Rewrite one URL to `/web/{ts}/{absolute}`.
@@ -821,26 +1025,7 @@ pub fn rewrite_srcset_with_prefix(
     timestamp_14: &str,
     prefix: &str,
 ) -> String {
-    let mut out = Vec::new();
-    for candidate in value.split(',') {
-        let candidate = candidate.trim();
-        if candidate.is_empty() {
-            continue;
-        }
-        let split = candidate
-            .find(char::is_whitespace)
-            .unwrap_or(candidate.len());
-        let (url, descriptor) = candidate.split_at(split);
-        let descriptor = descriptor.trim();
-        let rewritten = rewrite_url_with_prefix(url, base, timestamp_14, prefix)
-            .unwrap_or_else(|| url.to_string());
-        if descriptor.is_empty() {
-            out.push(rewritten);
-        } else {
-            out.push(format!("{rewritten} {descriptor}"));
-        }
-    }
-    out.join(", ")
+    prefix_context(timestamp_14, prefix).rewrite_srcset(value, base)
 }
 
 /// Rewrite a `srcset` list with the default `/web/` prefix.
@@ -851,146 +1036,12 @@ pub fn rewrite_srcset(value: &str, base: &Url, timestamp_14: &str) -> String {
 /// Rewrite `url(...)`, `image-set(...)`, `@import url(...)` and `@import "..."`
 /// in CSS under `prefix`.
 pub fn rewrite_css_with_prefix(css: &str, base: &Url, timestamp_14: &str, prefix: &str) -> String {
-    let bytes = css.as_bytes();
-    let mut out = String::with_capacity(css.len());
-    let mut i = 0usize;
-    let mut copy_from = 0usize;
-    while i < bytes.len() {
-        if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'*') {
-            i = find_bytes(bytes, i + 2, b"*/").map_or(bytes.len(), |pos| pos + 2);
-            continue;
-        }
-        if bytes[i] == b'"' || bytes[i] == b'\'' {
-            i = skip_css_string(bytes, i);
-            continue;
-        }
-        if starts_ident(bytes, i, b"url(") {
-            out.push_str(&css[copy_from..i]);
-            if let Some((url, after)) = parse_css_url(css, i + 4) {
-                let rewritten =
-                    rewrite_url_with_prefix(&url, base, timestamp_14, prefix).unwrap_or(url);
-                push_css_url(&mut out, &rewritten);
-                i = after;
-                copy_from = after;
-                continue;
-            }
-            i += 4;
-            continue;
-        }
-        let image_set_len = if starts_ident(bytes, i, b"-webkit-image-set(") {
-            Some(18usize)
-        } else if starts_ident(bytes, i, b"image-set(") {
-            Some(10usize)
-        } else {
-            None
-        };
-        if let Some(len) = image_set_len {
-            if let Some((rewritten, after)) =
-                rewrite_image_set(css, i + len, base, timestamp_14, prefix)
-            {
-                out.push_str(&css[copy_from..i + len]);
-                out.push_str(&rewritten);
-                i = after;
-                copy_from = after;
-                continue;
-            }
-            i += len;
-            continue;
-        }
-        if starts_ident(bytes, i, b"@import") {
-            let mut j = i + 7;
-            while j < bytes.len() && bytes[j].is_ascii_whitespace() {
-                j += 1;
-            }
-            if j < bytes.len() && (bytes[j] == b'"' || bytes[j] == b'\'') {
-                out.push_str(&css[copy_from..i]);
-                if let Some((value, after)) = parse_css_string(css, j) {
-                    let rewritten = rewrite_url_with_prefix(&value, base, timestamp_14, prefix)
-                        .unwrap_or(value);
-                    out.push_str("@import ");
-                    push_css_url(&mut out, &rewritten);
-                    i = after;
-                    copy_from = after;
-                    continue;
-                }
-            }
-            i = j;
-            continue;
-        }
-        i += 1;
-    }
-    out.push_str(&css[copy_from..]);
-    out
+    prefix_context(timestamp_14, prefix).rewrite_css(css, base)
 }
 
 /// Rewrite CSS with the default `/web/` prefix.
 pub fn rewrite_css(css: &str, base: &Url, timestamp_14: &str) -> String {
     rewrite_css_with_prefix(css, base, timestamp_14, "/web/")
-}
-
-/// Rewrite string and `url(...)` candidates inside `image-set(...)`. `at`
-/// points just after the opening parenthesis; the returned string includes the
-/// closing parenthesis.
-fn rewrite_image_set(
-    css: &str,
-    at: usize,
-    base: &Url,
-    timestamp_14: &str,
-    prefix: &str,
-) -> Option<(String, usize)> {
-    let bytes = css.as_bytes();
-    let mut out = String::new();
-    let mut segment_start = at;
-    let mut i = at;
-    let mut depth = 1usize;
-    let scan_end = bytes.len().min(at.saturating_add(4096));
-    while i < scan_end {
-        if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'*') {
-            i = find_bytes(bytes, i + 2, b"*/").map_or(bytes.len(), |pos| pos + 2);
-            continue;
-        }
-        if bytes[i] == b'"' || bytes[i] == b'\'' {
-            if let Some((value, after)) = parse_css_string(css, i) {
-                let rewritten =
-                    rewrite_url_with_prefix(&value, base, timestamp_14, prefix).unwrap_or(value);
-                out.push_str(&css[segment_start..i]);
-                push_css_string(&mut out, &rewritten);
-                i = after;
-                segment_start = after;
-                continue;
-            }
-            return None;
-        }
-        if starts_ident(bytes, i, b"url(")
-            && let Some((url, after)) = parse_css_url(css, i + 4)
-        {
-            let rewritten =
-                rewrite_url_with_prefix(&url, base, timestamp_14, prefix).unwrap_or(url);
-            out.push_str(&css[segment_start..i]);
-            push_css_url(&mut out, &rewritten);
-            i = after;
-            segment_start = after;
-            continue;
-        }
-        match bytes[i] {
-            b'(' => {
-                depth += 1;
-                i += 1;
-            }
-            b')' => {
-                depth -= 1;
-                if depth == 0 {
-                    out.push_str(&css[segment_start..=i]);
-                    return Some((out, i + 1));
-                }
-                i += 1;
-            }
-            _ => {
-                i += utf8_char_len(bytes, i);
-            }
-        }
-    }
-    None
 }
 
 fn utf8_char_len(bytes: &[u8], at: usize) -> usize {
@@ -1176,12 +1227,13 @@ fn css_unescape(value: &str) -> String {
     out
 }
 
-/// Options for HTML/CSS URL rewriting: timestamp, replay path prefix and an
-/// optional runtime shim injected first in `<head>`.
+/// Options for HTML/CSS URL rewriting: timestamp, replay path prefix, optional
+/// per-origin token issuer and an optional runtime shim injected first in `<head>`.
 #[derive(Debug, Clone)]
 pub struct RewriteConfig {
     pub timestamp: String,
     pub prefix: String,
+    pub token: Option<ReplayTokenIssuer>,
     pub shim: Option<ReplayShim>,
 }
 
@@ -1195,18 +1247,39 @@ pub struct ReplayShim {
 
 impl RewriteConfig {
     pub fn standard(timestamp_14: &str) -> Self {
-        Self {
-            timestamp: timestamp_14.to_string(),
-            prefix: "/web/".to_string(),
-            shim: None,
-        }
+        Self::with_prefix(timestamp_14, "/web/")
     }
 
     pub fn with_prefix(timestamp_14: &str, prefix: &str) -> Self {
         Self {
             timestamp: timestamp_14.to_string(),
             prefix: prefix.to_string(),
+            token: None,
             shim: None,
+        }
+    }
+
+    /// Token mode: each rewritten URL mints a token for its own archived
+    /// origin; `shim_prefix` is the token-prefixed path for the top-level page.
+    pub fn with_token(
+        timestamp_14: &str,
+        secret: [u8; 32],
+        now_secs: u64,
+        shim_prefix: &str,
+    ) -> Self {
+        Self {
+            timestamp: timestamp_14.to_string(),
+            prefix: shim_prefix.to_string(),
+            token: Some(ReplayTokenIssuer { secret, now_secs }),
+            shim: None,
+        }
+    }
+
+    fn context(&self) -> UrlRewrite<'_> {
+        UrlRewrite {
+            timestamp: &self.timestamp,
+            prefix: &self.prefix,
+            token: self.token.as_ref(),
         }
     }
 
@@ -1218,6 +1291,27 @@ impl RewriteConfig {
         });
         self
     }
+}
+
+/// Rewrite CSS using a full [`RewriteConfig`] (including token minting).
+pub fn rewrite_css_with_config(css: &str, base: &Url, config: &RewriteConfig) -> String {
+    config.context().rewrite_css(css, base)
+}
+
+/// Rewrite a captured redirect `Location` using a full [`RewriteConfig`].
+pub fn rewrite_redirect_location_with_config(
+    location: &str,
+    base: &Url,
+    config: &RewriteConfig,
+    mode_suffix: &str,
+) -> Option<String> {
+    let resolved = resolve_redirect_location(location, base)?;
+    Some(config.context().replay_url(&resolved, mode_suffix))
+}
+
+/// Rewrite one URL using a full [`RewriteConfig`].
+pub fn rewrite_url_with_config(raw: &str, base: &Url, config: &RewriteConfig) -> Option<String> {
+    config.context().rewrite_url(raw, base)
 }
 
 /// Rewrite an HTML document in one pass. Callers that have a size cap should use
@@ -1498,14 +1592,6 @@ impl HtmlRewriter {
         }
     }
 
-    fn timestamp(&self) -> &str {
-        &self.config.timestamp
-    }
-
-    fn prefix(&self) -> &str {
-        &self.config.prefix
-    }
-
     fn feed(&mut self, chunk: &str) -> String {
         self.pending.push_str(chunk);
         self.drain(false)
@@ -1545,12 +1631,7 @@ impl HtmlRewriter {
             if self.style {
                 if let Some(pos) = self.pending.to_ascii_lowercase().find("</style") {
                     let content = self.pending[..pos].to_string();
-                    out.push_str(&rewrite_css_with_prefix(
-                        &content,
-                        &self.base,
-                        self.timestamp(),
-                        self.prefix(),
-                    ));
+                    out.push_str(&self.config.context().rewrite_css(&content, &self.base));
                     let end = find_tag_end(&self.pending, pos).unwrap_or(self.pending.len());
                     out.push_str(&self.pending[pos..end]);
                     self.pending.drain(..end);
@@ -1559,12 +1640,7 @@ impl HtmlRewriter {
                 }
                 if final_chunk || self.pending.len() > MAX_PENDING_STYLE_BYTES {
                     let content = std::mem::take(&mut self.pending);
-                    out.push_str(&rewrite_css_with_prefix(
-                        &content,
-                        &self.base,
-                        self.timestamp(),
-                        self.prefix(),
-                    ));
+                    out.push_str(&self.config.context().rewrite_css(&content, &self.base));
                     break;
                 }
                 break;
@@ -1743,41 +1819,26 @@ impl HtmlRewriter {
     ) -> String {
         let name = attr.to_ascii_lowercase();
         let raw = html_unescape(value);
+        let ctx = self.config.context();
         let rewritten = match name.as_str() {
             "href" | "src" | "action" | "poster" | "data-src" | "formaction" | "background"
             | "cite" | "longdesc" | "xlink:href" | "data-lazy-src" | "data-original" => {
-                rewrite_url_with_prefix(&raw, &self.base, self.timestamp(), self.prefix())
+                ctx.rewrite_url(&raw, &self.base)
             }
             "data-bg" => {
                 if raw.trim_start().starts_with("url(") {
-                    Some(rewrite_css_with_prefix(
-                        &raw,
-                        &self.base,
-                        self.timestamp(),
-                        self.prefix(),
-                    ))
+                    Some(ctx.rewrite_css(&raw, &self.base))
                 } else {
-                    rewrite_url_with_prefix(&raw, &self.base, self.timestamp(), self.prefix())
+                    ctx.rewrite_url(&raw, &self.base)
                 }
             }
-            "data" if tag_name == "object" => {
-                rewrite_url_with_prefix(&raw, &self.base, self.timestamp(), self.prefix())
+            "data" if tag_name == "object" => ctx.rewrite_url(&raw, &self.base),
+            "srcset" | "data-srcset" | "data-lazy-srcset" | "imagesrcset" => {
+                Some(ctx.rewrite_srcset(&raw, &self.base))
             }
-            "srcset" | "data-srcset" | "data-lazy-srcset" | "imagesrcset" => Some(
-                rewrite_srcset_with_prefix(&raw, &self.base, self.timestamp(), self.prefix()),
-            ),
-            "style" => Some(rewrite_css_with_prefix(
-                &raw,
-                &self.base,
-                self.timestamp(),
-                self.prefix(),
-            )),
-            "content" if tag_name == "meta" && meta_image => {
-                rewrite_url_with_prefix(&raw, &self.base, self.timestamp(), self.prefix())
-            }
-            "content" if tag_name == "meta" => {
-                rewrite_meta_refresh_with_prefix(&raw, &self.base, self.timestamp(), self.prefix())
-            }
+            "style" => Some(ctx.rewrite_css(&raw, &self.base)),
+            "content" if tag_name == "meta" && meta_image => ctx.rewrite_url(&raw, &self.base),
+            "content" if tag_name == "meta" => rewrite_meta_refresh(&raw, &self.base, &ctx),
             _ => None,
         };
         match rewritten {
@@ -1836,17 +1897,12 @@ fn find_tag_end(value: &str, from: usize) -> Option<usize> {
     None
 }
 
-fn rewrite_meta_refresh_with_prefix(
-    value: &str,
-    base: &Url,
-    timestamp_14: &str,
-    prefix: &str,
-) -> Option<String> {
+fn rewrite_meta_refresh(value: &str, base: &Url, ctx: &UrlRewrite<'_>) -> Option<String> {
     let lower = value.to_ascii_lowercase();
     let index = lower.find("url=")?;
     let (before, target) = value.split_at(index + 4);
     let target = target.trim();
-    let rewritten = rewrite_url_with_prefix(target, base, timestamp_14, prefix)?;
+    let rewritten = ctx.rewrite_url(target, base)?;
     Some(format!("{before}{rewritten}"))
 }
 
@@ -2470,37 +2526,93 @@ mod tests {
     }
 
     #[test]
-    fn replay_tokens_are_bound_to_timestamp_and_expiry() {
+    fn replay_tokens_are_bound_to_timestamp_origin_and_expiry() {
         let secret = [7u8; 32];
-        let token = mint_replay_token(&secret, "20200101000000", 1_000);
+        let origin = "http://example.com";
+        let token = mint_replay_token(&secret, "20200101000000", origin, 1_000);
         assert!(verify_replay_token(
             &secret,
             &token,
             "20200101000000",
+            origin,
             1_000 + 3600
         ));
         assert!(!verify_replay_token(
             &secret,
             &token,
             "20210101000000",
+            origin,
             1_000 + 3600
         ));
         assert!(!verify_replay_token(
             &secret,
             &token,
             "20200101000000",
+            "http://other.example",
+            1_000 + 3600
+        ));
+        assert!(!verify_replay_token(
+            &secret,
+            &token,
+            "20200101000000",
+            origin,
             1_000 + REPLAY_TOKEN_TTL_SECS + 1
         ));
         assert!(!verify_replay_token(
             &[8u8; 32],
             &token,
             "20200101000000",
+            origin,
             1_000
         ));
         assert!(!verify_replay_token(
             &secret,
             "garbage",
             "20200101000000",
+            origin,
+            1_000
+        ));
+    }
+
+    #[test]
+    fn token_rewriting_mints_per_target_host() {
+        let page = Url::parse("https://example.com/page.html").expect("url");
+        let config =
+            RewriteConfig::with_token("20200101000000", [9u8; 32], 1_000, "/r/page-token/");
+        let out = rewrite_html_with_config(
+            r#"<img src="/a.png"><img src="https://cdn.example.net/b.png">"#,
+            &page,
+            &config,
+        );
+        let mut tokens = Vec::new();
+        let mut rest = out.as_str();
+        while let Some(index) = rest.find("/r/") {
+            rest = &rest[index + 3..];
+            if let Some((token, _)) = rest.split_once("/20200101000000/") {
+                tokens.push(token.to_string());
+            }
+        }
+        assert_eq!(tokens.len(), 2, "{out}");
+        assert_ne!(tokens[0], tokens[1], "per-host tokens must differ: {out}");
+        assert!(verify_replay_token(
+            &[9u8; 32],
+            &tokens[0],
+            "20200101000000",
+            "https://example.com",
+            1_000
+        ));
+        assert!(verify_replay_token(
+            &[9u8; 32],
+            &tokens[1],
+            "20200101000000",
+            "https://cdn.example.net",
+            1_000
+        ));
+        assert!(!verify_replay_token(
+            &[9u8; 32],
+            &tokens[1],
+            "20200101000000",
+            "https://example.com",
             1_000
         ));
     }

@@ -143,9 +143,7 @@ pub fn build_replay_app(state: Arc<AppState>, settings: &ServeSettings) -> Route
 
 async fn replay_origin_isolation(mut request: Request, next: Next) -> Response {
     request.headers_mut().remove(header::COOKIE);
-    request
-        .extensions_mut()
-        .insert(localwayback_ui::content::ReplayOrigin);
+    localwayback_ui::content::attach_replay_origin(&mut request);
     let mut response = next.run(request).await;
     response.headers_mut().remove(header::SET_COOKIE);
     response
@@ -547,7 +545,8 @@ mod tests {
         assert_eq!(response.status(), StatusCode::FORBIDDEN);
 
         let secret = state.replay_secret().await.expect("secret");
-        let expired = localwayback_ia::mint_replay_token(&secret, "20000101000000", 0);
+        let expired =
+            localwayback_ia::mint_replay_token(&secret, "20000101000000", "http://example.com", 0);
         let uri = format!("/r/{expired}/20000101000000if_/http://example.com/page");
         let response = app
             .oneshot(Request::get(uri).body(Body::empty()).expect("request"))
