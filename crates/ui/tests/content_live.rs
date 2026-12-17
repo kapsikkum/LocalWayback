@@ -273,7 +273,10 @@ async fn live_discussions_empty_state_is_honest_and_counts_start_at_zero() {
     assert!(html.contains("no token is configured"));
 
     let (_, html) = get(state.clone(), "/git/github/acme/widgets").await;
-    assert!(html.contains("Discussions <span class=\"count\">0</span>"));
+    assert!(
+        !html.contains("Discussions <span class=\"count\">0</span>"),
+        "empty tabs must not be advertised"
+    );
     let (status, _) = get(state, "/git/github/acme/widgets/discussions/5").await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
