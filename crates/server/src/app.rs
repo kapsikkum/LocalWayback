@@ -8,9 +8,9 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::extract::{DefaultBodyLimit, State};
+use axum::extract::{DefaultBodyLimit, Request, State};
 use axum::http::{HeaderValue, StatusCode, header};
-use axum::middleware;
+use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
@@ -105,6 +105,53 @@ pub fn build_app(state: Arc<AppState>, settings: &ServeSettings) -> Router {
             state.clone(),
             crate::auth::chrome,
         ))
+}
+
+/// Build the isolated replay application: only replay routes, no auth
+/// middleware, request cookies stripped and response cookies never allowed.
+pub fn build_replay_app(state: Arc<AppState>, settings: &ServeSettings) -> Router {
+    localwayback_ui::content::replay_router(state.clone())
+        .fallback(localwayback_ui::content::replay_fallback)
+        .layer(middleware::from_fn(replay_origin_isolation))
+        .layer(DefaultBodyLimit::max(settings.body_limit_bytes))
+        .layer(RequestBodyLimitLayer::new(settings.body_limit_bytes))
+        .layer(TimeoutLayer::with_status_code(
+            StatusCode::REQUEST_TIMEOUT,
+            settings.request_timeout,
+        ))
+        .layer(TraceLayer::new_for_http().make_span_with(
+            |request: &axum::http::Request<axum::body::Body>| {
+                let path = request.uri().path();
+                let uri = if path.starts_with("/r/") {
+                    "/r/[redacted]"
+                } else {
+                    path
+                };
+                tracing::debug_span!(
+                    "replay.request",
+                    method = %request.method(),
+                    uri = %uri,
+                    version = ?request.version()
+                )
+            },
+        ))
+        .layer(SetResponseHeaderLayer::overriding(
+            header::X_CONTENT_TYPE_OPTIONS,
+            HeaderValue::from_static("nosniff"),
+        ))
+}
+
+async fn replay_origin_isolation(mut request: Request, next: Next) -> Response {
+    request.headers_mut().remove(header::COOKIE);
+    request
+        .extensions_mut()
+        .insert(localwayback_ui::content::ReplayOrigin);
+    let mut response = next.run(request).await;
+    response.headers_mut().remove(header::SET_COOKIE);
+    response
+        .headers_mut()
+        .remove(axum::http::HeaderName::from_static("set-cookie2"));
+    response
 }
 
 async fn healthz(State(state): State<Arc<AppState>>) -> Response {
@@ -224,6 +271,55 @@ pub async fn serve(
     }
     info!(%addr, "HTTP server listening");
 
+    let replay_task = if let Some(replay_addr) = state.config.wayback.replay_bind_addr() {
+        if !state.config.wayback.replay_enabled() {
+            None
+        } else {
+            let replay_app = build_replay_app(state.clone(), &settings);
+            let replay_listener = TcpListener::bind(replay_addr).await.map_err(|source| {
+                crate::ServerError::Bind {
+                    addr: replay_addr.to_string(),
+                    source,
+                }
+            })?;
+            info!(%replay_addr, "replay HTTP server listening");
+            let replay_settings = settings.clone();
+            let replay_shutdown = shutdown.clone();
+            Some(tokio::spawn(async move {
+                serve_connections(
+                    replay_app,
+                    replay_listener,
+                    replay_settings,
+                    replay_shutdown,
+                )
+                .await
+            }))
+        }
+    } else {
+        None
+    };
+
+    let main_result = serve_connections(app, listener, settings, shutdown).await;
+    if let Some(task) = replay_task {
+        match task.await {
+            Ok(Ok(())) => {}
+            Ok(Err(err)) => return main_result.and(Err(err)),
+            Err(err) => {
+                return main_result.and(Err(crate::ServerError::Io(std::io::Error::other(
+                    format!("replay listener task failed: {err}"),
+                ))));
+            }
+        }
+    }
+    main_result
+}
+
+async fn serve_connections(
+    app: Router,
+    listener: TcpListener,
+    settings: ServeSettings,
+    shutdown: CancellationToken,
+) -> crate::Result<()> {
     let mut builder =
         hyper_util::server::conn::auto::Builder::new(hyper_util::rt::TokioExecutor::new());
     builder

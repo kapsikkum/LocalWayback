@@ -188,7 +188,7 @@ impl Config {
         self.preview.validate()?;
         self.git.validate()?;
         self.torrents.validate()?;
-        self.wayback.validate()?;
+        self.wayback.validate(&self.server.base_url)?;
         self.crawl.validate()?;
         self.notifications.validate()?;
         self.parity.validate()?;
@@ -1193,6 +1193,13 @@ pub struct WaybackConfig {
     /// Optional host allowlist for `missing_asset = "passthrough"`. Empty means
     /// any public host is allowed.
     pub passthrough_hosts: Vec<String>,
+    /// Optional second listener for archived replay content. Empty keeps
+    /// replay on the UI origin with scripts blocked.
+    pub replay_bind: String,
+    /// Public origin of the separate replay listener, e.g.
+    /// `http://127.0.0.1:8421`. Must have a different host from
+    /// `server.base_url` because cookies ignore ports.
+    pub replay_base_url: String,
 }
 
 impl Default for WaybackConfig {
@@ -1202,12 +1209,14 @@ impl Default for WaybackConfig {
             max_rewrite_bytes: 32 * 1024 * 1024,
             max_payload_bytes: 64 * 1024 * 1024,
             passthrough_hosts: Vec::new(),
+            replay_bind: String::new(),
+            replay_base_url: String::new(),
         }
     }
 }
 
 impl WaybackConfig {
-    fn validate(&self) -> Result<()> {
+    fn validate(&self, server_base_url: &str) -> Result<()> {
         if self.max_rewrite_bytes == 0 {
             return Err(CoreError::Config(
                 "wayback.max_rewrite_bytes must be greater than zero".to_string(),
@@ -1236,7 +1245,79 @@ impl WaybackConfig {
                  live. This is an explicit opt-in and can leak requests to third parties."
             );
         }
+        let replay_bind = self.replay_bind.trim();
+        let replay_base = self.replay_base_url.trim();
+        if replay_bind.is_empty() != replay_base.is_empty() {
+            return Err(CoreError::Config(
+                "wayback.replay_bind and wayback.replay_base_url must be set together".to_string(),
+            ));
+        }
+        if !replay_bind.is_empty() {
+            replay_bind.parse::<SocketAddr>().map_err(|_| {
+                CoreError::Config(format!(
+                    "wayback.replay_bind {replay_bind:?} is not a valid socket address \
+                     (expected IP:PORT)"
+                ))
+            })?;
+            let replay = url::Url::parse(replay_base).map_err(|_| {
+                CoreError::Config(format!(
+                    "wayback.replay_base_url {replay_base:?} is not a valid URL"
+                ))
+            })?;
+            if !matches!(replay.scheme(), "http" | "https") {
+                return Err(CoreError::Config(
+                    "wayback.replay_base_url must start with http:// or https://".to_string(),
+                ));
+            }
+            if !replay.username().is_empty() || replay.password().is_some() {
+                return Err(CoreError::Config(
+                    "wayback.replay_base_url must not embed credentials".to_string(),
+                ));
+            }
+            if replay.host_str().is_none() {
+                return Err(CoreError::Config(
+                    "wayback.replay_base_url must name a host".to_string(),
+                ));
+            }
+            if !(replay.path().is_empty() || replay.path() == "/") {
+                return Err(CoreError::Config(
+                    "wayback.replay_base_url must be an origin without a path".to_string(),
+                ));
+            }
+            if replay.query().is_some() || replay.fragment().is_some() {
+                return Err(CoreError::Config(
+                    "wayback.replay_base_url must not contain a query or fragment".to_string(),
+                ));
+            }
+            let server_host = url::Url::parse(server_base_url)
+                .ok()
+                .and_then(|url| url.host_str().map(str::to_string))
+                .unwrap_or_default();
+            let replay_host = replay.host_str().unwrap_or_default();
+            if !server_host.is_empty() && replay_host.eq_ignore_ascii_case(&server_host) {
+                return Err(CoreError::Config(format!(
+                    "wayback.replay_base_url host {replay_host:?} must differ from \
+                     server.base_url host {server_host:?}; cookies ignore ports"
+                )));
+            }
+        }
         Ok(())
+    }
+
+    /// True when a separate replay listener/origin is configured.
+    pub fn replay_enabled(&self) -> bool {
+        !self.replay_bind.trim().is_empty() && self.replay_base_url_trimmed().is_some()
+    }
+
+    /// Trimmed replay origin without a trailing slash.
+    pub fn replay_base_url_trimmed(&self) -> Option<&str> {
+        let trimmed = self.replay_base_url.trim().trim_end_matches('/');
+        (!trimmed.is_empty()).then_some(trimmed)
+    }
+
+    /// Bound socket address for the replay listener, when configured.
+    pub fn replay_bind_addr(&self) -> Option<SocketAddr> {
+        self.replay_bind.trim().parse().ok()
     }
 }
 
@@ -2129,5 +2210,28 @@ default = { write = ["hot"], replicate = [], mode = "hot_then_replicate" }
         assert!(!debug.contains("alice"), "{debug}");
         assert!(!debug.contains("hunter2"), "{debug}");
         assert!(debug.contains("<redacted>@hooks.example.test"));
+    }
+    #[test]
+    fn replay_origin_must_be_configured_together_and_on_another_host() {
+        let mut config = Config::from_toml_str(MINIMAL).expect("valid");
+        config.wayback.replay_bind = "127.0.0.1:8421".to_string();
+        let message = config
+            .validate()
+            .err()
+            .map(|e| e.to_string())
+            .unwrap_or_default();
+        assert!(message.contains("set together"), "{message}");
+        config.wayback.replay_base_url = "http://127.0.0.1:8421".to_string();
+        // server.base_url is http://127.0.0.1:8420 by default: same host, different port.
+        let message = config
+            .validate()
+            .err()
+            .map(|e| e.to_string())
+            .unwrap_or_default();
+        assert!(message.contains("cookies ignore ports"), "{message}");
+        config.wayback.replay_base_url = "http://localhost:8421".to_string();
+        assert!(config.validate().is_ok());
+        config.wayback.replay_base_url = "http://localhost:8421/path".to_string();
+        assert!(config.validate().is_err());
     }
 }

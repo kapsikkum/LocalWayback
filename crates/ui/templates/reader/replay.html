@@ -50,7 +50,11 @@
 
 {% if capture.payload %}
 <div class="replay-frame">
+  {% if capture.scripted %}
+  <iframe src="{{ capture.frame_href }}" sandbox="allow-scripts allow-same-origin allow-forms allow-popups" referrerpolicy="no-referrer" title="Archived copy of {{ capture.url }}"></iframe>
+  {% else %}
   <iframe src="{{ capture.frame_href }}" sandbox="allow-forms allow-same-origin allow-popups" referrerpolicy="no-referrer" title="Archived copy of {{ capture.url }}"></iframe>
+  {% endif %}
 </div>
 {% else %}
 <section class="panel">

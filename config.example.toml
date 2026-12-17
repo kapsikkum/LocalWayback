@@ -196,6 +196,13 @@ max_payload_bytes = 67_108_864
 # empty list allows any public host (private/loopback targets are always
 # rejected).
 passthrough_hosts = []
+# Optional separate replay origin for running archived JavaScript safely.
+# Empty (both keys) keeps replay on server.base_url with scripts blocked.
+# Set both keys to serve rewritten archived pages from a second listener on a
+# different HOST (cookies ignore ports). Example: UI localhost:8420 and replay
+# 127.0.0.1:8421.
+replay_bind = ""
+replay_base_url = ""
 
 [crawl]
 # The live crawler is off by default. While false, crawl jobs refuse to run and

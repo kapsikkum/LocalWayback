@@ -918,16 +918,16 @@ fn rewrite_image_set(
             }
             return None;
         }
-        if starts_ident(bytes, i, b"url(") {
-            if let Some((url, after)) = parse_css_url(css, i + 4) {
-                let rewritten =
-                    rewrite_url_with_prefix(&url, base, timestamp_14, prefix).unwrap_or(url);
-                out.push_str(&css[segment_start..i]);
-                push_css_url(&mut out, &rewritten);
-                i = after;
-                segment_start = after;
-                continue;
-            }
+        if starts_ident(bytes, i, b"url(")
+            && let Some((url, after)) = parse_css_url(css, i + 4)
+        {
+            let rewritten =
+                rewrite_url_with_prefix(&url, base, timestamp_14, prefix).unwrap_or(url);
+            out.push_str(&css[segment_start..i]);
+            push_css_url(&mut out, &rewritten);
+            i = after;
+            segment_start = after;
+            continue;
         }
         match bytes[i] {
             b'(' => {

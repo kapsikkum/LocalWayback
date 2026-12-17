@@ -418,18 +418,56 @@ jobs fail permanently with a configuration message instead of touching the
 ## D041 — Replay is a sandboxed frame plus a rewritten inner document
 
 `GET /web/{ts}/{url}` returns our chrome (banner, provenance, capture switcher)
-and a `sandbox="allow-scripts allow-forms allow-same-origin allow-popups"`
-iframe pointing at `/web/{ts}if_/{url}`. The inner document is rewritten and
-carries `Content-Security-Policy: sandbox …`; `/web/{ts}id_/{url}` serves the
-captured bytes unrewritten for debugging, still with a sandbox CSP and
-sanitised headers. HTML rewriting is buffered below
-`wayback.max_rewrite_bytes` so a `<base href>` can be applied, and streamed
-above it through the same incremental tokenizer. Non-HTML/CSS payloads are
-never rewritten. Missing payloads follow `[wayback] missing_asset`: `offline`
-(default) returns an honest 404, `passthrough` proxies the live URL with
-`X-Archive-Passthrough: 1`, and `fallback_ia` fetches from web.archive.org,
+and a sandboxed iframe pointing at `/web/{ts}if_/{url}`. By default the iframe
+uses `sandbox="allow-forms allow-same-origin allow-popups"` (never
+`allow-top-navigation`) and the inner document carries
+`Content-Security-Policy: sandbox … default-src 'none'` so archived CSS works
+but archived JavaScript never runs with the admin UI's origin. A request with
+`Sec-Fetch-Dest: iframe` on the chrome route serves the inner document directly
+so links inside the frame never nest a second banner. `/web/{ts}id_/{url}`
+serves captured bytes unrewritten for debugging, still with a sandbox CSP and
+sanitised headers.
+
+The rewriter now rewrites URLs only when they match our own produced prefix
+(`/web/{14 digits}[mode_]/`), so archived root-relative `/web/...` paths are
+rewritten rather than mistaken for replay links. It also handles lazy
+attributes (`data-lazy-src`, `data-original`, `data-bg`, `data-lazy-srcset`),
+`<object data>`, `og:image`/`twitter:image` meta content, CSS `image-set()`
+and redirect `Location` headers (resolved against the original URL and emitted
+in the same replay mode, so captured 3xx chains stay in replay). HTML and CSS
+are decoded to UTF-8 using BOM / `Content-Type` charset / `<meta charset>` or
+`http-equiv`, then served with `charset=utf-8`. HTML rewriting is buffered
+below `wayback.max_rewrite_bytes` so a `<base href>` can be applied, and
+streamed above it through the same incremental tokenizer. Non-HTML/CSS
+payloads are never rewritten. Missing payloads follow `[wayback] missing_asset`:
+`offline` (default) returns an honest 404, `passthrough` proxies the live URL
+with `X-Archive-Passthrough: 1`, and `fallback_ia` fetches from web.archive.org,
 stores and caches the bytes, then serves them. Passthrough and IA fetches
 re-run `ensure_public_url` on every redirect hop.
+
+**Opt-in replay origin for archived JavaScript.** `[wayback] replay_bind` and
+`replay_base_url` (default empty: unchanged same-origin behaviour) start a
+second listener that mounts only `content::replay_router`: no auth middleware,
+the request `Cookie` header is stripped, `Set-Cookie` is never emitted, and
+`ReplayOrigin` is attached to each request. Validation requires both keys and
+requires the replay host to differ from `server.base_url`'s host because
+browsers scope cookies by host, not port (e.g. UI `localhost:8420`, replay
+`127.0.0.1:8421`). The chrome banner stays on the UI origin, loads the iframe
+from the absolute replay origin with
+`sandbox="allow-scripts allow-same-origin allow-forms allow-popups"`, and adds
+`frame-src <replay origin>` to the UI CSP. Rewritten documents on the replay
+origin get the script-allowing CSP with `frame-ancestors <UI origin>`. The
+chrome page mints a 12-hour HMAC-SHA256 token (key persisted in `schema_meta`)
+bound to the capture timestamp; replay URLs become
+`{replay_base_url}/r/{token}/{ts}[mode_]/{url}` and the rewriter emits
+token-prefixed URLs, while auth-disabled deployments use `/web/` paths with no
+token. The replay listener serves the embedded `static/replay.js` shim at
+`/__lw/replay.js`, injected first in `<head>` with `window.__LW={ts,prefix,origin}`;
+the shim patches `fetch`, XHR, `setAttribute`, img/script/link src/href,
+`window.open`, History API, in-memory `document.cookie` and storage, and blocks
+WebSocket/EventSource/sendBeacon. Unmatched root-relative paths on the replay
+origin redirect (307) to the replay URL for the same timestamp and archived
+origin derived from the `Referer`.
 
 ## D042 — Item visibility is one predicate, enforced where the rows are read
 

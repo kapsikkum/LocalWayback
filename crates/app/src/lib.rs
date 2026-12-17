@@ -36,6 +36,7 @@ pub struct AppState {
     pub jobs: Option<Arc<JobQueue>>,
     /// Cached derivative previews, when `preview.enabled` is true.
     pub previews: Option<Arc<PreviewService>>,
+    replay_secret: tokio::sync::OnceCell<[u8; 32]>,
 }
 
 impl AppState {
@@ -68,7 +69,52 @@ impl AppState {
             metrics: Metrics::default(),
             jobs,
             previews,
+            replay_secret: tokio::sync::OnceCell::new(),
         })
+    }
+
+    /// Persistent HMAC key for replay-origin tokens, stored in `schema_meta`
+    /// so restarts and multiple web nodes agree on the same secret.
+    pub async fn replay_secret(&self) -> [u8; 32] {
+        *self
+            .replay_secret
+            .get_or_init(|| async {
+                const KEY: &str = "replay_token_secret";
+                let query = || {
+                    localwayback_core::db::query_scalar::<String>(
+                        "SELECT value FROM schema_meta WHERE key = ?",
+                    )
+                    .bind(KEY)
+                    .fetch_optional(&self.pool)
+                };
+                if let Ok(Some(value)) = query().await
+                    && let Ok(bytes) = hex::decode(value.trim())
+                    && bytes.len() == 32
+                {
+                    let mut secret = [0u8; 32];
+                    secret.copy_from_slice(&bytes);
+                    return secret;
+                }
+                let candidate = hex::encode(rand::random::<[u8; 32]>());
+                let _ = localwayback_core::db::query(
+                    "INSERT INTO schema_meta (key, value) VALUES (?, ?) \
+                     ON CONFLICT (key) DO NOTHING",
+                )
+                .bind(KEY)
+                .bind(&candidate)
+                .execute(&self.pool)
+                .await;
+                if let Ok(Some(value)) = query().await
+                    && let Ok(bytes) = hex::decode(value.trim())
+                    && bytes.len() == 32
+                {
+                    let mut secret = [0u8; 32];
+                    secret.copy_from_slice(&bytes);
+                    return secret;
+                }
+                rand::random()
+            })
+            .await
     }
 
     pub fn tier_count(&self) -> usize {

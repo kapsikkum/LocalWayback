@@ -226,7 +226,8 @@ localwayback ia cdx 'example.com/*' --from 2024 --max-captures 500
 ## Replay and archive guarantees
 
 - Web captures are stored in **WARC 1.1** and indexed in the metadata database. Replay serves stored bytes only; missing payloads follow the configured policy and do not silently hit the live web.
-- Archived pages render in a sandboxed iframe with **HTML and CSS**, but archived **JavaScript is blocked**. Running untrusted archived scripts with the admin UI's origin would let a captured page act as the logged-in operator.
+- Archived pages render in a sandboxed iframe with **HTML and CSS**, and archived **JavaScript is blocked by default**. Running untrusted archived scripts with the admin UI's origin would let a captured page act as the logged-in operator.
+- To run archived JavaScript, opt in to a separate replay origin: set `[wayback] replay_bind` and `replay_base_url` to a second listener on a **different host** (cookies ignore ports; for example UI `localhost:8420`, replay `127.0.0.1:8421`). The banner iframe then loads from that origin with a sandboxed iframe and replay-origin CSP, and with auth enabled the chrome page mints a 12-hour HMAC token embedded in replay URLs. Empty values keep the default same-origin scripts-blocked behaviour.
 - Git folders and files are read from the **mirrored head**, not from GitHub.
 - A 304 revisit is not indexed as a separate capture: it has no body, and the previous capture still holds the bytes.
 - Deduplication is content-addressed: identical bytes are stored once, even across different items.
@@ -260,6 +261,7 @@ localwayback ia cdx 'example.com/*' --from 2024 --max-captures 500
 - `[storage]` data directory, tiers (`hot`, `warm`, S3), watermarks and placement.
 - `[database]` PostgreSQL URL (default) or a SQLite URL; connection pool size.
 - `[auth]` cookie sessions and roles. `auth.enabled = false` is accepted only on a loopback bind.
+- `[wayback]` replay policy: `missing_asset`, payload/rewrite caps, passthrough hosts, and the optional separate `replay_bind` / `replay_base_url` listener for running archived scripts on an isolated origin.
 - `[crawl]` crawler opt-in, contact address, concurrency, delays, page and byte budgets.
 - `[git]` allowed transports, local-path policy, GitHub API root.
 - `[torrents]` and `[dht]` are off by default and need database acknowledgements.
@@ -352,7 +354,7 @@ database by setting `database.url` to its `sqlite://` path or by running
 
 - Content-addressed keys are validated before filesystem or network use. Symlink escapes, traversal and paths outside a tier root are rejected.
 - Webhooks use a proxy-free client and do not follow redirects.
-- Replay documents are sandboxed and keep their own CSP. Archived scripts are blocked; archived CSS is allowed.
+- Replay documents are sandboxed and keep their own CSP. Archived scripts are blocked unless the operator configures a separate replay origin (`wayback.replay_bind` + `replay_base_url` on a different host); archived CSS is always allowed. The replay listener strips cookies, never sets cookies, and only accepts minted replay tokens when auth is enabled.
 - API tokens are stored hashed, shown once, and scoped `read` / `write` / `admin`.
 - Request limits, header-read timeouts, request timeouts and graceful draining are enabled by default.
 - The crawler enforces scope, robots.txt, per-host concurrency and a private-address SSRF guard.

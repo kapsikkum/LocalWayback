@@ -18,6 +18,10 @@ use tower::ServiceExt;
 const API: &str = "/web";
 
 async fn state() -> Arc<AppState> {
+    state_with(|_| {}, false).await
+}
+
+async fn state_with(mutate: impl FnOnce(&mut Config), auth_enabled: bool) -> Arc<AppState> {
     let dir = tempfile::tempdir().expect("tempdir");
     let mut config = Config {
         database: DatabaseConfig {
@@ -28,6 +32,7 @@ async fn state() -> Arc<AppState> {
     };
     config.storage.data_dir = dir.path().join("data");
     config.storage.tiers[0].root = Some(dir.path().join("hot"));
+    mutate(&mut config);
     std::fs::create_dir_all(&config.storage.data_dir).expect("data");
     let pool = db::connect(&config.database).await.expect("connect");
     db::migrate(&pool).await.expect("migrate");
@@ -49,7 +54,7 @@ async fn state() -> Arc<AppState> {
         ingest,
         Arc::new(config),
         dir.path().join("data"),
-        false,
+        auth_enabled,
         None,
         None,
     );
@@ -672,4 +677,231 @@ async fn lazy_attributes_and_plain_web_paths_are_rewritten() {
         inner.contains("href=\"/web/20000101000000/http://example.com/web/app.js\""),
         "{inner}"
     );
+}
+
+fn replay_html_capture() -> &'static [u8] {
+    b"HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n\r\n\
+      <html><head><title>Hi</title></head><body>\
+      <a href=\"/next\">next</a><img src=\"/i.png\">\
+      <script>window.ran = 1;</script></body></html>"
+}
+
+#[tokio::test]
+async fn configured_replay_origin_runs_scripts_and_injects_the_shim() {
+    let state = state_with(
+        |config| {
+            config.wayback.replay_bind = "127.0.0.1:18421".to_string();
+            config.wayback.replay_base_url = "http://localhost:18421".to_string();
+        },
+        false,
+    )
+    .await;
+    insert_capture(
+        &state,
+        "20000101000000",
+        "http://example.com/page",
+        Some((replay_html_capture(), "text/html")),
+    )
+    .await;
+    let ui = content::router_with_state(state.clone());
+
+    let (status, headers, bytes) = request(
+        ui,
+        Request::get(format!("{API}/20000101000000/http://example.com/page"))
+            .body(Body::empty())
+            .expect("request"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let outer = String::from_utf8_lossy(&bytes);
+    assert!(
+        outer.contains(
+            "src=\"http://localhost:18421/web/20000101000000if_/http://example.com/page\""
+        ),
+        "iframe must load the replay origin: {outer}"
+    );
+    assert!(
+        outer.contains("sandbox=\"allow-scripts allow-same-origin allow-forms allow-popups\""),
+        "configured iframe allows scripts but not top navigation: {outer}"
+    );
+    assert!(
+        !outer.contains("allow-top-navigation"),
+        "top navigation must stay blocked: {outer}"
+    );
+    let csp = headers
+        .get("content-security-policy")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default();
+    assert!(
+        csp.contains("frame-src http://localhost:18421"),
+        "UI CSP must allow the replay frame origin: {csp}"
+    );
+
+    let replay = content::replay_router(state.clone()).fallback(content::replay_fallback);
+    let inner_request = Request::get(format!("{API}/20000101000000if_/http://example.com/page"))
+        .extension(content::ReplayOrigin)
+        .body(Body::empty())
+        .expect("request");
+    let (status, headers, bytes) = request(replay.clone(), inner_request).await;
+    assert_eq!(status, StatusCode::OK);
+    let inner = String::from_utf8_lossy(&bytes);
+    assert!(
+        inner.contains("window.__LW={\"origin\":\"http://example.com\",\"prefix\":\"/web/\",\"ts\":\"20000101000000\"}"),
+        "window.__LW config missing: {inner}"
+    );
+    assert!(
+        inner.contains("<script src=\"/__lw/replay.js\"></script>"),
+        "shim script missing: {inner}"
+    );
+    assert!(
+        inner.find("window.__LW").unwrap() < inner.find("<title>").unwrap(),
+        "shim must be injected first in <head>: {inner}"
+    );
+    assert!(
+        inner.contains("<script>window.ran = 1;</script>"),
+        "rewriter keeps archived scripts in replay-origin mode: {inner}"
+    );
+    let inner_csp = headers
+        .get("content-security-policy")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default();
+    assert!(
+        inner_csp.contains("script-src 'self' 'unsafe-inline' 'unsafe-eval'")
+            && inner_csp.contains("frame-ancestors http://127.0.0.1:8420")
+            && inner_csp.contains("connect-src 'self'")
+            && !inner_csp.contains("allow-same-origin")
+            && !inner_csp.contains("sandbox"),
+        "replay-origin CSP mismatch: {inner_csp}"
+    );
+
+    let (status, headers, bytes) = request(
+        replay.clone(),
+        Request::get("/__lw/replay.js")
+            .extension(content::ReplayOrigin)
+            .body(Body::empty())
+            .expect("request"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        headers
+            .get("content-type")
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|value| value.starts_with("application/javascript")),
+        "shim content type"
+    );
+    let shim = String::from_utf8_lossy(&bytes);
+    assert!(shim.contains("window.__LW") && shim.contains("XMLHttpRequest"));
+
+    let (status, headers, _) = request(
+        replay,
+        Request::get("/api/data.json?x=1")
+            .header(
+                "referer",
+                "http://localhost:18421/web/20000101000000if_/http://example.com/page",
+            )
+            .extension(content::ReplayOrigin)
+            .body(Body::empty())
+            .expect("request"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::TEMPORARY_REDIRECT);
+    assert_eq!(
+        headers
+            .get("location")
+            .and_then(|value| value.to_str().ok()),
+        Some("/web/20000101000000if_/http://example.com/api/data.json%3Fx=1")
+    );
+}
+
+#[tokio::test]
+async fn configured_replay_origin_mints_and_checks_tokens_when_auth_is_on() {
+    let state = state_with(
+        |config| {
+            config.wayback.replay_bind = "127.0.0.1:18421".to_string();
+            config.wayback.replay_base_url = "http://localhost:18421".to_string();
+        },
+        true,
+    )
+    .await;
+    insert_capture(
+        &state,
+        "20000101000000",
+        "http://example.com/page",
+        Some((replay_html_capture(), "text/html")),
+    )
+    .await;
+    let ui = content::router_with_state(state.clone());
+    let (status, _, bytes) = request(
+        ui,
+        Request::get(format!("{API}/20000101000000/http://example.com/page"))
+            .body(Body::empty())
+            .expect("request"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let outer = String::from_utf8_lossy(&bytes);
+    let marker = "src=\"http://localhost:18421/r/";
+    let start = outer.find(marker).expect("tokenized iframe src") + marker.len();
+    let rest = &outer[start..];
+    let end = rest.find('/').expect("token end");
+    let token = &rest[..end];
+    assert!(!token.is_empty(), "{outer}");
+    assert!(
+        rest[end..].starts_with("/20000101000000if_/http://example.com/page\""),
+        "unexpected replay URL: {outer}"
+    );
+
+    let replay = content::replay_router(state.clone());
+    let token_url = format!("/r/{token}/20000101000000if_/http://example.com/page");
+    let (status, headers, bytes) = request(
+        replay.clone(),
+        Request::get(&token_url)
+            .extension(content::ReplayOrigin)
+            .body(Body::empty())
+            .expect("request"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let inner = String::from_utf8_lossy(&bytes);
+    assert!(
+        inner.contains(&format!(
+            "src=\"/r/{token}/20000101000000/http://example.com/i.png\""
+        )),
+        "rewriter must emit token-prefixed URLs: {inner}"
+    );
+    let expected_lw = format!(
+        "{{\"origin\":\"http://example.com\",\"prefix\":\"/r/{token}/\",\"ts\":\"20000101000000\"}}"
+    );
+    assert!(
+        inner.contains(&expected_lw),
+        "shim prefix must carry the token: {inner}"
+    );
+    assert!(
+        headers
+            .get("content-security-policy")
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|value| value.contains("frame-ancestors http://127.0.0.1:8420"))
+    );
+
+    let bad_url = format!("/r/{token}x/20000101000000if_/http://example.com/page");
+    let (status, _, _) = request(
+        replay.clone(),
+        Request::get(&bad_url)
+            .extension(content::ReplayOrigin)
+            .body(Body::empty())
+            .expect("request"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    let (status, _, _) = request(
+        replay,
+        Request::get(format!("{API}/20000101000000if_/http://example.com/page"))
+            .extension(content::ReplayOrigin)
+            .body(Body::empty())
+            .expect("request"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
 }
