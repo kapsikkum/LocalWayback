@@ -145,6 +145,7 @@ fn principal(name: &str, role: UserRole) -> AuthPrincipal {
         scopes: None,
         via: AuthVia::Session,
         csrf: None,
+        session_id: None,
     }
 }
 

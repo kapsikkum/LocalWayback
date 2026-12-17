@@ -170,6 +170,21 @@ pub async fn revoke_token(pool: &AnyPool, id: &str) -> Result<bool, AuthError> {
     Ok(result.rows_affected() > 0)
 }
 
+/// Revoke a token only when it belongs to `user_id`.
+pub async fn revoke_owned_token(
+    pool: &AnyPool,
+    user_id: &str,
+    id: &str,
+) -> Result<bool, AuthError> {
+    let result =
+        localwayback_core::db::query("DELETE FROM api_tokens WHERE id = ? AND user_id = ?")
+            .bind(id)
+            .bind(user_id)
+            .execute(pool)
+            .await?;
+    Ok(result.rows_affected() > 0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -205,6 +205,7 @@ fn is_other_shard(path: &str) -> bool {
         || path == "/admin"
         || path == "/admin/torrents"
         || path == "/preferences"
+        || path == "/account"
         || path.starts_with("/items/")
         || path == "/web"
         || path.starts_with("/web/")

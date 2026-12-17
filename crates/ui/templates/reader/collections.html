@@ -27,6 +27,32 @@
 </aside>
 
 <div class="stack-lg">
+  {% if can_write %}
+  <section class="panel" id="new-collection" aria-labelledby="h-new-collection">
+    <div class="panel-h"><h2 id="h-new-collection"><svg class="i"><use href="#i-plus"/></svg>New collection</h2></div>
+    <div class="panel-b stack">
+      <form method="post" action="/collections" class="stack">
+        <div class="grid-2">
+          <label class="field"><span class="label-t">Name</span><input class="input" id="collection-name" name="name" required maxlength="256" placeholder="Photographs 1998"></label>
+          <label class="field"><span class="label-t">Slug</span><input class="input mono" id="collection-slug" name="slug" maxlength="64" placeholder="auto from name" data-slug-source="collection-name"></label>
+        </div>
+        <label class="field"><span class="label-t">Description</span><textarea class="textarea" name="description" rows="2" placeholder="What this collection holds"></textarea></label>
+        {% if can_curate %}
+        <label class="field"><span class="label-t">Visibility</span>
+          <select class="select" name="visibility">
+            <option value="public" selected>public</option>
+            <option value="unlisted">unlisted</option>
+            <option value="private">private</option>
+          </select>
+        </label>
+        {% endif %}
+        <div class="row"><button class="btn btn-primary" type="submit"><svg class="i"><use href="#i-plus"/></svg>Create collection</button></div>
+      </form>
+      <p class="hint">Leave the slug blank to derive it from the name. New collections are public; curators can choose public, unlisted or private visibility.</p>
+    </div>
+  </section>
+  {% endif %}
+
   <section>
     <h2 class="section-title">Collections <span class="t-xs">{{ collections.len() }} total</span></h2>
     {% if collections.len() == 0 %}

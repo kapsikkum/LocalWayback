@@ -17,6 +17,7 @@ Routes served by `crates/ui`. Every screen reads live repositories through
 | `/torrents` | `reader/torrents.html` | Index tab: `torrent` repository list/count/stats/facets |
 | `/torrents/setup` | `reader/setup_torrents.html` | Setup tab: merged torrent + DHT acknowledgement form; admins also see DHT observation, recent runs and blocklist |
 | `/torrents/{infohash}` | `reader/torrent.html` | `torrent` detail, files, policy and archived `.torrent` download |
+| `/account` | `account/index.html` | `AuthService` session, `users::get/set_password`, own `api_tokens` list, `sessions::list_sessions`; `/account/password`, `/account/tokens*`, `/account/sessions/logout-others` mutate only the signed-in user. `/preferences` redirects here. |
 | any unmatched path | `reader/not_found.html` | requested path |
 
 ## Content routes
@@ -26,7 +27,6 @@ Routes served by `crates/ui`. Every screen reads live repositories through
 | `/git*` | `content/git_*.html` | live `localwayback-git` repositories, snapshots, threads, releases, wiki and mirrors |
 | `/web*` | `reader/timemap.html`, `reader/replay.html`, `reader/wayback.html` | IA captures and replay payloads |
 | `/ingest*` | `content/ingest*.html` | live ingest services and torrent gate |
-| `/preferences` | `admin/preferences.html` | theme cookie |
 | `/export` | `reader/export.html` | `localwayback-export` |
 
 ## Admin console routes

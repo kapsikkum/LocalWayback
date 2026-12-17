@@ -73,6 +73,7 @@ async fn home_has_one_browse_by_origin_and_storage_link_is_admin_only() {
         scopes: None,
         via: localwayback_auth::AuthVia::Session,
         csrf: None,
+        session_id: None,
     };
     let (status, body) = get_as(state, Some(viewer)).await;
     assert_eq!(status, StatusCode::OK);

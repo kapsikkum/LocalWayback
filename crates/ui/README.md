@@ -26,6 +26,7 @@ crates/ui/
 │   ├── routes.rs               reader handlers (real repositories)
 │   ├── view.rs                 owned view models + formatting/highlighting
 │   ├── upload.rs               /upload page + streaming multipart fallback
+│   ├── account.rs              /account self-service (theme, password, tokens, sessions)
 │   ├── admin.rs                /admin* live admin console
 │   ├── content.rs              /git*, /web*, /ingest, /export
 │   ├── torrents.rs             /torrents* live torrent index and setup

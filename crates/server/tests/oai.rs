@@ -115,6 +115,7 @@ async fn identify_lists_sets_and_formats() {
         "Local web",
         Some("Community sites"),
         None,
+        "public",
     )
     .await
     .expect("collection");

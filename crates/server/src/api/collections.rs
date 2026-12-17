@@ -10,6 +10,7 @@ use serde_json::json;
 
 use localwayback_auth::Viewer;
 use localwayback_core::repos::collections::{self, CollectionRecord};
+use localwayback_core::validation::validate_collection_name;
 
 use crate::AppState;
 use crate::api::{ApiError, ApiResult, parse_visibility, require_item, resolve_collection};
@@ -58,8 +59,8 @@ pub async fn create(
             "slug must be 1..=64 lower-case letters, digits or '-'",
         ));
     }
-    if body.name.trim().is_empty() || body.name.chars().count() > 256 {
-        return Err(ApiError::bad_request("name must be 1..=256 characters"));
+    if let Err(message) = validate_collection_name(&body.name) {
+        return Err(ApiError::bad_request(message));
     }
     let parent = match body.parent.as_deref() {
         Some(value) if !value.is_empty() => Some(resolve_collection(&state.pool, value).await?),
@@ -71,6 +72,7 @@ pub async fn create(
         body.name.trim(),
         body.description.as_deref(),
         parent.as_deref(),
+        "public",
     )
     .await?;
     let record = collections::get(&state.pool, &id)
@@ -120,9 +122,9 @@ pub async fn update(
     Json(body): Json<UpdateBody>,
 ) -> ApiResult<Json<CollectionRecord>> {
     if let Some(name) = &body.name
-        && (name.trim().is_empty() || name.chars().count() > 256)
+        && let Err(message) = validate_collection_name(name)
     {
-        return Err(ApiError::bad_request("name must be 1..=256 characters"));
+        return Err(ApiError::bad_request(message));
     }
     let visibility = match body.visibility.as_deref() {
         Some(value) => Some(parse_visibility(value)?),

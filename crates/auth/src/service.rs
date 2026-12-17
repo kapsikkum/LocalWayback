@@ -114,6 +114,12 @@ impl AuthService {
         &self.pool
     }
 
+    /// Share the login limiter with other password checks, such as the
+    /// account page's current-password confirmation.
+    pub fn allow_attempt(&self, ip: Option<IpAddr>) -> bool {
+        self.limiter.allow(ip)
+    }
+
     /// Authenticate a username and password. Always takes at least
     /// [`MIN_LOGIN_RESPONSE`] and applies the per-IP attempt limiter.
     pub async fn login(
@@ -202,6 +208,7 @@ impl AuthService {
             scopes: None,
             via: AuthVia::Session,
             csrf: Some(created.csrf.clone()),
+            session_id: Some(created.session_id.clone()),
         };
         Ok(CreatedLogin {
             principal,
@@ -227,6 +234,7 @@ impl AuthService {
             scopes: None,
             via: AuthVia::Session,
             csrf: Some(user.csrf),
+            session_id: Some(user.session_id),
         }))
     }
 
@@ -246,6 +254,7 @@ impl AuthService {
             scopes: Some(user.scopes),
             via: AuthVia::Bearer,
             csrf: None,
+            session_id: None,
         }))
     }
 

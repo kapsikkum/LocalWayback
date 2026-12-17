@@ -12,9 +12,10 @@ use localwayback_core::db;
 use localwayback_core::jobs::JobQueue;
 use localwayback_core::repos::blobs::{self, NewBlob};
 use localwayback_core::repos::items::{self, NewItem};
-use localwayback_core::repos::replicas;
+use localwayback_core::repos::{collections, replicas};
 use localwayback_ingest::IngestService;
 use localwayback_storage::StorageRouter;
+use localwayback_ui::account::router as account_router;
 use localwayback_ui::admin::{router, static_router};
 use sha2::Digest;
 use tempfile::TempDir;
@@ -35,7 +36,6 @@ const ROUTES: &[&str] = &[
     "/admin/crawl",
     "/admin/takedowns",
     "/admin/jobs",
-    "/preferences",
 ];
 
 const CORE_HREFS: &[&str] = &[
@@ -45,11 +45,11 @@ const CORE_HREFS: &[&str] = &[
     "/git",
     "/git/",
     "/torrents",
-    "/torrents/setup",
     "/ingest",
     "/search",
     "/static/design-system.css",
     "/static/shard.css",
+    "/account",
 ];
 
 struct Env {
@@ -486,7 +486,7 @@ async fn admin_ops_screens_have_honest_empty_states() {
 }
 
 #[tokio::test]
-async fn theme_query_and_cookie_and_preferences_post() {
+async fn theme_query_and_cookie_and_account_theme_post() {
     let env = env().await;
     let app = app(env.state.clone());
 
@@ -498,13 +498,20 @@ async fn theme_query_and_cookie_and_preferences_post() {
     assert!(light.contains("data-theme=\"light\""));
     assert!(light.contains("Switch to dark theme"));
 
-    let (status, body, _) = get(&app, "/preferences").await;
+    let account = account_router(env.state.clone()).merge(static_router());
+
+    let (status, body, _) = get(&account, "/account").await;
     assert_eq!(status, StatusCode::OK);
     assert!(body.contains("value=\"light\""));
     assert!(body.contains("value=\"dark\""));
     assert!(body.contains("value=\"system\""));
+    assert!(body.contains("Authentication is disabled"));
+    assert!(
+        !body.contains("href=\"/preferences\""),
+        "static preferences link is gone"
+    );
 
-    let (status, headers) = post_form(&app, "/preferences", "theme=dark").await;
+    let (status, headers) = post_form(&account, "/account/theme", "theme=dark").await;
     assert_eq!(status, StatusCode::SEE_OTHER);
     let cookie = headers
         .get(header::SET_COOKIE)
@@ -514,6 +521,23 @@ async fn theme_query_and_cookie_and_preferences_post() {
 
     let mut cookies = HeaderMap::new();
     cookies.insert(header::COOKIE, "lw_theme=dark".parse().expect("cookie"));
+    let (_, with_cookie, _) = get_with(&account, "/account", cookies.clone()).await;
+    assert!(with_cookie.contains("data-theme=\"dark\""));
+    assert!(with_cookie.contains("value=\"dark\" checked"));
+
+    let (status, _, headers) = get(&account, "/preferences").await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert_eq!(
+        headers.get(header::LOCATION).and_then(|v| v.to_str().ok()),
+        Some("/account")
+    );
+    let (status, headers) = post_form(&account, "/preferences", "theme=dark").await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert_eq!(
+        headers.get(header::LOCATION).and_then(|v| v.to_str().ok()),
+        Some("/account")
+    );
+
     let (_, with_cookie, _) = get_with(&app, "/admin", cookies).await;
     assert!(with_cookie.contains("data-theme=\"dark\""));
 }
@@ -665,6 +689,9 @@ async fn users_page_is_real_and_forms_create_tokens_and_set_visibility() {
     .await;
     assert_eq!(status, StatusCode::SEE_OTHER);
 
+    collections::create(&env.state.pool, "photos", "Photos", None, None, "public")
+        .await
+        .expect("collection");
     // The old collection-visibility and delete UI endpoints are gone; the
     // collections page and the admin API own those operations now.
     let (status, _) = post_form(

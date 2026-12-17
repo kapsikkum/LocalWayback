@@ -56,6 +56,47 @@
     </div>
   </section>
 
+  {% if detail.can_edit %}
+  <section class="panel" id="edit-item" aria-label="Edit item">
+    <div class="panel-h"><h2><svg class="i"><use href="#i-edit"/></svg>Edit item</h2></div>
+    <div class="panel-b stack">
+      <form method="post" action="/items/{{ detail.item.id }}/edit" class="stack">
+        <label class="field"><span class="label-t">Title</span><input class="input" name="title" required maxlength="1024" value="{{ detail.item.title }}"></label>
+        <label class="field"><span class="label-t">Description</span><textarea class="textarea" name="description" rows="3">{% match detail.item.description %}{% when Some with (description) %}{{ description }}{% when None %}{% endmatch %}</textarea></label>
+        <label class="field"><span class="label-t">Tags (one per line, e.g. year:1998)</span><textarea class="textarea mono" name="tags" rows="2" placeholder="plain-tag&#10;namespace:value">{{ detail.tags_input }}</textarea></label>
+        <input type="hidden" name="original_tags" value="{{ detail.tags_original }}">
+        <label class="field"><span class="label-t">Collection</span>
+          <select class="select" name="collection">
+            {% if detail.collection_value == "__keep__" %}
+            <option value="__keep__" selected>Keep current collections</option>
+            {% endif %}
+            <option value=""{% if detail.collection_value == "" %} selected{% endif %}>No collection</option>
+            {% for collection in detail.collection_options %}
+            <option value="{{ collection.slug }}"{% if detail.collection_value == collection.slug %} selected{% endif %}>{{ collection.name }}</option>
+            {% endfor %}
+          </select>
+        </label>
+        <div class="row"><button class="btn btn-primary" type="submit">Save changes</button></div>
+      </form>
+      {% if detail.can_curate %}
+      <div class="row-wrap">
+        {% if detail.item.pinned %}
+        <form method="post" action="/items/{{ detail.item.id }}/unpin"><button class="btn btn-sm" type="submit"><svg class="i"><use href="#i-pin"/></svg>Unpin</button></form>
+        {% else %}
+        <form method="post" action="/items/{{ detail.item.id }}/pin"><button class="btn btn-sm" type="submit"><svg class="i"><use href="#i-pin"/></svg>Pin</button></form>
+        {% endif %}
+      </div>
+      {% endif %}
+      <form method="post" action="/items/{{ detail.item.id }}/delete" class="stack">
+        <p class="t-xs t-3">Delete is a soft delete: the item disappears from listings, search and item pages, but the stored bytes and metadata remain in the archive for an operator to recover.</p>
+        <label class="check"><input type="checkbox" name="confirm" value="yes" required> I understand: delete this item</label>
+        <div class="row"><button class="btn btn-danger" type="submit"><svg class="i"><use href="#i-x"/></svg>Delete item</button></div>
+      </form>
+      <p class="hint">Tags, collection membership and pinning need curator permissions; title, description and delete are also available to the uploader who created this item.</p>
+    </div>
+  </section>
+  {% endif %}
+
   <section class="panel" aria-label="Metadata">
     <div class="panel-h"><h2><svg class="i"><use href="#i-list"/></svg>Metadata</h2></div>
     <div class="panel-b">
