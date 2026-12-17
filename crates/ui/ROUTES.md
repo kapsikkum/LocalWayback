@@ -22,10 +22,3 @@ template with live data.
 | `GET`, `HEAD /api/v1/items/{id}/raw` | stream payload inline for safe MIME, with `Range` |
 | `GET`, `HEAD /api/v1/items/{id}/download` | stream payload as an attachment, with `Range` |
 | `GET /api/v1/items/{id}/preview/{kind}` | cached derivative (`thumb256`, `thumb1024`, `poster`, `waveform`, `pdf_page1`, `text`, `archive`, `epub`, `warc`, `fallback`); `202` on a miss |
-
-## Fixture-backed for now
-
-`/admin*`, `/git*`, `/torrents*`, `/web*`, `/ingest`, `/export` and
-`/preferences` render `fixtures/` until their repositories exist. `/web*`
-templates are shared with the future capture backend but currently use the
-fixture capture.
