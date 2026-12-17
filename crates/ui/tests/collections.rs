@@ -55,6 +55,7 @@ fn principal(role: UserRole, user_id: Option<&str>) -> AuthPrincipal {
         scopes: None,
         via: AuthVia::Bearer,
         csrf: None,
+        session_id: None,
     }
 }
 

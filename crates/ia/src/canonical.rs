@@ -68,8 +68,12 @@ pub fn url_key(input: &str) -> Option<String> {
 
 /// Reversed-host SURT prefix for one host, including the closing `)` that
 /// separates a host from its path: `example.com` -> `com,example)`.
-/// A numeric port, if present, stays attached to the host (`example.com:8443`
-/// -> `com,example:8443)`). Returns `None` for an empty or malformed host.
+///
+/// A numeric port is part of the host identity, so `example.com:8443` ->
+/// `com,example:8443)` is a separate host from `example.com`. Domain wildcard
+/// searches (`*.example.com`) therefore cover default-port keys only; port
+/// variants are separate hosts.
+/// Returns `None` for an empty or malformed host.
 pub fn host_key(host: &str) -> Option<String> {
     let trimmed = host.trim().trim_end_matches('.').to_ascii_lowercase();
     if trimmed.is_empty() {
@@ -278,6 +282,17 @@ mod tests {
         assert!("com,example)/docs/a" < high.as_str());
         assert!("com,example)/docs/" < high.as_str());
         assert!("com,example)/docs0" >= high.as_str());
+    }
+
+    #[test]
+    fn prefix_range_handles_unicode_prefixes() {
+        let (low, high) = prefix_range("com,example)/café");
+        assert_eq!(low, "com,example)/café");
+        assert_eq!(high, "com,example)/cafê");
+        let inside = "com,example)/café/logo";
+        assert!(inside >= low.as_str());
+        assert!(inside < high.as_str());
+        assert!("com,example)/cafê/logo" >= high.as_str());
     }
 
     #[test]

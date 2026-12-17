@@ -181,9 +181,9 @@
       {% if view.years.is_empty() %}
         <p class="t-sm t-2">No captures match this filter.</p>
       {% else %}
-      <div class="histo" aria-label="Capture histogram by year">
+      <div class="histo" role="group" aria-label="Capture histogram by year">
         {% for year in view.years %}
-        <a class="col{% if year.selected %} is-sel{% endif %}" href="{{ year.href }}" title="{{ year.year }}: {{ year.label }} capture(s)">
+        <a class="col{% if year.selected %} is-sel{% endif %}" href="{{ year.href }}" aria-label="{{ year.aria_label }}" title="{{ year.aria_label }}"{% if year.selected %} aria-current="true"{% endif %}>
           <i class="{{ year.height_class }}"></i>
         </a>
         {% endfor %}
@@ -224,7 +224,7 @@
               {% if cell.blank %}
                 <span class="d off"></span>
               {% else if cell.count > 0 %}
-                <a class="d cal-l{{ cell.intensity }}{% if cell.selected %} is-sel{% endif %}" href="{{ cell.href }}" title="{{ cell.count }} capture(s) on {{ month.name }} {{ cell.day }}"><span>{{ cell.day }}</span><small>{{ cell.count_label }}</small></a>
+                <a class="d cal-l{{ cell.intensity }}{% if cell.selected %} is-sel{% endif %}" href="{{ cell.href }}" aria-label="{{ cell.aria_label }}" title="{{ cell.aria_label }}"{% if cell.selected %} aria-current="true"{% endif %}><span>{{ cell.day }}</span><small>{{ cell.count_label }}</small></a>
               {% else %}
                 <span class="d">{{ cell.day }}</span>
               {% endif %}

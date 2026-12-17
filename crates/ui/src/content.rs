@@ -6,7 +6,8 @@
 use crate::fixtures::content as fixture_data;
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use std::path::Path as FsPath;
 
@@ -51,7 +52,7 @@ use localwayback_ia::{
     replay as ia_replay, repo as ia_repo, url_key_variants,
 };
 use serde::Deserialize;
-use url::Url;
+use url::{Host, Url};
 
 /// Static assets owned by this shard. The integrator serves these from the
 /// core `/static/*` handler; the shard deliberately does not add a route.
@@ -2528,7 +2529,7 @@ struct CaptureView {
 #[derive(Debug, Clone, Default)]
 struct YearView {
     year: String,
-    label: String,
+    aria_label: String,
     href: String,
     height_class: String,
     selected: bool,
@@ -2547,6 +2548,7 @@ struct CalCell {
     day: String,
     count: i64,
     count_label: String,
+    aria_label: String,
     href: String,
     intensity: u8,
     selected: bool,
@@ -2772,6 +2774,60 @@ struct WebQuery {
 
 const SITE_PAGE_SIZE: i64 = 24;
 const RECENT_LIMIT: i64 = 24;
+const LANDING_CACHE_TTL: Duration = Duration::from_secs(60);
+
+#[derive(Clone)]
+struct LandingSnapshot {
+    sites: Vec<ia_repo::SiteSummary>,
+    total_captures: i64,
+    payload_captures: i64,
+}
+
+struct LandingCacheEntry {
+    snapshot: LandingSnapshot,
+    fetched_at: Instant,
+}
+
+static LANDING_CACHE: OnceLock<Mutex<HashMap<String, LandingCacheEntry>>> = OnceLock::new();
+
+async fn landing_snapshot(app: &Arc<AppState>) -> std::result::Result<LandingSnapshot, String> {
+    let key = app.config.database.url.clone();
+    let cache = LANDING_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock()
+        && let Some(entry) = guard.get(&key)
+        && entry.fetched_at.elapsed() < LANDING_CACHE_TTL
+    {
+        return Ok(entry.snapshot.clone());
+    }
+    let sites = ia_repo::list_all_sites(&app.pool)
+        .await
+        .map_err(|err| err.to_string())?;
+    let total_captures = ia_repo::count(&app.pool)
+        .await
+        .map_err(|err| err.to_string())?;
+    let payload_captures = ia_repo::count_with_payload(&app.pool)
+        .await
+        .map_err(|err| err.to_string())?;
+    let snapshot = LandingSnapshot {
+        sites,
+        total_captures,
+        payload_captures,
+    };
+    if let Ok(mut guard) = cache.lock() {
+        guard.insert(
+            key,
+            LandingCacheEntry {
+                snapshot: snapshot.clone(),
+                fetched_at: Instant::now(),
+            },
+        );
+    }
+    Ok(snapshot)
+}
+
+fn non_empty(raw: Option<&str>) -> Option<&str> {
+    raw.map(str::trim).filter(|value| !value.is_empty())
+}
 
 fn page_number(raw: Option<&str>) -> u32 {
     raw.and_then(|value| value.trim().parse::<u32>().ok())
@@ -2779,33 +2835,49 @@ fn page_number(raw: Option<&str>) -> u32 {
         .max(1)
 }
 
-fn parse_status(raw: Option<&str>) -> Option<ia_repo::StatusBand> {
-    raw.and_then(ia_repo::StatusBand::parse)
+fn parse_status(
+    raw: Option<&str>,
+) -> std::result::Result<Option<ia_repo::StatusBand>, &'static str> {
+    let Some(raw) = non_empty(raw) else {
+        return Ok(None);
+    };
+    ia_repo::StatusBand::parse(raw)
+        .map(Some)
+        .ok_or("status must be 2xx, 3xx or 4xx-5xx")
 }
 
-fn parse_year(raw: Option<&str>) -> Option<String> {
-    let year = raw?.trim();
+fn parse_year(raw: Option<&str>) -> std::result::Result<Option<String>, &'static str> {
+    let Some(year) = non_empty(raw) else {
+        return Ok(None);
+    };
     if year.len() != 4 || !year.chars().all(|ch| ch.is_ascii_digit()) {
-        return None;
+        return Err("year must be four digits");
     }
-    let value: i32 = year.parse().ok()?;
+    let value: i32 = year.parse().map_err(|_| "year must be four digits")?;
     if (1000..=9998).contains(&value) {
-        Some(year.to_string())
+        Ok(Some(year.to_string()))
     } else {
-        None
+        Err("year is out of range")
     }
 }
 
-fn parse_day(raw: Option<&str>) -> Option<String> {
-    let day = raw?.trim();
+fn parse_day(raw: Option<&str>) -> std::result::Result<Option<String>, &'static str> {
+    let Some(day) = non_empty(raw) else {
+        return Ok(None);
+    };
     if day.len() != 8 || !day.chars().all(|ch| ch.is_ascii_digit()) {
-        return None;
+        return Err("day must be YYYYMMDD");
     }
-    let year: i32 = day[0..4].parse().ok()?;
-    let month: u8 = day[4..6].parse().ok()?;
-    let day_of_month: u8 = day[6..8].parse().ok()?;
-    time::Date::from_calendar_date(year, time::Month::try_from(month).ok()?, day_of_month).ok()?;
-    Some(day.to_string())
+    let year: i32 = day[0..4].parse().map_err(|_| "day must be YYYYMMDD")?;
+    let month: u8 = day[4..6].parse().map_err(|_| "day must be YYYYMMDD")?;
+    let day_of_month: u8 = day[6..8].parse().map_err(|_| "day must be YYYYMMDD")?;
+    time::Date::from_calendar_date(
+        year,
+        time::Month::try_from(month).map_err(|_| "day must be YYYYMMDD")?,
+        day_of_month,
+    )
+    .map_err(|_| "day is not a valid calendar date")?;
+    Ok(Some(day.to_string()))
 }
 
 fn format_day_label(day: &str) -> String {
@@ -2940,15 +3012,21 @@ fn page_count(total: i64, page_size: i64) -> u32 {
 fn build_calendar(
     year: String,
     encoded_url: &str,
+    status: Option<ia_repo::StatusBand>,
     day_counts: &HashMap<String, i64>,
     month_counts: &HashMap<String, i64>,
     selected_day: Option<&str>,
 ) -> Option<CalendarView> {
     let year_value: i32 = year.parse().ok()?;
+    let status_suffix = match status {
+        Some(band) => format!("&status={}", band.as_str()),
+        None => String::new(),
+    };
     let max = day_counts.values().copied().max().unwrap_or(0);
     let mut months = Vec::with_capacity(12);
     for month_number in 1..=12u8 {
         let month = time::Month::try_from(month_number).ok()?;
+        let month_name = month.to_string();
         let first = time::Date::from_calendar_date(year_value, month, 1).ok()?;
         let (next_year, next_month) = if month_number == 12 {
             (year_value + 1, time::Month::January)
@@ -2983,16 +3061,19 @@ fn build_calendar(
             } else {
                 (((count as f64 / max as f64) * 4.0).ceil() as u8).clamp(1, 4)
             };
-            let href = format!("/web?url={encoded_url}&day={key}");
+            let href =
+                format!("/web?url={encoded_url}&year={year_value:04}&day={key}{status_suffix}");
+            let count_text = crate::view::format_count(count);
+            let aria_label = format!(
+                "{month_name} {day_of_month}, {year_value:04}: {count_text} capture{}",
+                if count == 1 { "" } else { "s" }
+            );
             cells.push(CalCell {
                 blank: false,
                 day: day_of_month.to_string(),
                 count,
-                count_label: if count > 0 {
-                    crate::view::format_count(count)
-                } else {
-                    String::new()
-                },
+                count_label: if count > 0 { count_text } else { String::new() },
+                aria_label,
                 href,
                 intensity,
                 selected: selected_day == Some(key.as_str()),
@@ -3001,7 +3082,7 @@ fn build_calendar(
         let month_key = format!("{month_number:02}");
         let month_total = month_counts.get(&month_key).copied().unwrap_or(0);
         months.push(CalMonth {
-            name: month.to_string(),
+            name: month_name,
             total_label: if month_total > 0 {
                 format!("{} captures", crate::view::format_count(month_total))
             } else {
@@ -3018,13 +3099,17 @@ fn build_calendar(
         total,
         months,
         prev_href: if year_value > 1000 {
-            Some(format!("/web?url={encoded_url}&year={prev_year}"))
+            Some(format!(
+                "/web?url={encoded_url}&year={prev_year:04}{status_suffix}"
+            ))
         } else {
             None
         },
         prev_label: prev_year.to_string(),
         next_href: if year_value < 9999 {
-            Some(format!("/web?url={encoded_url}&year={next_year}"))
+            Some(format!(
+                "/web?url={encoded_url}&year={next_year:04}{status_suffix}"
+            ))
         } else {
             None
         },
@@ -3058,7 +3143,11 @@ fn parse_site_search(raw: &str) -> std::result::Result<SiteSearch, String> {
     }
     if let Some(rest) = trimmed.strip_prefix("*.") {
         let host_raw = rest.trim_end_matches('/').trim();
-        let host_key = ia_canonical::host_key(host_raw)
+        let host_name = match Host::parse(host_raw) {
+            Ok(Host::Domain(domain)) => domain,
+            _ => return Err(format!("{raw:?} is not a valid domain.")),
+        };
+        let host_key = ia_canonical::host_key(&host_name)
             .ok_or_else(|| format!("{raw:?} is not a valid domain."))?;
         let base = host_key
             .strip_suffix(')')
@@ -3066,6 +3155,8 @@ fn parse_site_search(raw: &str) -> std::result::Result<SiteSearch, String> {
             .to_string();
         let host = display_host(&host_key);
         let query = format!("*.{host}");
+        // Host keys include any port, so this range covers the default-port
+        // domain and its subdomains; `example.com:8443` stays a separate host.
         let ranges = vec![
             ia_canonical::prefix_range(&host_key),
             ia_canonical::prefix_range(&format!("{base},")),
@@ -3083,20 +3174,19 @@ fn parse_site_search(raw: &str) -> std::result::Result<SiteSearch, String> {
             breadcrumbs,
         });
     }
-    let mut prefix_raw = trimmed.to_string();
-    if !prefix_raw.ends_with('*') {
-        prefix_raw.push_str("/*");
-    }
-    let prefix_part = prefix_raw.trim_end_matches('*').trim();
+    let (typed_query, prefix_part) = match trimmed.strip_suffix('*') {
+        Some(prefix) => (trimmed.to_string(), prefix.trim().to_string()),
+        None => (format!("{trimmed}*"), trimmed.to_string()),
+    };
     if prefix_part.contains('*') {
         return Err("Use a single trailing * for prefix searches.".to_string());
     }
     if prefix_part.is_empty() {
         return Err("Enter a site or prefix such as example.com/*.".to_string());
     }
-    let key = ia_canonical::url_key(prefix_part)
+    let key = ia_canonical::url_key(&prefix_part)
         .ok_or_else(|| format!("{raw:?} is not a valid site or URL prefix."))?;
-    let parsed = parse_like_url(prefix_part)
+    let parsed = parse_like_url(&prefix_part)
         .filter(|url| url.host_str().is_some())
         .ok_or_else(|| format!("{raw:?} is not a valid site or URL prefix."))?;
     let host_base = parsed.host_str().unwrap_or_default().to_ascii_lowercase();
@@ -3108,27 +3198,38 @@ fn parse_site_search(raw: &str) -> std::result::Result<SiteSearch, String> {
     if path.is_empty() {
         path.push('/');
     }
-    let title = if path == "/" {
-        format!("{host}/*")
-    } else {
-        format!("{host}{}/*", path.trim_end_matches('/'))
-    };
-    let query = title.clone();
+    let query = typed_query;
+    let title = query.clone();
     let ranges = vec![ia_canonical::prefix_range(&key)];
+    let path_trimmed = path.trim_end_matches('/');
+    let host_query = format!("{host}/*");
     let mut breadcrumbs = vec![SiteCrumb {
         label: host.clone(),
-        href: site_href(&format!("{host}/*"), None, 1),
-        current: path == "/",
+        href: site_href(
+            if path_trimmed.is_empty() {
+                &query
+            } else {
+                &host_query
+            },
+            None,
+            1,
+        ),
+        current: path_trimmed.is_empty(),
     }];
     let mut accumulated = String::new();
     for segment in path.split('/').filter(|segment| !segment.is_empty()) {
         accumulated.push('/');
         accumulated.push_str(segment);
-        let crumb_query = format!("{host}{accumulated}/*");
+        let is_last = accumulated == path_trimmed;
+        let crumb_query = if is_last {
+            query.clone()
+        } else {
+            format!("{host}{accumulated}/*")
+        };
         breadcrumbs.push(SiteCrumb {
             label: segment.to_string(),
             href: site_href(&crumb_query, None, 1),
-            current: crumb_query == query,
+            current: is_last,
         });
     }
     Ok(SiteSearch {
@@ -3140,23 +3241,35 @@ fn parse_site_search(raw: &str) -> std::result::Result<SiteSearch, String> {
     })
 }
 
+fn record_error(slot: &mut Option<String>, err: impl ToString) {
+    if slot.is_none() {
+        *slot = Some(err.to_string());
+    }
+}
+
 async fn load_landing_view(app: Option<&Arc<AppState>>, page: u32) -> WebView {
     let mut view = WebView::default();
     let Some(app) = app else {
         view.error = Some("No capture database is attached to this UI shard.".to_string());
         return view;
     };
-    view.count = ia_repo::count(&app.pool).await.unwrap_or(0);
-    view.payload_count = ia_repo::count_with_payload(&app.pool).await.unwrap_or(0);
-    view.site_total = ia_repo::count_sites(&app.pool).await.unwrap_or(0);
-    view.site_total_label = crate::view::format_count(view.site_total);
-    view.site_pages = page_count(view.site_total, SITE_PAGE_SIZE);
-    view.site_page = page.clamp(1, view.site_pages.max(1));
-    let offset = i64::from(view.site_page.saturating_sub(1)) * SITE_PAGE_SIZE;
-    match ia_repo::list_sites(&app.pool, SITE_PAGE_SIZE, offset).await {
-        Ok(rows) => {
-            view.sites = rows
-                .into_iter()
+    match landing_snapshot(app).await {
+        Ok(snapshot) => {
+            view.count = snapshot.total_captures;
+            view.payload_count = snapshot.payload_captures;
+            view.site_total = i64::try_from(snapshot.sites.len()).unwrap_or(i64::MAX);
+            view.site_total_label = crate::view::format_count(view.site_total);
+            view.site_pages = page_count(view.site_total, SITE_PAGE_SIZE);
+            view.site_page = page.clamp(1, view.site_pages.max(1));
+            let start =
+                usize::try_from(i64::from(view.site_page.saturating_sub(1)) * SITE_PAGE_SIZE)
+                    .unwrap_or(usize::MAX);
+            let take = usize::try_from(SITE_PAGE_SIZE).unwrap_or(usize::MAX);
+            view.sites = snapshot
+                .sites
+                .iter()
+                .skip(start)
+                .take(take)
                 .map(|row| {
                     let host = display_host(&row.host_key);
                     let href = site_href(&format!("{host}/*"), None, 1);
@@ -3171,7 +3284,7 @@ async fn load_landing_view(app: Option<&Arc<AppState>>, page: u32) -> WebView {
                 })
                 .collect();
         }
-        Err(err) => view.error = Some(err.to_string()),
+        Err(err) => record_error(&mut view.error, err),
     }
     if view.site_page > 1 {
         view.sites_prev_href = Some(format!("/web?page={}", view.site_page - 1));
@@ -3181,7 +3294,7 @@ async fn load_landing_view(app: Option<&Arc<AppState>>, page: u32) -> WebView {
     }
     match ia_repo::list_recent(&app.pool, RECENT_LIMIT).await {
         Ok(rows) => view.recent = rows.iter().map(capture_view).collect(),
-        Err(err) => view.error = Some(err.to_string()),
+        Err(err) => record_error(&mut view.error, err),
     }
     view
 }
@@ -3216,31 +3329,37 @@ async fn load_url_view(
     }
     match ia_repo::list_for_keys_band(&app.pool, &keys, status, 500).await {
         Ok(rows) => view.captures = rows.iter().map(capture_view).collect(),
-        Err(err) => view.error = Some(err.to_string()),
+        Err(err) => record_error(&mut view.error, err),
     }
-    view.count = ia_repo::count_for_keys_band(&app.pool, &keys, status)
-        .await
-        .unwrap_or(0);
-    view.payload_count = ia_repo::count_with_payload_for_keys(&app.pool, &keys)
-        .await
-        .unwrap_or(0);
-    view.nearest = ia_repo::nearest(&app.pool, &keys, "99999999999999")
-        .await
-        .ok()
-        .flatten()
-        .map(|row| capture_view(&row));
-    let year_counts = ia_repo::counts_by_year_band(&app.pool, &keys, status)
-        .await
-        .unwrap_or_else(|err| {
-            view.error = Some(err.to_string());
+    match ia_repo::count_for_keys_band(&app.pool, &keys, status).await {
+        Ok(count) => view.count = count,
+        Err(err) => record_error(&mut view.error, err),
+    }
+    match ia_repo::count_with_payload_for_keys(&app.pool, &keys).await {
+        Ok(count) => view.payload_count = count,
+        Err(err) => record_error(&mut view.error, err),
+    }
+    match ia_repo::nearest(&app.pool, &keys, "99999999999999").await {
+        Ok(row) => view.nearest = row.map(|row| capture_view(&row)),
+        Err(err) => record_error(&mut view.error, err),
+    }
+    let year_counts = match ia_repo::counts_by_year_band(&app.pool, &keys, status).await {
+        Ok(rows) => rows,
+        Err(err) => {
+            record_error(&mut view.error, err);
             Vec::new()
-        });
+        }
+    };
     let max_count = year_counts
         .iter()
         .map(|(_, count)| *count)
         .max()
         .unwrap_or(0);
     let selected_year = year;
+    let status_suffix = match status {
+        Some(band) => format!("&status={}", band.as_str()),
+        None => String::new(),
+    };
     view.years = year_counts
         .into_iter()
         .map(|(year, count)| {
@@ -3250,25 +3369,44 @@ async fn load_url_view(
                 ((count.saturating_mul(20) + max_count - 1) / max_count).clamp(1, 20)
             };
             let selected = selected_year == Some(year.as_str());
+            let label = crate::view::format_count(count);
             YearView {
-                href: format!("/web?url={encoded}&year={year}"),
+                href: format!("/web?url={encoded}&year={year}{status_suffix}"),
+                aria_label: format!(
+                    "{year}: {label} capture{}",
+                    if count == 1 { "" } else { "s" }
+                ),
                 year,
-                label: crate::view::format_count(count),
                 height_class: format!("h{height}"),
                 selected,
             }
         })
         .collect();
     if let Some(year) = year {
-        let day_rows = ia_repo::counts_by_day(&app.pool, &keys, year, status)
-            .await
-            .unwrap_or_default();
-        let month_rows = ia_repo::counts_by_month(&app.pool, &keys, year, status)
-            .await
-            .unwrap_or_default();
+        let day_rows = match ia_repo::counts_by_day(&app.pool, &keys, year, status).await {
+            Ok(rows) => rows,
+            Err(err) => {
+                record_error(&mut view.error, err);
+                Vec::new()
+            }
+        };
+        let month_rows = match ia_repo::counts_by_month(&app.pool, &keys, year, status).await {
+            Ok(rows) => rows,
+            Err(err) => {
+                record_error(&mut view.error, err);
+                Vec::new()
+            }
+        };
         let day_counts: HashMap<String, i64> = day_rows.into_iter().collect();
         let month_counts: HashMap<String, i64> = month_rows.into_iter().collect();
-        view.calendar = build_calendar(year.to_string(), &encoded, &day_counts, &month_counts, day);
+        view.calendar = build_calendar(
+            year.to_string(),
+            &encoded,
+            status,
+            &day_counts,
+            &month_counts,
+            day,
+        );
     }
     if let Some(day) = day {
         match ia_repo::list_for_day(&app.pool, &keys, day, status, 500).await {
@@ -3304,19 +3442,18 @@ async fn load_site_view(
     raw: &str,
     status: Option<ia_repo::StatusBand>,
     page: u32,
-) -> SiteView {
+) -> std::result::Result<SiteView, String> {
     let mut view = SiteView {
         query: raw.trim().to_string(),
         status_chips: site_status_chips(raw.trim(), status),
         ..SiteView::default()
     };
-    let search = match parse_site_search(raw) {
-        Ok(search) => search,
-        Err(message) => {
-            view.error = Some(message);
-            return view;
-        }
-    };
+    if raw.trim().is_empty() {
+        view.error =
+            Some("Enter a site or prefix such as example.com/* or *.example.com.".to_string());
+        return Ok(view);
+    }
+    let search = parse_site_search(raw)?;
     view.query = search.query.clone();
     view.title = search.title.clone();
     view.host = search.host.clone();
@@ -3324,11 +3461,15 @@ async fn load_site_view(
     view.status_chips = site_status_chips(&search.query, status);
     let Some(app) = app else {
         view.error = Some("No capture database is attached to this UI shard.".to_string());
-        return view;
+        return Ok(view);
     };
-    view.total = ia_repo::count_site_urls(&app.pool, &search.ranges, status)
-        .await
-        .unwrap_or(0);
+    match ia_repo::count_site_urls(&app.pool, &search.ranges, status).await {
+        Ok(total) => view.total = total,
+        Err(err) => {
+            record_error(&mut view.error, err);
+            return Ok(view);
+        }
+    }
     view.total_label = crate::view::format_count(view.total);
     view.pages = page_count(view.total, SITE_PAGE_SIZE);
     view.page = page.clamp(1, view.pages.max(1));
@@ -3358,9 +3499,9 @@ async fn load_site_view(
                 })
                 .collect();
         }
-        Err(err) => view.error = Some(err.to_string()),
+        Err(err) => record_error(&mut view.error, err),
     }
-    view
+    Ok(view)
 }
 
 /// What the capture panel can offer (always shown on a URL page).
@@ -3512,6 +3653,14 @@ fn is_site_query(raw: &str) -> bool {
     !trimmed.is_empty() && (trimmed.starts_with("*.") || trimmed.ends_with('*'))
 }
 
+fn invalid_query_response() -> Response {
+    error_page(
+        StatusCode::BAD_REQUEST,
+        "Invalid wayback query",
+        "Check the year, day, status, site or page parameter and try again.",
+    )
+}
+
 async fn web(
     Extension(Theme(theme)): Extension<Theme>,
     app: Option<Extension<Arc<AppState>>>,
@@ -3525,23 +3674,36 @@ async fn web(
         .unwrap_or("")
         .trim()
         .to_string();
-    let status = parse_status(query.status.as_deref());
+    let status = match parse_status(query.status.as_deref()) {
+        Ok(status) => status,
+        Err(_) => return invalid_query_response(),
+    };
     if is_site_query(&raw) {
-        let view = load_site_view(
+        let view = match load_site_view(
             app.as_ref(),
             &raw,
             status,
             page_number(query.page.as_deref()),
         )
-        .await;
+        .await
+        {
+            Ok(view) => view,
+            Err(_) => return invalid_query_response(),
+        };
         return render(WaybackSiteTmpl {
             theme,
             nav: "web",
             view,
         });
     }
-    let year = parse_year(query.year.as_deref());
-    let day = parse_day(query.day.as_deref());
+    let year = match parse_year(query.year.as_deref()) {
+        Ok(year) => year,
+        Err(_) => return invalid_query_response(),
+    };
+    let day = match parse_day(query.day.as_deref()) {
+        Ok(day) => day,
+        Err(_) => return invalid_query_response(),
+    };
     let view = if raw.is_empty() {
         load_landing_view(app.as_ref(), page_number(query.page.as_deref())).await
     } else {
@@ -3580,14 +3742,21 @@ async fn web_site(
         .unwrap_or("")
         .trim()
         .to_string();
-    let status = parse_status(query.status.as_deref());
-    let view = load_site_view(
+    let status = match parse_status(query.status.as_deref()) {
+        Ok(status) => status,
+        Err(_) => return invalid_query_response(),
+    };
+    let view = match load_site_view(
         app.as_ref(),
         &raw,
         status,
         page_number(query.page.as_deref()),
     )
-    .await;
+    .await
+    {
+        Ok(view) => view,
+        Err(_) => return invalid_query_response(),
+    };
     render(WaybackSiteTmpl {
         theme,
         nav: "web",

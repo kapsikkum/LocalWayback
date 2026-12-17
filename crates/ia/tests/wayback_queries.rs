@@ -106,6 +106,51 @@ async fn sites_group_by_host_and_site_urls_filter_by_range_and_status() {
 }
 
 #[tokio::test]
+async fn site_range_excludes_boundary_hosts_and_latest_respects_band() {
+    let pool = pool().await;
+    capture(&pool, "http://example.com/ok", "20000101000000", Some(200)).await;
+    capture(&pool, "https://example.com/ok", "20010101000000", Some(404)).await;
+    capture(
+        &pool,
+        "http://example.community/a",
+        "20000101000000",
+        Some(200),
+    )
+    .await;
+    capture(&pool, "http://a.example.com/", "20000101000000", Some(200)).await;
+
+    let root = host_key("example.com").expect("host key");
+    let range = vec![prefix_range(&root)];
+    let all = repo::list_site_urls(&pool, &range, None, 10, 0)
+        .await
+        .expect("urls");
+    assert_eq!(all.len(), 1);
+    assert_eq!(all[0].original_url, "https://example.com/ok");
+    assert_eq!(all[0].last_status, Some(404));
+    assert!(
+        all.iter().all(|row| !row.url_key.contains("community")),
+        "boundary host example.community must be excluded"
+    );
+
+    let ok = repo::list_site_urls(&pool, &range, Some(StatusBand::Success), 10, 0)
+        .await
+        .expect("filtered urls");
+    assert_eq!(ok.len(), 1);
+    assert_eq!(ok[0].captures, 1);
+    assert_eq!(ok[0].original_url, "http://example.com/ok");
+    assert_eq!(ok[0].last_status, Some(200));
+
+    let base = root.trim_end_matches(')');
+    let domain_ranges = vec![prefix_range(&root), prefix_range(&format!("{base},"))];
+    assert_eq!(
+        repo::count_site_urls(&pool, &domain_ranges, None)
+            .await
+            .expect("domain count"),
+        2
+    );
+}
+
+#[tokio::test]
 async fn year_month_day_queries_and_recent_order() {
     let pool = pool().await;
     capture(

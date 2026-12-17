@@ -425,12 +425,24 @@ fn host_key_expr() -> &'static str {
     }
 }
 
+fn url_key_col() -> &'static str {
+    if localwayback_core::db::is_postgres() {
+        "url_key COLLATE \"C\""
+    } else {
+        "url_key"
+    }
+}
+
 fn push_status_band(builder: &mut QueryBuilder<'_>, band: Option<StatusBand>) {
+    push_status_band_on(builder, "status", band);
+}
+
+fn push_status_band_on(builder: &mut QueryBuilder<'_>, column: &str, band: Option<StatusBand>) {
     if let Some(band) = band {
         let (low, high) = band.bounds();
-        builder.push(" AND status >= ");
+        builder.push(format!(" AND {column} >= "));
         builder.push_bind(low);
-        builder.push(" AND status < ");
+        builder.push(format!(" AND {column} < "));
         builder.push_bind(high);
     }
 }
@@ -440,13 +452,14 @@ fn push_key_ranges<'a>(builder: &mut QueryBuilder<'a>, ranges: &'a [(String, Str
     if ranges.is_empty() {
         builder.push("1 = 0");
     } else {
+        let column = url_key_col();
         for (index, (low, high)) in ranges.iter().enumerate() {
             if index > 0 {
                 builder.push(" OR ");
             }
-            builder.push("(url_key >= ");
+            builder.push(format!("({column} >= "));
             builder.push_bind(low);
-            builder.push(" AND url_key < ");
+            builder.push(format!(" AND {column} < "));
             builder.push_bind(high);
             builder.push(")");
         }
@@ -454,22 +467,33 @@ fn push_key_ranges<'a>(builder: &mut QueryBuilder<'a>, ranges: &'a [(String, Str
     builder.push(")");
 }
 
-pub async fn list_sites(pool: &AnyPool, limit: i64, offset: i64) -> Result<Vec<SiteSummary>> {
+/// One query over every captured host for the landing page; the caller
+/// paginates in memory and caches the aggregate briefly.
+pub async fn list_all_sites(pool: &AnyPool) -> Result<Vec<SiteSummary>> {
     let host_expr = host_key_expr();
+    let order = if localwayback_core::db::is_postgres() {
+        "ORDER BY captures DESC, host_key COLLATE \"C\" ASC"
+    } else {
+        "ORDER BY captures DESC, host_key ASC"
+    };
     let sql = format!(
         "SELECT {host_expr} AS host_key, COUNT(*) AS captures,
                 COUNT(DISTINCT url_key) AS urls,
                 MIN(timestamp_14) AS first_ts, MAX(timestamp_14) AS last_ts
          FROM web_captures
          GROUP BY {host_expr}
-         ORDER BY captures DESC, host_key ASC
-         LIMIT ? OFFSET ?"
+         {order}"
     );
     Ok(localwayback_core::db::query_as::<SiteSummary>(&sql)
-        .bind(limit.max(1))
-        .bind(offset.max(0))
         .fetch_all(pool)
         .await?)
+}
+
+pub async fn list_sites(pool: &AnyPool, limit: i64, offset: i64) -> Result<Vec<SiteSummary>> {
+    let sites = list_all_sites(pool).await?;
+    let skip = usize::try_from(offset.max(0)).unwrap_or(usize::MAX);
+    let take = usize::try_from(limit.max(1)).unwrap_or(usize::MAX);
+    Ok(sites.into_iter().skip(skip).take(take).collect())
 }
 
 pub async fn count_sites(pool: &AnyPool) -> Result<i64> {
@@ -488,29 +512,48 @@ pub async fn list_site_urls(
     offset: i64,
 ) -> Result<Vec<SiteUrlRecord>> {
     let mut builder: QueryBuilder<'_> = QueryBuilder::new(
-        "WITH ranked AS (
-             SELECT url_key, original_url, status, timestamp_14,
-                    ROW_NUMBER() OVER (PARTITION BY url_key ORDER BY timestamp_14 DESC) AS rn
+        "WITH grouped AS (
+             SELECT url_key, COUNT(*) AS captures,
+                    MIN(timestamp_14) AS first_ts, MAX(timestamp_14) AS last_ts
              FROM web_captures WHERE ",
     );
     push_key_ranges(&mut builder, ranges);
     push_status_band(&mut builder, status);
-    builder.push(
-        ")
-         SELECT r.url_key AS url_key,
-                COUNT(*) AS captures,
-                MIN(r.timestamp_14) AS first_ts,
-                MAX(r.timestamp_14) AS last_ts,
-                MAX(CASE WHEN r.rn = 1 THEN r.original_url END) AS original_url,
-                MAX(CASE WHEN r.rn = 1 THEN r.status END) AS last_status
-         FROM ranked r
-         GROUP BY r.url_key
-         ORDER BY last_ts DESC, r.url_key ASC
-         LIMIT ",
-    );
+    builder.push(format!(
+        " GROUP BY url_key
+          ORDER BY last_ts DESC, {} ASC
+          LIMIT ",
+        url_key_col()
+    ));
     builder.push_bind(limit.max(1));
     builder.push(" OFFSET ");
     builder.push_bind(offset.max(0));
+    builder.push(
+        ")
+         SELECT g.url_key AS url_key,
+                g.captures AS captures,
+                g.first_ts AS first_ts,
+                g.last_ts AS last_ts,
+                (SELECT c.original_url FROM web_captures c
+                 WHERE c.url_key = g.url_key",
+    );
+    push_status_band_on(&mut builder, "c.status", status);
+    builder.push(
+        " ORDER BY c.timestamp_14 DESC LIMIT 1) AS original_url,
+                (SELECT c.status FROM web_captures c
+                 WHERE c.url_key = g.url_key",
+    );
+    push_status_band_on(&mut builder, "c.status", status);
+    builder.push(
+        " ORDER BY c.timestamp_14 DESC LIMIT 1) AS last_status
+         FROM grouped g
+         ORDER BY g.last_ts DESC, ",
+    );
+    if localwayback_core::db::is_postgres() {
+        builder.push("g.url_key COLLATE \"C\" ASC");
+    } else {
+        builder.push("g.url_key ASC");
+    }
     Ok(builder
         .build_query_as::<SiteUrlRecord>()
         .fetch_all(pool)

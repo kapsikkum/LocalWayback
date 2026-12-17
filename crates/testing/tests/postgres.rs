@@ -217,4 +217,63 @@ async fn postgres_migrations_search_jobs_and_retention() {
         .expect("retention");
     assert!(report.audit >= 1);
     assert!(report.jobs >= 1);
+
+    // Wayback range queries rely on the C-collation index and comparisons.
+    let index_count: i64 = db::query_scalar(
+        "SELECT COUNT(*) FROM pg_indexes
+         WHERE schemaname = 'public' AND indexname = 'idx_web_captures_url_key_c'",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("collation index");
+    assert_eq!(index_count, 1, "0020 C-collation index must exist");
+
+    for (timestamp, url, status) in [
+        ("20000101000000", "http://example.com/a", 200),
+        ("20000102000000", "http://a.example.com/", 200),
+        ("20000103000000", "http://example.community/a", 404),
+        ("20000104000000", "https://example.com/a", 301),
+    ] {
+        let mut capture = localwayback_ia::repo::NewCapture::new(
+            url.to_string(),
+            timestamp.to_string(),
+            "ia_cdx",
+            "ia_wayback",
+        );
+        capture.status = Some(status);
+        capture.digest = Some(format!("sha1:{timestamp}"));
+        localwayback_ia::repo::insert_capture(&pool, &capture)
+            .await
+            .expect("wayback capture");
+    }
+    let root = localwayback_ia::canonical::host_key("example.com").expect("host key");
+    let root_ranges = vec![localwayback_ia::canonical::prefix_range(&root)];
+    let site_urls = localwayback_ia::repo::list_site_urls(&pool, &root_ranges, None, 10, 0)
+        .await
+        .expect("site urls");
+    assert_eq!(site_urls.len(), 1);
+    assert_eq!(site_urls[0].url_key, "com,example)/a");
+    assert_eq!(site_urls[0].captures, 2);
+    assert_eq!(site_urls[0].original_url, "https://example.com/a");
+    assert_eq!(site_urls[0].last_status, Some(301));
+
+    let base = root.trim_end_matches(')');
+    let domain_ranges = vec![
+        localwayback_ia::canonical::prefix_range(&root),
+        localwayback_ia::canonical::prefix_range(&format!("{base},")),
+    ];
+    assert_eq!(
+        localwayback_ia::repo::count_site_urls(&pool, &domain_ranges, None)
+            .await
+            .expect("domain count"),
+        2,
+        "bare host plus subdomain; boundary host example.community is excluded"
+    );
+    assert_eq!(
+        localwayback_ia::repo::list_all_sites(&pool)
+            .await
+            .expect("all sites")
+            .len(),
+        3
+    );
 }
