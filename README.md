@@ -228,7 +228,8 @@ Signed-in accounts open **Account** from the username menu in the header to chan
 ## Replay and archive guarantees
 
 - Web captures are stored in **WARC 1.1** and indexed in the metadata database. Replay serves stored bytes only; missing payloads follow the configured policy and do not silently hit the live web.
-- Archived pages render in a sandboxed iframe with **HTML and CSS**, but archived **JavaScript is blocked**. Running untrusted archived scripts with the admin UI's origin would let a captured page act as the logged-in operator.
+- Archived pages render in a sandboxed iframe with **HTML and CSS**, and archived **JavaScript is blocked by default**. Running untrusted archived scripts with the admin UI's origin would let a captured page act as the logged-in operator.
+- To run archived JavaScript, opt in to a separate replay origin: set `[wayback] replay_bind` and `replay_base_url` to a second listener on a **different site** (cookies ignore ports; the replay host must not equal, be a parent/sibling of, or share the registrable site with `server.base_url`'s host; IPs and `localhost` are distinct; for example UI `localhost:8420`, replay `127.0.0.1:8421`). Scripted replay is emitted only when the request Host (or HTTP/2 URI authority) equals the normalized `server.base_url` host and differs from the replay host, so **reverse proxies must preserve the original Host header**. The UI origin never mounts `/r/...` or `/__lw/replay.js`; only the replay listener does. The banner iframe loads from that origin with `sandbox="allow-scripts allow-same-origin allow-forms"` (no popups or top navigation), and with auth enabled the chrome page mints a 12-hour HMAC token bound to the capture timestamp and the top-level archived origin (`scheme://host[:port]`). The rewriter mints a separate token for every rewritten URL's own archived origin, including cross-host nested resources; expired, forged or wrong-host tokens are rejected with 403. The token grants read access to the archive at that origin and timestamp. An archived page can obtain tokens for any origin it names in its markup, so scripts in one capture can read other captures from that time; the replay origin is not a confidentiality boundary inside the archive. Archived scripts can also navigate their own frame to the live web (CSP does not block navigation). Enable scripted replay only when every viewer may read the whole archive and live-web contact from replayed pages is acceptable. Empty values keep the default same-origin scripts-blocked behaviour.
 - Git folders and files are read from the **mirrored head**, not from GitHub.
 - A 304 revisit is not indexed as a separate capture: it has no body, and the previous capture still holds the bytes.
 - Deduplication is content-addressed: identical bytes are stored once, even across different items.
@@ -262,6 +263,7 @@ Signed-in accounts open **Account** from the username menu in the header to chan
 - `[storage]` data directory, tiers (`hot`, `warm`, S3), watermarks and placement.
 - `[database]` PostgreSQL URL (default) or a SQLite URL; connection pool size.
 - `[auth]` cookie sessions and roles. `auth.enabled = false` is accepted only on a loopback bind.
+- `[wayback]` replay policy: `missing_asset`, payload/rewrite caps, passthrough hosts, and the optional separate `replay_bind` / `replay_base_url` listener for running archived scripts on an isolated origin.
 - `[crawl]` crawler opt-in, contact address, concurrency, delays, page and byte budgets.
 - `[git]` allowed transports, local-path policy, GitHub API root.
 - `[torrents]` and `[dht]` are off by default and need database acknowledgements.
@@ -354,7 +356,7 @@ database by setting `database.url` to its `sqlite://` path or by running
 
 - Content-addressed keys are validated before filesystem or network use. Symlink escapes, traversal and paths outside a tier root are rejected.
 - Webhooks use a proxy-free client and do not follow redirects.
-- Replay documents are sandboxed and keep their own CSP. Archived scripts are blocked; archived CSS is allowed.
+- Replay documents are sandboxed and keep their own CSP. Archived scripts are blocked unless the operator configures a separate replay origin (`wayback.replay_bind` + `replay_base_url` on a different site; reverse proxies must preserve Host); archived CSS is always allowed. Scripted replay loads the replay shim, which shadows `document.cookie`, storage, IndexedDB, CacheStorage and ServiceWorker and blocks WebSocket/EventSource/sendBeacon; the replay listener strips cookies, never sets cookies, rejects non-loopback binds when auth is disabled, and only accepts minted replay tokens bound to timestamp and archived origin when auth is enabled.
 - API tokens are stored hashed, shown once, and scoped `read` / `write` / `admin`.
 - Request limits, header-read timeouts, request timeouts and graceful draining are enabled by default.
 - The crawler enforces scope, robots.txt, per-host concurrency and a private-address SSRF guard.

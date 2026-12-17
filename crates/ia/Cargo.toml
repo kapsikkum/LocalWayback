@@ -14,13 +14,13 @@ async-trait.workspace = true
 blake3.workspace = true
 bytes.workspace = true
 crc32fast.workspace = true
+encoding_rs.workspace = true
 flate2.workspace = true
 futures.workspace = true
 hex.workspace = true
 localwayback-core = { path = "../core" }
 localwayback-ingest = { path = "../ingest" }
 localwayback-preview = { path = "../preview" }
-encoding_rs = "0.8"
 localwayback-storage = { path = "../storage" }
 md-5.workspace = true
 parking_lot.workspace = true

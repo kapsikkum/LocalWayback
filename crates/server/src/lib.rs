@@ -5,7 +5,7 @@ pub mod app;
 pub mod auth;
 
 pub use api::ApiError;
-pub use app::{ServeSettings, build_app, serve};
+pub use app::{ServeSettings, build_app, build_replay_app, serve};
 pub use auth::AuthPrincipal;
 pub use localwayback_app::{AppState, Metrics};
 

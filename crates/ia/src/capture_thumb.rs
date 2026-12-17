@@ -258,46 +258,12 @@ fn truncate_utf8(input: &str, max_bytes: usize) -> &str {
     &input[..end]
 }
 
-fn charset_from_content_type(content_type: &str) -> Option<String> {
-    let lower = content_type.to_ascii_lowercase();
-    let idx = lower.find("charset=")?;
-    let rest = content_type[idx + "charset=".len()..].trim_start_matches([' ', '\t', '"', '\'']);
-    let label: String = rest
-        .chars()
-        .take_while(|ch| !ch.is_ascii_whitespace() && !matches!(*ch, ';' | '"' | '\'' | '>'))
-        .collect();
-    (!label.is_empty()).then_some(label)
-}
-
-fn charset_label(content_type: Option<&str>, bytes: &[u8]) -> Option<String> {
-    if let Some(label) = content_type.and_then(charset_from_content_type) {
-        return Some(label);
-    }
-    let head = String::from_utf8_lossy(&bytes[..bytes.len().min(4096)]);
-    let lower = head.to_ascii_lowercase();
-    let idx = lower.find("charset")?;
-    let rest = head[idx + "charset".len()..].trim_start_matches([' ', '\t']);
-    let rest = rest.strip_prefix('=')?;
-    let rest = rest.trim_start_matches([' ', '\t', '"', '\'']);
-    let label: String = rest
-        .chars()
-        .take_while(|ch| !ch.is_ascii_whitespace() && !matches!(*ch, ';' | '"' | '\'' | '>' | '/'))
-        .collect();
-    (!label.is_empty()).then_some(label)
-}
-
-/// Decode the first 256 KiB of an HTML body using its declared charset, with
-/// UTF-8 lossy as the fallback.
+/// Decode the first 256 KiB of an HTML body using the shared archived-HTML
+/// decoder (BOM, Content-Type charset, meta charset; utf-16 meta falls back to
+/// UTF-8).
 fn decode_html_prefix(bytes: &[u8], content_type: Option<&str>) -> String {
     let slice = &bytes[..bytes.len().min(MAX_HINT_BYTES)];
-    let label = charset_label(content_type, slice);
-    if let Some(label) = label
-        && !label.to_ascii_lowercase().starts_with("utf-16")
-        && let Some(encoding) = encoding_rs::Encoding::for_label(label.as_bytes())
-    {
-        return encoding.decode_without_bom_handling(slice).0.into_owned();
-    }
-    String::from_utf8_lossy(slice).into_owned()
+    replay::decode_html(slice, content_type)
 }
 
 /// Parse `<title>`, Open Graph/Twitter image metadata, the first reasonably
