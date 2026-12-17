@@ -543,3 +543,66 @@ async fn request_with_body(
         serde_json::from_slice(&bytes).unwrap_or(Value::Null),
     )
 }
+
+#[tokio::test]
+async fn resume_restores_previous_concurrency_from_latest_pause_audit() {
+    let env = env().await;
+    let app = app(env.state.clone());
+
+    async fn pause_row(env: &Env, kind: &str) {
+        localwayback_core::db::query(
+            "INSERT INTO job_kind_config (kind, concurrency, updated_at)
+             VALUES (?, 0, ?)
+             ON CONFLICT (kind) DO UPDATE SET concurrency = 0, updated_at = excluded.updated_at",
+        )
+        .bind(kind)
+        .bind(localwayback_core::ids::now_ms())
+        .execute(&env.pool)
+        .await
+        .expect("pause row");
+    }
+    async fn pause_audit(env: &Env, kind: &str, detail: &str) {
+        localwayback_core::repos::audit::append(
+            &env.pool,
+            "test",
+            "job.pause_kind",
+            Some("job_kind"),
+            Some(kind),
+            Some(detail),
+            None,
+        )
+        .await
+        .expect("audit");
+    }
+    async fn resume(app: &Router, kind: &str) -> (StatusCode, Value) {
+        request(
+            app,
+            "POST",
+            &format!("/api/v1/admin/jobs/kinds/{kind}/resume"),
+        )
+        .await
+    }
+
+    pause_row(&env, "no-pause-audit").await;
+    let (status, json) = resume(&app, "no-pause-audit").await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    assert_eq!(json["concurrency"], 1, "{json}");
+
+    pause_row(&env, "malformed-audit").await;
+    pause_audit(&env, "malformed-audit", "{not-json").await;
+    let (status, json) = resume(&app, "malformed-audit").await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    assert_eq!(json["concurrency"], 1, "{json}");
+
+    pause_row(&env, "zero-from").await;
+    pause_audit(&env, "zero-from", r#"{"from":0,"to":0}"#).await;
+    let (status, json) = resume(&app, "zero-from").await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    assert_eq!(json["concurrency"], 1, "{json}");
+
+    pause_row(&env, "restore-four").await;
+    pause_audit(&env, "restore-four", r#"{"from":4,"to":0}"#).await;
+    let (status, json) = resume(&app, "restore-four").await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    assert_eq!(json["concurrency"], 4, "{json}");
+}

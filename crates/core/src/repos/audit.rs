@@ -81,6 +81,26 @@ pub async fn recent(pool: &AnyPool, limit: i64) -> Result<Vec<AuditRecord>> {
     Ok(rows)
 }
 
+/// Latest audit row for one target and action, if any.
+pub async fn latest_for_target_action(
+    pool: &AnyPool,
+    target_type: &str,
+    target_id: &str,
+    action: &str,
+) -> Result<Option<AuditRecord>> {
+    let row = crate::db::query_as::<AuditRecord>(
+        "SELECT id, actor, action, target_type, target_id, detail_json, ip, created_at
+         FROM audit_log WHERE target_type = ? AND target_id = ? AND action = ?
+         ORDER BY created_at DESC, id DESC LIMIT 1",
+    )
+    .bind(target_type)
+    .bind(target_id)
+    .bind(action)
+    .fetch_optional(pool)
+    .await?;
+    Ok(row)
+}
+
 pub async fn for_target(
     pool: &AnyPool,
     target_type: &str,

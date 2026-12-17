@@ -160,7 +160,7 @@ async fn empty_lookup_shows_the_three_actions() {
 }
 
 #[tokio::test]
-async fn lookup_with_captures_offers_no_actions() {
+async fn lookup_with_captures_still_offers_recapture_and_watch() {
     let state = state(true, true).await;
     let mut capture = NewCapture::new(
         PAGE.to_string(),
@@ -175,9 +175,11 @@ async fn lookup_with_captures_offers_no_actions() {
     let (status, html) = get(content::router_with_state(state), PAGE_QUERY).await;
     assert_eq!(status, StatusCode::OK);
     assert!(html.contains("1 total"), "{html}");
-    assert!(!html.contains("/web/backfill"));
-    assert!(!html.contains("/web/capture"));
-    assert!(!html.contains("/web/watch"));
+    assert!(html.contains("/web/backfill"), "{html}");
+    assert!(html.contains("action=\"/web/capture\""), "{html}");
+    assert!(html.contains("action=\"/web/watch\""), "{html}");
+    assert!(html.contains("Capture again"), "{html}");
+    assert!(html.contains("Watch"), "{html}");
 }
 
 #[tokio::test]

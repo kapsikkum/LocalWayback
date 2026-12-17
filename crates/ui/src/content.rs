@@ -3,7 +3,11 @@
 //! `router_with_state()` is the whole shard. It owns `ContentState` (the live
 //! application state) and every handler.
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use std::path::Path as FsPath;
 
@@ -42,11 +46,11 @@ use serde::Serialize;
 use pulldown_cmark::{Options as MdOptions, Parser as MdParser, html as md_html};
 
 use localwayback_ia::{
-    CdxRequest, IaClient, IaError, IaService, ItemRequest, replay as ia_replay, repo as ia_repo,
-    url_key_variants,
+    CdxRequest, IaClient, IaError, IaService, ItemRequest, canonical as ia_canonical,
+    replay as ia_replay, repo as ia_repo, url_key_variants,
 };
 use serde::Deserialize;
-use url::Url;
+use url::{Host, Url};
 
 /// Static assets owned by this shard. The integrator serves these from the
 /// core `/static/*` handler; the shard deliberately does not add a route.
@@ -109,12 +113,27 @@ pub fn router_with_state(app: Arc<AppState>) -> Router {
         .route("/git/{source}/{owner}/{repo}/sync", post(git_sync_now))
         .route("/git/{source}/{owner}/{repo}/tree/{*path}", get(git_tree))
         .route("/git/{source}/{owner}/{repo}/blob/{*path}", get(git_blob))
+        .route("/git/{source}/{owner}/{repo}/commits", get(git_commits))
+        .route(
+            "/git/{source}/{owner}/{repo}/commits/{sha}",
+            get(git_commit),
+        )
+        .route("/git/{source}/{owner}/{repo}/issues", get(git_issues))
+        .route("/git/{source}/{owner}/{repo}/pulls", get(git_pulls))
         .route("/git/{source}/{owner}/{repo}", get(git_repo))
         .route(
             "/git/{source}/{owner}/{repo}/issues/{number}",
             get(git_issue),
         )
+        .route(
+            "/git/{source}/{owner}/{repo}/issues/{number}/raw",
+            get(git_issue_raw),
+        )
         .route("/git/{source}/{owner}/{repo}/pulls/{number}", get(git_pull))
+        .route(
+            "/git/{source}/{owner}/{repo}/pulls/{number}/raw",
+            get(git_pull_raw),
+        )
         .route("/git/{source}/{owner}/{repo}/releases", get(git_releases))
         .route(
             "/git/{source}/{owner}/{repo}/discussions",
@@ -130,6 +149,7 @@ pub fn router_with_state(app: Arc<AppState>) -> Router {
             get(git_attachment),
         )
         .route("/web", get(web))
+        .route("/web/site", get(web_site))
         .route("/web/backfill", post(web_backfill))
         .route("/web/capture", post(web_capture))
         .route("/web/watch", post(web_watch))
@@ -240,7 +260,6 @@ struct LiveCommitRow {
     by: String,
     date: String,
     sha: String,
-    has_diff: bool,
 }
 
 #[derive(Serialize)]
@@ -278,6 +297,9 @@ struct LiveGitRepo {
     licence: String,
     stars: String,
     branches: String,
+    branch: String,
+    replica_kind: String,
+    replica_label: String,
     snapshot_date: String,
     snapshot_time: String,
     head: String,
@@ -298,6 +320,72 @@ struct LiveGitRepo {
     replicas: Vec<LiveReplica>,
     wiki_pages: Vec<LiveWikiNav>,
     wiki_href: String,
+}
+
+#[derive(Serialize)]
+struct GitCommitRowView {
+    sha: String,
+    href: String,
+    message: String,
+    by: String,
+    date: String,
+}
+
+struct GitCommitsView {
+    source: String,
+    owner: String,
+    repo: String,
+    commits: Vec<GitCommitRowView>,
+    total: u32,
+    page: i64,
+    pages: i64,
+    previous_href: String,
+    next_href: String,
+}
+
+struct GitCommitDetailView {
+    source: String,
+    owner: String,
+    repo: String,
+    sha: String,
+    message: String,
+    author: String,
+    date: String,
+    body: String,
+    stat: String,
+}
+
+struct GitThreadListView {
+    source: String,
+    owner: String,
+    repo: String,
+    heading: String,
+    singular: String,
+    items: Vec<LiveThreadRow>,
+}
+
+#[derive(Template)]
+#[template(path = "content/git_commits_live.html")]
+struct LiveCommitsTmpl<'a> {
+    theme: &'static str,
+    nav: &'static str,
+    commits: &'a GitCommitsView,
+}
+
+#[derive(Template)]
+#[template(path = "content/git_commit_live.html")]
+struct LiveCommitTmpl<'a> {
+    theme: &'static str,
+    nav: &'static str,
+    commit: &'a GitCommitDetailView,
+}
+
+#[derive(Template)]
+#[template(path = "content/git_threads_live.html")]
+struct LiveThreadsTmpl<'a> {
+    theme: &'static str,
+    nav: &'static str,
+    list: &'a GitThreadListView,
 }
 
 #[derive(Serialize)]
@@ -348,6 +436,7 @@ struct LiveIssue {
     linked_number: String,
     linked_sha: String,
     event_count: u32,
+    raw_href: String,
 }
 
 #[derive(Serialize)]
@@ -413,6 +502,9 @@ struct LivePull {
     labels: Vec<LiveLabel>,
     people: Vec<LivePerson>,
     refs: Vec<LivePullRef>,
+    raw_href: String,
+    upstream: String,
+    upstream_label: String,
 }
 
 #[derive(Serialize)]
@@ -1028,6 +1120,361 @@ async fn git_blob(
     })
 }
 
+#[derive(Debug, Deserialize, Default)]
+struct GitCommitsQuery {
+    page: Option<i64>,
+}
+
+const COMMITS_PER_PAGE: i64 = 25;
+
+fn upstream_base_url(upstream_url: &str) -> Option<url::Url> {
+    let mut parsed = url::Url::parse(upstream_url.trim()).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return None;
+    }
+    let _ = parsed.set_username("");
+    let _ = parsed.set_password(None);
+    parsed.set_query(None);
+    parsed.set_fragment(None);
+    Some(parsed)
+}
+
+fn sanitized_upstream(upstream_url: &str) -> String {
+    match upstream_base_url(upstream_url) {
+        Some(parsed) => parsed
+            .as_str()
+            .trim_end_matches('/')
+            .trim_end_matches(".git")
+            .to_string(),
+        None => upstream_url
+            .trim()
+            .trim_end_matches('/')
+            .trim_end_matches(".git")
+            .to_string(),
+    }
+}
+
+fn upstream_pr_link(upstream_url: &str, number: i64) -> (String, String) {
+    let Some(parsed) = upstream_base_url(upstream_url) else {
+        return (String::new(), String::new());
+    };
+    let Some(host) = parsed.host_str().map(str::to_ascii_lowercase) else {
+        return (String::new(), String::new());
+    };
+    let base = parsed
+        .as_str()
+        .trim_end_matches('/')
+        .trim_end_matches(".git");
+    let (path, provider) = if host.contains("github") {
+        (format!("pull/{number}"), "GitHub")
+    } else if host.contains("gitlab") {
+        (format!("-/merge_requests/{number}"), "GitLab")
+    } else if host.contains("gitea") || host.contains("codeberg") {
+        (format!("pulls/{number}"), "Gitea")
+    } else {
+        (format!("pull/{number}"), "upstream")
+    };
+    (format!("{base}/{path}"), format!("Original on {provider}"))
+}
+
+async fn git_commits(
+    State(state): State<Arc<ContentState>>,
+    Extension(Theme(theme)): Extension<Theme>,
+    Path((source, owner, repo)): Path<(String, String, String)>,
+    Query(query): Query<GitCommitsQuery>,
+) -> Response {
+    let requested_page = query.page.unwrap_or(1).max(1);
+    let app = state.app();
+    let Some((_, record)) = find_repo(&state, &source, &owner, &repo).await else {
+        return not_found(
+            theme,
+            "Repository not archived",
+            "There is no snapshot for this repository in the archive.",
+        );
+    };
+    let snapshots = git_store::snapshots(&app.pool, &record.id)
+        .await
+        .unwrap_or_default();
+    let head = snapshots
+        .first()
+        .map(|snapshot| snapshot.head_sha.clone())
+        .or(record.last_commit_sha.clone())
+        .unwrap_or_default();
+    let bare = app.data_dir.join("git").join(format!("{}.git", record.id));
+    let total = if head.is_empty() {
+        0u32
+    } else {
+        browse::overview(&app.config.git.binary, &bare, &head)
+            .await
+            .map(|data| data.commit_count)
+            .unwrap_or(0)
+    };
+    let total_pages = if total == 0 {
+        0
+    } else {
+        (i64::from(total) + COMMITS_PER_PAGE - 1) / COMMITS_PER_PAGE
+    };
+    let page = if total_pages > 0 {
+        requested_page.min(total_pages)
+    } else {
+        1
+    };
+    let commits = if head.is_empty() || total_pages == 0 {
+        Vec::new()
+    } else {
+        let skip = (page - 1)
+            .saturating_mul(COMMITS_PER_PAGE)
+            .clamp(0, i64::from(u32::MAX)) as u32;
+        browse::commit_log(
+            &app.config.git.binary,
+            &bare,
+            &head,
+            skip,
+            COMMITS_PER_PAGE as u32,
+        )
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .map(|commit| GitCommitRowView {
+            sha: short_sha(&commit.sha),
+            href: format!(
+                "/git/{}/{}/{}/commits/{}",
+                record.source_name, record.owner, record.name, commit.sha
+            ),
+            message: commit.message,
+            by: commit.author,
+            date: commit.date,
+        })
+        .collect()
+    };
+    let root = format!(
+        "/git/{}/{}/{}/commits",
+        record.source_name, record.owner, record.name
+    );
+    let view = GitCommitsView {
+        source: record.source_name,
+        owner: record.owner,
+        repo: record.name,
+        commits,
+        total,
+        page,
+        pages: total_pages,
+        previous_href: if page > 1 {
+            format!("{root}?page={}", page - 1)
+        } else {
+            String::new()
+        },
+        next_href: if page < total_pages {
+            format!("{root}?page={}", page + 1)
+        } else {
+            String::new()
+        },
+    };
+    render(LiveCommitsTmpl {
+        theme,
+        nav: "git",
+        commits: &view,
+    })
+}
+
+async fn git_commit(
+    State(state): State<Arc<ContentState>>,
+    Extension(Theme(theme)): Extension<Theme>,
+    Path((source, owner, repo, sha)): Path<(String, String, String, String)>,
+) -> Response {
+    let app = state.app();
+    let Some((_, record)) = find_repo(&state, &source, &owner, &repo).await else {
+        return not_found(
+            theme,
+            "Repository not archived",
+            "There is no snapshot for this repository in the archive.",
+        );
+    };
+    let bare = app.data_dir.join("git").join(format!("{}.git", record.id));
+    let detail = match browse::commit_detail(&app.config.git.binary, &bare, &sha).await {
+        Ok(detail) => detail,
+        Err(localwayback_git::GitError::InvalidReference(_))
+        | Err(localwayback_git::GitError::NotFound(_)) => {
+            return not_found(
+                theme,
+                "Commit not archived",
+                "That commit is not in the mirrored repository.",
+            );
+        }
+        Err(err) => {
+            tracing::error!(error = %err, repo = record.id, sha, "git commit read failed");
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Commit could not be read from the archived mirror.\n",
+            )
+                .into_response();
+        }
+    };
+    let view = GitCommitDetailView {
+        source: record.source_name,
+        owner: record.owner,
+        repo: record.name,
+        sha: detail.sha,
+        message: detail.message,
+        author: detail.author,
+        date: detail.date,
+        body: detail.body,
+        stat: detail.stat,
+    };
+    render(LiveCommitTmpl {
+        theme,
+        nav: "git",
+        commit: &view,
+    })
+}
+
+async fn git_threads_page(
+    state: &ContentState,
+    theme: &'static str,
+    source: &str,
+    owner: &str,
+    repo: &str,
+    pull_request: bool,
+) -> Response {
+    let kind = if pull_request {
+        "pull_request"
+    } else {
+        "issue"
+    };
+    let heading = if pull_request {
+        "Pull requests"
+    } else {
+        "Issues"
+    };
+    let singular = if pull_request {
+        "pull request"
+    } else {
+        "issue"
+    };
+    let app = state.app();
+    let Some((_, record)) = find_repo(state, source, owner, repo).await else {
+        return not_found(
+            theme,
+            "Repository not archived",
+            "There is no snapshot for this repository in the archive.",
+        );
+    };
+    let items = git_store::threads(&app.pool, &record.id, kind)
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .map(|thread| live_thread_row(&record, thread))
+        .collect();
+    let view = GitThreadListView {
+        source: record.source_name,
+        owner: record.owner,
+        repo: record.name,
+        heading: heading.to_string(),
+        singular: singular.to_string(),
+        items,
+    };
+    render(LiveThreadsTmpl {
+        theme,
+        nav: "git",
+        list: &view,
+    })
+}
+
+async fn git_issues(
+    State(state): State<Arc<ContentState>>,
+    Extension(Theme(theme)): Extension<Theme>,
+    Path((source, owner, repo)): Path<(String, String, String)>,
+) -> Response {
+    git_threads_page(&state, theme, &source, &owner, &repo, false).await
+}
+
+async fn git_pulls(
+    State(state): State<Arc<ContentState>>,
+    Extension(Theme(theme)): Extension<Theme>,
+    Path((source, owner, repo)): Path<(String, String, String)>,
+) -> Response {
+    git_threads_page(&state, theme, &source, &owner, &repo, true).await
+}
+
+fn raw_json_response(raw: String) -> Response {
+    Response::builder()
+        .header(header::CONTENT_TYPE, "application/json; charset=utf-8")
+        .body(Body::from(raw))
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
+async fn git_thread_raw(
+    state: &ContentState,
+    theme: &'static str,
+    source: &str,
+    owner: &str,
+    repo: &str,
+    number: String,
+    kind: &'static str,
+) -> Response {
+    let Some((app, record)) = find_repo(state, source, owner, repo).await else {
+        return not_found(
+            theme,
+            "Repository not archived",
+            "There is no snapshot for this repository in the archive.",
+        );
+    };
+    let (heading, invalid, missing, no_payload) = if kind == "issue" {
+        (
+            "Issue not archived",
+            "That issue number is not valid.",
+            "That issue number is not in this snapshot.",
+            "No raw provider JSON is stored for this issue.",
+        )
+    } else {
+        (
+            "Pull request not archived",
+            "That pull request number is not valid.",
+            "That pull request number is not in this snapshot.",
+            "No raw provider JSON is stored for this pull request.",
+        )
+    };
+    let Ok(number) = number.parse::<i64>() else {
+        return not_found(theme, heading, invalid);
+    };
+    let Some(thread) = git_store::thread_by_number(&app.pool, &record.id, kind, number)
+        .await
+        .ok()
+        .flatten()
+    else {
+        return not_found(theme, heading, missing);
+    };
+    match thread.raw_json {
+        Some(raw) if !raw.trim().is_empty() => raw_json_response(raw),
+        _ => not_found(theme, "Raw payload not stored", no_payload),
+    }
+}
+
+async fn git_issue_raw(
+    State(state): State<Arc<ContentState>>,
+    Extension(Theme(theme)): Extension<Theme>,
+    Path((source, owner, repo, number)): Path<(String, String, String, String)>,
+) -> Response {
+    git_thread_raw(&state, theme, &source, &owner, &repo, number, "issue").await
+}
+
+async fn git_pull_raw(
+    State(state): State<Arc<ContentState>>,
+    Extension(Theme(theme)): Extension<Theme>,
+    Path((source, owner, repo, number)): Path<(String, String, String, String)>,
+) -> Response {
+    git_thread_raw(
+        &state,
+        theme,
+        &source,
+        &owner,
+        &repo,
+        number,
+        "pull_request",
+    )
+    .await
+}
+
 async fn git_sync_now(
     app: Option<Extension<Arc<AppState>>>,
     Path((source, owner, name)): Path<(String, String, String)>,
@@ -1213,6 +1660,70 @@ async fn find_repo(
     Some((app, record))
 }
 
+fn live_thread_row(
+    record: &localwayback_git::GitRepoRecord,
+    thread: localwayback_git::GitThreadRecord,
+) -> LiveThreadRow {
+    let gone = thread.vanished_upstream != 0;
+    let (kind, state_kind, state_label) = if gone {
+        ("issue".to_string(), "warn", "vanished upstream")
+    } else if thread.kind == "pull_request" {
+        let raw: serde_json::Value = thread
+            .raw_json
+            .as_deref()
+            .and_then(|raw| serde_json::from_str(raw).ok())
+            .unwrap_or(serde_json::Value::Null);
+        let merged = raw
+            .get("pull_request")
+            .and_then(|pull| pull.get("merged_at"))
+            .is_some_and(|value| !value.is_null());
+        if merged {
+            ("merged".to_string(), "none", "merged")
+        } else if thread.state.as_deref() == Some("closed") {
+            ("issue-closed".to_string(), "none", "closed")
+        } else {
+            ("issue".to_string(), "ok", "open")
+        }
+    } else if thread.state.as_deref() == Some("closed") {
+        ("issue-closed".to_string(), "none", "closed")
+    } else {
+        ("issue".to_string(), "ok", "open")
+    };
+    LiveThreadRow {
+        kind,
+        title: thread.title,
+        number: format!("#{}", thread.number),
+        labels: label_list(&thread.labels_json),
+        by_line: format!(
+            "{} by {}",
+            if thread.kind == "pull_request" {
+                "pull request"
+            } else {
+                "opened"
+            },
+            thread.author.unwrap_or_else(|| "unknown".to_string())
+        ),
+        state_kind: state_kind.to_string(),
+        state_label: state_label.to_string(),
+        comments: u32::try_from(thread.comment_count).unwrap_or(0),
+        updated: fmt_ms(thread.updated_at_upstream, DAY),
+        selected: false,
+        gone,
+        href: format!(
+            "/git/{}/{}/{}/{}/{}",
+            record.source_name,
+            record.owner,
+            record.name,
+            if thread.kind == "pull_request" {
+                "pulls"
+            } else {
+                "issues"
+            },
+            thread.number
+        ),
+    }
+}
+
 async fn git_repo_live(
     state: &ContentState,
     theme: &'static str,
@@ -1274,7 +1785,6 @@ async fn git_repo_live(
                     by: commit.author.clone(),
                     date: commit.date.clone(),
                     sha: short_sha(&commit.sha),
-                    has_diff: true,
                 })
                 .collect()
         })
@@ -1329,73 +1839,18 @@ async fn git_repo_live(
         .unwrap_or_default()
         .into_iter()
         .filter(|thread| thread.kind == "issue" || thread.kind == "pull_request")
-        .map(|thread| {
-            let gone = thread.vanished_upstream != 0;
-            let (kind, state_kind, state_label) = if gone {
-                ("issue".to_string(), "warn", "vanished upstream")
-            } else if thread.kind == "pull_request" {
-                let raw: serde_json::Value = thread
-                    .raw_json
-                    .as_deref()
-                    .and_then(|raw| serde_json::from_str(raw).ok())
-                    .unwrap_or(serde_json::Value::Null);
-                let merged = raw
-                    .get("pull_request")
-                    .and_then(|pull| pull.get("merged_at"))
-                    .is_some_and(|value| !value.is_null());
-                if merged {
-                    ("merged".to_string(), "none", "merged")
-                } else if thread.state.as_deref() == Some("closed") {
-                    ("issue-closed".to_string(), "none", "closed")
-                } else {
-                    ("issue".to_string(), "ok", "open")
-                }
-            } else if thread.state.as_deref() == Some("closed") {
-                ("issue-closed".to_string(), "none", "closed")
-            } else {
-                ("issue".to_string(), "ok", "open")
-            };
-            LiveThreadRow {
-                kind,
-                title: thread.title,
-                number: format!("#{}", thread.number),
-                labels: label_list(&thread.labels_json),
-                by_line: format!(
-                    "{} by {}",
-                    if thread.kind == "pull_request" {
-                        "pull request"
-                    } else {
-                        "opened"
-                    },
-                    thread.author.unwrap_or_else(|| "unknown".to_string())
-                ),
-                state_kind: state_kind.to_string(),
-                state_label: state_label.to_string(),
-                comments: u32::try_from(thread.comment_count).unwrap_or(0),
-                updated: fmt_ms(thread.updated_at_upstream, DAY),
-                selected: false,
-                gone,
-                href: format!(
-                    "/git/{}/{}/{}/{}/{}",
-                    record.source_name,
-                    record.owner,
-                    record.name,
-                    if thread.kind == "pull_request" {
-                        "pulls"
-                    } else {
-                        "issues"
-                    },
-                    thread.number
-                ),
-            }
-        })
+        .map(|thread| live_thread_row(&record, thread))
         .collect::<Vec<_>>();
     let mut replicas = Vec::new();
+    let mut present_replicas = 0usize;
     if let Some(hash) = latest.and_then(|snapshot| snapshot.bundle_blob_hash.as_deref()) {
         for replica in replicas::list_for_blob(&app.pool, hash)
             .await
             .unwrap_or_default()
         {
+            if replica.state == "present" {
+                present_replicas += 1;
+            }
             replicas.push(LiveReplica {
                 tier: replica.tier,
                 icon: "icon".to_string(),
@@ -1403,6 +1858,22 @@ async fn git_repo_live(
             });
         }
     }
+    let total_replicas = replicas.len();
+    let (replica_kind, replica_label) = if total_replicas == 0 {
+        ("none", "no bundle replicas".to_string())
+    } else if present_replicas == total_replicas {
+        (
+            "ok",
+            format!("{present_replicas} of {total_replicas} present"),
+        )
+    } else if present_replicas > 0 {
+        (
+            "warn",
+            format!("{present_replicas} of {total_replicas} present"),
+        )
+    } else {
+        ("bad", format!("0 of {total_replicas} present"))
+    };
     let readme = browse_data
         .as_ref()
         .and_then(|data| data.readme.clone())
@@ -1421,7 +1892,7 @@ async fn git_repo_live(
         owner: record.owner.clone(),
         repo: record.name.clone(),
         description: record.description.clone().unwrap_or_default(),
-        upstream_url: record.upstream_url.clone(),
+        upstream_url: sanitized_upstream(&record.upstream_url),
         language: "Code".to_string(),
         licence: record
             .license
@@ -1432,6 +1903,9 @@ async fn git_repo_live(
             .map(|stars| format!("{stars} stars at capture"))
             .unwrap_or_else(|| "stars not recorded".into()),
         branches: format!("{ref_count} refs"),
+        branch: record.default_branch.clone().unwrap_or_default(),
+        replica_kind: replica_kind.to_string(),
+        replica_label,
         snapshot_date: fmt_ms(latest.map(|snapshot| snapshot.taken_at), DAY),
         snapshot_time: fmt_ms(latest.map(|snapshot| snapshot.taken_at), HHMM),
         head: short_sha(&head),
@@ -1625,7 +2099,7 @@ async fn git_issue_live(
             .unwrap_or_default(),
         upstream: format!(
             "{}/issues/{}",
-            record.upstream_url.trim_end_matches(".git"),
+            sanitized_upstream(&record.upstream_url),
             thread.number
         ),
         events: view_events,
@@ -1649,6 +2123,17 @@ async fn git_issue_live(
         linked_number: String::new(),
         linked_sha: String::new(),
         event_count: u32::try_from(events.len()).unwrap_or(0),
+        raw_href: thread
+            .raw_json
+            .as_deref()
+            .filter(|raw| !raw.trim().is_empty())
+            .map(|_| {
+                format!(
+                    "/git/{}/{}/{}/issues/{}/raw",
+                    record.source_name, record.owner, record.name, thread.number
+                )
+            })
+            .unwrap_or_default(),
     };
     render(LiveIssueTmpl {
         theme,
@@ -1750,6 +2235,7 @@ async fn git_pull_live(
             attach_size: String::new(),
         });
     }
+    let (upstream, upstream_label) = upstream_pr_link(&record.upstream_url, thread.number);
     let view = LivePull {
         source: record.source_name.clone(),
         owner: record.owner.clone(),
@@ -1793,6 +2279,19 @@ async fn git_pull_live(
             .into_iter()
             .collect(),
         refs: Vec::new(),
+        raw_href: thread
+            .raw_json
+            .as_deref()
+            .filter(|raw| !raw.trim().is_empty())
+            .map(|_| {
+                format!(
+                    "/git/{}/{}/{}/pulls/{}/raw",
+                    record.source_name, record.owner, record.name, thread.number
+                )
+            })
+            .unwrap_or_default(),
+        upstream,
+        upstream_label,
     };
     render(LivePullTmpl {
         theme,
@@ -2092,7 +2591,7 @@ async fn git_discussion_live(
         snapshot_time: fmt_ms(Some(thread.snapshot_at), HHMM),
         upstream: format!(
             "{}/discussions/{}",
-            record.upstream_url.trim_end_matches(".git"),
+            sanitized_upstream(&record.upstream_url),
             thread.number
         ),
         events: view_events,
@@ -2160,7 +2659,7 @@ async fn git_wiki_live(
         title: thread.title,
         body: markdown_html(thread.body_md.as_deref().unwrap_or_default()),
         snapshot: fmt_ms(Some(thread.snapshot_at), MINUTE),
-        wiki_url: localwayback_git::wiki_upstream_url(&record.upstream_url),
+        wiki_url: localwayback_git::wiki_upstream_url(&sanitized_upstream(&record.upstream_url)),
         page_count: u32::try_from(pages.len()).unwrap_or(0),
         pages,
     };
@@ -2310,18 +2809,123 @@ struct CaptureView {
     url: String,
     href: String,
     status: String,
+    status_css: String,
     mime: String,
     origin: String,
     origin_css: String,
     payload: bool,
     digest: String,
     nearest: bool,
+    host: String,
+    path: String,
+    letter: String,
 }
 
 #[derive(Debug, Clone, Default)]
 struct YearView {
     year: String,
+    aria_label: String,
+    href: String,
+    height_class: String,
+    selected: bool,
+}
+
+#[derive(Debug, Clone, Default)]
+struct StatusChip {
     label: String,
+    href: String,
+    active: bool,
+}
+
+#[derive(Debug, Clone, Default)]
+struct CalCell {
+    blank: bool,
+    day: String,
+    count: i64,
+    count_label: String,
+    aria_label: String,
+    href: String,
+    intensity: u8,
+    selected: bool,
+}
+
+#[derive(Debug, Clone, Default)]
+struct CalMonth {
+    name: String,
+    total_label: String,
+    cells: Vec<CalCell>,
+}
+
+#[derive(Debug, Clone, Default)]
+struct CalendarView {
+    year: String,
+    total: i64,
+    months: Vec<CalMonth>,
+    prev_href: Option<String>,
+    prev_label: String,
+    next_href: Option<String>,
+    next_label: String,
+}
+
+#[derive(Debug, Clone, Default)]
+struct DayView {
+    day: String,
+    label: String,
+    captures: Vec<CaptureView>,
+}
+
+#[derive(Debug, Clone, Default)]
+struct SiteRowView {
+    host: String,
+    href: String,
+    captures: String,
+    urls: String,
+    first: String,
+    last: String,
+}
+
+#[derive(Debug, Clone, Default)]
+struct SiteCrumb {
+    label: String,
+    href: String,
+    current: bool,
+}
+
+#[derive(Debug, Clone, Default)]
+struct SiteUrlView {
+    url_key: String,
+    original_url: String,
+    href: String,
+    captures: String,
+    first: String,
+    last: String,
+    last_status: String,
+    status_css: String,
+}
+
+#[derive(Debug, Clone, Default)]
+struct SiteView {
+    query: String,
+    title: String,
+    host: String,
+    breadcrumbs: Vec<SiteCrumb>,
+    urls: Vec<SiteUrlView>,
+    total: i64,
+    total_label: String,
+    page: u32,
+    pages: u32,
+    prev_href: Option<String>,
+    next_href: Option<String>,
+    status_chips: Vec<StatusChip>,
+    error: Option<String>,
+}
+
+#[derive(Template)]
+#[template(path = "reader/wayback_site.html")]
+struct WaybackSiteTmpl {
+    theme: &'static str,
+    nav: &'static str,
+    view: SiteView,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -2334,9 +2938,58 @@ struct WebView {
     nearest: Option<CaptureView>,
     recent: Vec<CaptureView>,
     error: Option<String>,
+    status_chips: Vec<StatusChip>,
+    calendar: Option<CalendarView>,
+    day: Option<DayView>,
+    sites: Vec<SiteRowView>,
+    site_total: i64,
+    site_total_label: String,
+    site_page: u32,
+    site_pages: u32,
+    sites_prev_href: Option<String>,
+    sites_next_href: Option<String>,
+    timemap_href: String,
+    timegate_href: String,
+}
+
+fn status_css(status: Option<i64>) -> String {
+    match status {
+        Some(200..=299) => "s-ok".to_string(),
+        Some(300..=399) => "s-warn".to_string(),
+        Some(400..) => "s-bad".to_string(),
+        _ => "s-none".to_string(),
+    }
+}
+
+fn split_url_parts(url: &str) -> (String, String) {
+    match Url::parse(url) {
+        Ok(parsed) => {
+            let host = match (parsed.host_str(), parsed.port()) {
+                (Some(host), Some(port)) => format!("{host}:{port}"),
+                (Some(host), None) => host.to_string(),
+                _ => String::new(),
+            };
+            let mut path = parsed.path().to_string();
+            if path.is_empty() {
+                path.push('/');
+            }
+            if let Some(query) = parsed.query() {
+                path.push('?');
+                path.push_str(query);
+            }
+            (host, path)
+        }
+        Err(_) => (String::new(), url.to_string()),
+    }
 }
 
 fn capture_view(record: &ia_repo::CaptureRecord) -> CaptureView {
+    let (host, path) = split_url_parts(&record.original_url);
+    let letter = host
+        .chars()
+        .find(|ch| ch.is_ascii_alphanumeric())
+        .map(|ch| ch.to_ascii_uppercase().to_string())
+        .unwrap_or_else(|| "·".to_string());
     CaptureView {
         timestamp: record.timestamp_14.clone(),
         display: record.display_timestamp(),
@@ -2346,6 +2999,7 @@ fn capture_view(record: &ia_repo::CaptureRecord) -> CaptureView {
             .status
             .map(|status| status.to_string())
             .unwrap_or_else(|| "—".to_string()),
+        status_css: status_css(record.status),
         mime: record.mime.clone().unwrap_or_else(|| "—".to_string()),
         origin: capture_origin_label(&record.origin),
         origin_css: capture_origin_css(&record.origin),
@@ -2356,6 +3010,9 @@ fn capture_view(record: &ia_repo::CaptureRecord) -> CaptureView {
             .filter(|digest| !digest.trim().is_empty())
             .unwrap_or_else(|| "—".to_string()),
         nearest: false,
+        host,
+        path,
+        letter,
     }
 }
 
@@ -2382,6 +3039,18 @@ fn capture_origin_css(origin: &str) -> String {
 #[derive(Debug, Deserialize, Default)]
 struct WebQuery {
     url: Option<String>,
+    /// Alias for `url` used by the Wayback search box.
+    q: Option<String>,
+    /// Site/prefix query on `/web/site`.
+    site: Option<String>,
+    /// `2xx`, `3xx` or `4xx-5xx`.
+    status: Option<String>,
+    /// `YYYY` for the URL calendar.
+    year: Option<String>,
+    /// `YYYYMMDD` for one day's captures.
+    day: Option<String>,
+    /// 1-based page number for the Sites listing.
+    page: Option<String>,
     /// `backfill`, `capture` or `watch`: set by the action redirects.
     queued: Option<String>,
     /// `started`, `active` or `blocked` (capture and watch only).
@@ -2398,9 +3067,558 @@ struct WebQuery {
     detail: Option<String>,
 }
 
-async fn load_web_view(app: Option<&Arc<AppState>>, url: &str) -> WebView {
+const SITE_PAGE_SIZE: i64 = 24;
+const RECENT_LIMIT: i64 = 24;
+const LANDING_CACHE_TTL: Duration = Duration::from_secs(60);
+
+struct LandingSnapshot {
+    sites: Vec<ia_repo::SiteSummary>,
+    total_captures: i64,
+    payload_captures: i64,
+}
+
+struct LandingCacheEntry {
+    snapshot: Arc<LandingSnapshot>,
+    fetched_at: Instant,
+}
+
+static LANDING_CACHE: OnceLock<Mutex<HashMap<u64, LandingCacheEntry>>> = OnceLock::new();
+
+fn landing_cache_key(database_url: &str) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    database_url.hash(&mut hasher);
+    hasher.finish()
+}
+
+async fn landing_snapshot(
+    app: &Arc<AppState>,
+) -> std::result::Result<Arc<LandingSnapshot>, String> {
+    let key = landing_cache_key(&app.config.database.url);
+    let cache = LANDING_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock()
+        && let Some(entry) = guard.get(&key)
+        && entry.fetched_at.elapsed() < LANDING_CACHE_TTL
+    {
+        return Ok(entry.snapshot.clone());
+    }
+    let sites = ia_repo::list_all_sites(&app.pool)
+        .await
+        .map_err(|err| err.to_string())?;
+    let total_captures = ia_repo::count(&app.pool)
+        .await
+        .map_err(|err| err.to_string())?;
+    let payload_captures = ia_repo::count_with_payload(&app.pool)
+        .await
+        .map_err(|err| err.to_string())?;
+    let snapshot = Arc::new(LandingSnapshot {
+        sites,
+        total_captures,
+        payload_captures,
+    });
+    if let Ok(mut guard) = cache.lock() {
+        guard.insert(
+            key,
+            LandingCacheEntry {
+                snapshot: snapshot.clone(),
+                fetched_at: Instant::now(),
+            },
+        );
+    }
+    Ok(snapshot)
+}
+
+fn non_empty(raw: Option<&str>) -> Option<&str> {
+    raw.map(str::trim).filter(|value| !value.is_empty())
+}
+
+fn parse_page(raw: Option<&str>) -> std::result::Result<u32, &'static str> {
+    let Some(raw) = non_empty(raw) else {
+        return Ok(1);
+    };
+    match raw.parse::<u32>() {
+        Ok(page) if page > 0 => Ok(page),
+        _ => Err("page must be a positive integer"),
+    }
+}
+
+fn parse_status(
+    raw: Option<&str>,
+) -> std::result::Result<Option<ia_repo::StatusBand>, &'static str> {
+    let Some(raw) = non_empty(raw) else {
+        return Ok(None);
+    };
+    ia_repo::StatusBand::parse(raw)
+        .map(Some)
+        .ok_or("status must be 2xx, 3xx or 4xx-5xx")
+}
+
+fn parse_year(raw: Option<&str>) -> std::result::Result<Option<String>, &'static str> {
+    let Some(year) = non_empty(raw) else {
+        return Ok(None);
+    };
+    if year.len() != 4 || !year.chars().all(|ch| ch.is_ascii_digit()) {
+        return Err("year must be four digits");
+    }
+    let value: i32 = year.parse().map_err(|_| "year must be four digits")?;
+    if (1000..=9998).contains(&value) {
+        Ok(Some(year.to_string()))
+    } else {
+        Err("year is out of range")
+    }
+}
+
+fn parse_day(raw: Option<&str>) -> std::result::Result<Option<String>, &'static str> {
+    let Some(day) = non_empty(raw) else {
+        return Ok(None);
+    };
+    if day.len() != 8 || !day.chars().all(|ch| ch.is_ascii_digit()) {
+        return Err("day must be YYYYMMDD");
+    }
+    let year: i32 = day[0..4].parse().map_err(|_| "day must be YYYYMMDD")?;
+    let month: u8 = day[4..6].parse().map_err(|_| "day must be YYYYMMDD")?;
+    let day_of_month: u8 = day[6..8].parse().map_err(|_| "day must be YYYYMMDD")?;
+    time::Date::from_calendar_date(
+        year,
+        time::Month::try_from(month).map_err(|_| "day must be YYYYMMDD")?,
+        day_of_month,
+    )
+    .map_err(|_| "day is not a valid calendar date")?;
+    Ok(Some(day.to_string()))
+}
+
+fn format_day_label(day: &str) -> String {
+    if day.len() == 8 {
+        format!("{}-{}-{}", &day[0..4], &day[4..6], &day[6..8])
+    } else {
+        day.to_string()
+    }
+}
+
+fn format_date_ts(timestamp: &str) -> String {
+    if timestamp.len() >= 8 {
+        format!(
+            "{}-{}-{}",
+            &timestamp[0..4],
+            &timestamp[4..6],
+            &timestamp[6..8]
+        )
+    } else {
+        timestamp.to_string()
+    }
+}
+
+fn display_host(host_key: &str) -> String {
+    let key = host_key.strip_suffix(')').unwrap_or(host_key);
+    let (labels_part, port) = match key.rsplit_once(':') {
+        Some((left, port)) if !port.is_empty() && port.chars().all(|ch| ch.is_ascii_digit()) => {
+            (left, Some(port))
+        }
+        _ => (key, None),
+    };
+    let labels: Vec<&str> = labels_part
+        .split(',')
+        .filter(|label| !label.is_empty())
+        .rev()
+        .collect();
+    let mut host = labels.join(".");
+    if let Some(port) = port {
+        host.push(':');
+        host.push_str(port);
+    }
+    host
+}
+
+fn url_status_chips(
+    encoded_url: &str,
+    active: Option<ia_repo::StatusBand>,
+    year: Option<&str>,
+    day: Option<&str>,
+) -> Vec<StatusChip> {
+    let mut base = format!("/web?url={encoded_url}");
+    if let Some(year) = year {
+        base.push_str("&year=");
+        base.push_str(year);
+    }
+    if let Some(day) = day {
+        base.push_str("&day=");
+        base.push_str(day);
+    }
+    let mut chips = vec![StatusChip {
+        label: "All".to_string(),
+        href: base.clone(),
+        active: active.is_none(),
+    }];
+    for band in [
+        ia_repo::StatusBand::Success,
+        ia_repo::StatusBand::Redirect,
+        ia_repo::StatusBand::Error,
+    ] {
+        let key = band.as_str();
+        let label = match band {
+            ia_repo::StatusBand::Error => "4xx-5xx",
+            _ => key,
+        };
+        chips.push(StatusChip {
+            label: label.to_string(),
+            href: format!("{base}&status={key}"),
+            active: active == Some(band),
+        });
+    }
+    chips
+}
+
+fn site_href(query: &str, status: Option<ia_repo::StatusBand>, page: u32) -> String {
+    let mut href = format!("/web/site?site={}", urlencode(query));
+    if let Some(status) = status {
+        href.push_str("&status=");
+        href.push_str(status.as_str());
+    }
+    if page > 1 {
+        href.push_str(&format!("&page={page}"));
+    }
+    href
+}
+
+fn site_status_chips(query: &str, active: Option<ia_repo::StatusBand>) -> Vec<StatusChip> {
+    let mut chips = vec![StatusChip {
+        label: "All".to_string(),
+        href: site_href(query, None, 1),
+        active: active.is_none(),
+    }];
+    for band in [
+        ia_repo::StatusBand::Success,
+        ia_repo::StatusBand::Redirect,
+        ia_repo::StatusBand::Error,
+    ] {
+        let key = band.as_str();
+        let label = match band {
+            ia_repo::StatusBand::Error => "4xx-5xx",
+            _ => key,
+        };
+        chips.push(StatusChip {
+            label: label.to_string(),
+            href: site_href(query, Some(band), 1),
+            active: active == Some(band),
+        });
+    }
+    chips
+}
+
+fn page_count(total: i64, page_size: i64) -> u32 {
+    let size = page_size.max(1);
+    if total <= 0 {
+        1
+    } else {
+        u32::try_from((total + size - 1) / size)
+            .unwrap_or(u32::MAX)
+            .max(1)
+    }
+}
+
+fn build_calendar(
+    year: String,
+    encoded_url: &str,
+    status: Option<ia_repo::StatusBand>,
+    day_counts: &HashMap<String, i64>,
+    month_counts: &HashMap<String, i64>,
+    selected_day: Option<&str>,
+) -> Option<CalendarView> {
+    let year_value: i32 = year.parse().ok()?;
+    let status_suffix = match status {
+        Some(band) => format!("&status={}", band.as_str()),
+        None => String::new(),
+    };
+    let max = day_counts.values().copied().max().unwrap_or(0);
+    let mut months = Vec::with_capacity(12);
+    for month_number in 1..=12u8 {
+        let month = time::Month::try_from(month_number).ok()?;
+        let month_name = month.to_string();
+        let first = time::Date::from_calendar_date(year_value, month, 1).ok()?;
+        let (next_year, next_month) = if month_number == 12 {
+            (year_value + 1, time::Month::January)
+        } else {
+            (year_value, time::Month::try_from(month_number + 1).ok()?)
+        };
+        let next_first = time::Date::from_calendar_date(next_year, next_month, 1).ok()?;
+        let days = (next_first - time::Duration::days(1)).day();
+        let offset = match first.weekday() {
+            time::Weekday::Monday => 0u8,
+            time::Weekday::Tuesday => 1,
+            time::Weekday::Wednesday => 2,
+            time::Weekday::Thursday => 3,
+            time::Weekday::Friday => 4,
+            time::Weekday::Saturday => 5,
+            time::Weekday::Sunday => 6,
+        };
+        let mut cells = Vec::new();
+        for _ in 0..offset {
+            cells.push(CalCell {
+                blank: true,
+                ..CalCell::default()
+            });
+        }
+        for day_of_month in 1..=days {
+            let key = format!("{year_value:04}{month_number:02}{day_of_month:02}");
+            let count = day_counts.get(&key).copied().unwrap_or(0);
+            let intensity = if count == 0 {
+                0
+            } else if max <= 1 {
+                2
+            } else {
+                (((count as f64 / max as f64) * 4.0).ceil() as u8).clamp(1, 4)
+            };
+            let href =
+                format!("/web?url={encoded_url}&year={year_value:04}&day={key}{status_suffix}");
+            let count_text = crate::view::format_count(count);
+            let aria_label = format!(
+                "{month_name} {day_of_month}, {year_value:04}: {count_text} capture{}",
+                if count == 1 { "" } else { "s" }
+            );
+            cells.push(CalCell {
+                blank: false,
+                day: day_of_month.to_string(),
+                count,
+                count_label: if count > 0 { count_text } else { String::new() },
+                aria_label,
+                href,
+                intensity,
+                selected: selected_day == Some(key.as_str()),
+            });
+        }
+        let month_key = format!("{month_number:02}");
+        let month_total = month_counts.get(&month_key).copied().unwrap_or(0);
+        months.push(CalMonth {
+            name: month_name,
+            total_label: if month_total > 0 {
+                format!("{} captures", crate::view::format_count(month_total))
+            } else {
+                String::new()
+            },
+            cells,
+        });
+    }
+    let total = day_counts.values().sum();
+    let prev_year = year_value - 1;
+    let next_year = year_value + 1;
+    Some(CalendarView {
+        year,
+        total,
+        months,
+        prev_href: if year_value > 1000 {
+            Some(format!(
+                "/web?url={encoded_url}&year={prev_year:04}{status_suffix}"
+            ))
+        } else {
+            None
+        },
+        prev_label: prev_year.to_string(),
+        next_href: if year_value < 9999 {
+            Some(format!(
+                "/web?url={encoded_url}&year={next_year:04}{status_suffix}"
+            ))
+        } else {
+            None
+        },
+        next_label: next_year.to_string(),
+    })
+}
+
+fn parse_like_url(raw: &str) -> Option<Url> {
+    let trimmed = raw.trim();
+    if let Ok(url) = Url::parse(trimmed)
+        && matches!(url.scheme(), "http" | "https")
+    {
+        return Some(url);
+    }
+    Url::parse(&format!("http://{trimmed}")).ok()
+}
+
+#[derive(Debug, Clone, Default)]
+struct SiteSearch {
+    query: String,
+    title: String,
+    host: String,
+    ranges: Vec<(String, String)>,
+    breadcrumbs: Vec<SiteCrumb>,
+}
+
+fn parse_site_search(raw: &str) -> std::result::Result<SiteSearch, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("Enter a site or prefix such as example.com/* or *.example.com.".to_string());
+    }
+    if let Some(rest) = trimmed.strip_prefix("*.") {
+        let host_raw = rest.trim_end_matches('/').trim();
+        let host_name = match Host::parse(host_raw) {
+            Ok(Host::Domain(domain)) => domain,
+            _ => return Err(format!("{raw:?} is not a valid domain.")),
+        };
+        let host_key = ia_canonical::host_key(&host_name)
+            .ok_or_else(|| format!("{raw:?} is not a valid domain."))?;
+        let base = host_key
+            .strip_suffix(')')
+            .unwrap_or(host_key.as_str())
+            .to_string();
+        let host = display_host(&host_key);
+        let query = format!("*.{host}");
+        // Host keys include any port, so this range covers the default-port
+        // domain and its subdomains; `example.com:8443` stays a separate host.
+        let ranges = vec![
+            ia_canonical::prefix_range(&host_key),
+            ia_canonical::prefix_range(&format!("{base},")),
+        ];
+        let breadcrumbs = vec![SiteCrumb {
+            label: query.clone(),
+            href: site_href(&query, None, 1),
+            current: true,
+        }];
+        return Ok(SiteSearch {
+            query,
+            title: format!("*.{host}"),
+            host,
+            ranges,
+            breadcrumbs,
+        });
+    }
+    let (typed_query, prefix_part) = match trimmed.strip_suffix('*') {
+        Some(prefix) => (trimmed.to_string(), prefix.trim().to_string()),
+        None => (format!("{trimmed}*"), trimmed.to_string()),
+    };
+    if prefix_part.contains('*') {
+        return Err("Use a single trailing * for prefix searches.".to_string());
+    }
+    if prefix_part.is_empty() {
+        return Err("Enter a site or prefix such as example.com/*.".to_string());
+    }
+    let key = ia_canonical::url_key(&prefix_part)
+        .ok_or_else(|| format!("{raw:?} is not a valid site or URL prefix."))?;
+    let parsed = parse_like_url(&prefix_part)
+        .filter(|url| url.host_str().is_some())
+        .ok_or_else(|| format!("{raw:?} is not a valid site or URL prefix."))?;
+    let host_base = parsed.host_str().unwrap_or_default().to_ascii_lowercase();
+    let host = match parsed.port() {
+        Some(port) => format!("{host_base}:{port}"),
+        None => host_base,
+    };
+    let mut path = parsed.path().to_string();
+    if path.is_empty() {
+        path.push('/');
+    }
+    let query = typed_query;
+    let title = query.clone();
+    let ranges = vec![ia_canonical::prefix_range(&key)];
+    let path_trimmed = path.trim_end_matches('/');
+    let host_query = format!("{host}/*");
+    let mut breadcrumbs = vec![SiteCrumb {
+        label: host.clone(),
+        href: site_href(
+            if path_trimmed.is_empty() {
+                &query
+            } else {
+                &host_query
+            },
+            None,
+            1,
+        ),
+        current: path_trimmed.is_empty(),
+    }];
+    let mut accumulated = String::new();
+    for segment in path.split('/').filter(|segment| !segment.is_empty()) {
+        accumulated.push('/');
+        accumulated.push_str(segment);
+        let is_last = accumulated == path_trimmed;
+        let crumb_query = if is_last {
+            query.clone()
+        } else {
+            format!("{host}{accumulated}/*")
+        };
+        breadcrumbs.push(SiteCrumb {
+            label: segment.to_string(),
+            href: site_href(&crumb_query, None, 1),
+            current: is_last,
+        });
+    }
+    Ok(SiteSearch {
+        query,
+        title,
+        host,
+        ranges,
+        breadcrumbs,
+    })
+}
+
+fn record_error(slot: &mut Option<String>, err: impl ToString) {
+    if slot.is_none() {
+        *slot = Some(err.to_string());
+    }
+}
+
+async fn load_landing_view(app: Option<&Arc<AppState>>, page: u32) -> WebView {
+    let mut view = WebView::default();
+    let Some(app) = app else {
+        view.error = Some("No capture database is attached to this UI shard.".to_string());
+        return view;
+    };
+    match landing_snapshot(app).await {
+        Ok(snapshot) => {
+            view.count = snapshot.total_captures;
+            view.payload_count = snapshot.payload_captures;
+            view.site_total = i64::try_from(snapshot.sites.len()).unwrap_or(i64::MAX);
+            view.site_total_label = crate::view::format_count(view.site_total);
+            view.site_pages = page_count(view.site_total, SITE_PAGE_SIZE);
+            view.site_page = page.clamp(1, view.site_pages.max(1));
+            let start =
+                usize::try_from(i64::from(view.site_page.saturating_sub(1)) * SITE_PAGE_SIZE)
+                    .unwrap_or(usize::MAX);
+            let take = usize::try_from(SITE_PAGE_SIZE).unwrap_or(usize::MAX);
+            view.sites = snapshot
+                .sites
+                .iter()
+                .skip(start)
+                .take(take)
+                .map(|row| {
+                    let host = display_host(&row.host_key);
+                    let href = site_href(&format!("{host}/*"), None, 1);
+                    SiteRowView {
+                        host,
+                        href,
+                        captures: crate::view::format_count(row.captures),
+                        urls: crate::view::format_count(row.urls),
+                        first: format_date_ts(&row.first_ts),
+                        last: format_date_ts(&row.last_ts),
+                    }
+                })
+                .collect();
+        }
+        Err(err) => record_error(&mut view.error, err),
+    }
+    if view.site_page > 1 {
+        view.sites_prev_href = Some(format!("/web?page={}", view.site_page - 1));
+    }
+    if view.site_page < view.site_pages {
+        view.sites_next_href = Some(format!("/web?page={}", view.site_page + 1));
+    }
+    match ia_repo::list_recent(&app.pool, RECENT_LIMIT).await {
+        Ok(rows) => view.recent = rows.iter().map(capture_view).collect(),
+        Err(err) => record_error(&mut view.error, err),
+    }
+    view
+}
+
+async fn load_url_view(
+    app: Option<&Arc<AppState>>,
+    url: &str,
+    status: Option<ia_repo::StatusBand>,
+    year: Option<&str>,
+    day: Option<&str>,
+) -> WebView {
+    let target = normalize_web_url(url);
+    let encoded = urlencode(&target);
     let mut view = WebView {
-        target: normalize_web_url(url),
+        target: target.clone(),
+        timemap_href: format!("/web/timemap/{}", ia_replay::encode_original_url(&target)),
+        timegate_href: format!("/web/timegate/{}", ia_replay::encode_original_url(&target)),
+        status_chips: url_status_chips(&encoded, status, year, day),
         ..WebView::default()
     };
     let Some(app) = app else {
@@ -2408,44 +3626,105 @@ async fn load_web_view(app: Option<&Arc<AppState>>, url: &str) -> WebView {
         return view;
     };
     if view.target.is_empty() {
-        match ia_repo::list_recent(&app.pool, 50).await {
-            Ok(rows) => view.recent = rows.iter().map(capture_view).collect(),
-            Err(err) => view.error = Some(err.to_string()),
-        }
-        view.count = ia_repo::count(&app.pool).await.unwrap_or(0);
-        view.payload_count = ia_repo::count_with_payload(&app.pool).await.unwrap_or(0);
-        return view;
+        return load_landing_view(Some(app), 1).await;
     }
-
     let keys = url_key_variants(&view.target);
     if keys.is_empty() {
         view.error = Some(format!("{:?} is not an http(s) URL", view.target));
         return view;
     }
-    match ia_repo::list_for_keys(&app.pool, &keys, 500).await {
+    match ia_repo::list_for_keys_band(&app.pool, &keys, status, 500).await {
         Ok(rows) => view.captures = rows.iter().map(capture_view).collect(),
-        Err(err) => view.error = Some(err.to_string()),
+        Err(err) => record_error(&mut view.error, err),
     }
-    view.count = ia_repo::count_for_keys(&app.pool, &keys).await.unwrap_or(0);
-    view.payload_count = ia_repo::count_with_payload_for_keys(&app.pool, &keys)
-        .await
-        .unwrap_or(0);
-    view.nearest = ia_repo::nearest(&app.pool, &keys, "99999999999999")
-        .await
-        .ok()
-        .flatten()
-        .map(|row| capture_view(&row));
-    match ia_repo::counts_by_year(&app.pool, &keys).await {
-        Ok(years) => {
-            view.years = years
-                .into_iter()
-                .map(|(year, count)| YearView {
-                    year,
-                    label: crate::view::format_count(count),
-                })
-                .collect();
+    match ia_repo::count_for_keys_band(&app.pool, &keys, status).await {
+        Ok(count) => view.count = count,
+        Err(err) => record_error(&mut view.error, err),
+    }
+    match ia_repo::count_with_payload_for_keys(&app.pool, &keys).await {
+        Ok(count) => view.payload_count = count,
+        Err(err) => record_error(&mut view.error, err),
+    }
+    match ia_repo::nearest(&app.pool, &keys, "99999999999999").await {
+        Ok(row) => view.nearest = row.map(|row| capture_view(&row)),
+        Err(err) => record_error(&mut view.error, err),
+    }
+    let year_counts = match ia_repo::counts_by_year_band(&app.pool, &keys, status).await {
+        Ok(rows) => rows,
+        Err(err) => {
+            record_error(&mut view.error, err);
+            Vec::new()
         }
-        Err(err) => view.error = Some(err.to_string()),
+    };
+    let max_count = year_counts
+        .iter()
+        .map(|(_, count)| *count)
+        .max()
+        .unwrap_or(0);
+    let selected_year = year;
+    let status_suffix = match status {
+        Some(band) => format!("&status={}", band.as_str()),
+        None => String::new(),
+    };
+    view.years = year_counts
+        .into_iter()
+        .map(|(year, count)| {
+            let height = if max_count <= 0 {
+                1
+            } else {
+                ((count.saturating_mul(20) + max_count - 1) / max_count).clamp(1, 20)
+            };
+            let selected = selected_year == Some(year.as_str());
+            let label = crate::view::format_count(count);
+            YearView {
+                href: format!("/web?url={encoded}&year={year}{status_suffix}"),
+                aria_label: format!(
+                    "{year}: {label} capture{}",
+                    if count == 1 { "" } else { "s" }
+                ),
+                year,
+                height_class: format!("h{height}"),
+                selected,
+            }
+        })
+        .collect();
+    if let Some(year) = year {
+        let day_rows = match ia_repo::counts_by_day(&app.pool, &keys, year, status).await {
+            Ok(rows) => rows,
+            Err(err) => {
+                record_error(&mut view.error, err);
+                Vec::new()
+            }
+        };
+        let month_rows = match ia_repo::counts_by_month(&app.pool, &keys, year, status).await {
+            Ok(rows) => rows,
+            Err(err) => {
+                record_error(&mut view.error, err);
+                Vec::new()
+            }
+        };
+        let day_counts: HashMap<String, i64> = day_rows.into_iter().collect();
+        let month_counts: HashMap<String, i64> = month_rows.into_iter().collect();
+        view.calendar = build_calendar(
+            year.to_string(),
+            &encoded,
+            status,
+            &day_counts,
+            &month_counts,
+            day,
+        );
+    }
+    if let Some(day) = day {
+        match ia_repo::list_for_day(&app.pool, &keys, day, status, 500).await {
+            Ok(rows) => {
+                view.day = Some(DayView {
+                    day: day.to_string(),
+                    label: format_day_label(day),
+                    captures: rows.iter().map(capture_view).collect(),
+                });
+            }
+            Err(err) => view.error = Some(err.to_string()),
+        }
     }
     if let Some(nearest) = &view.nearest {
         for capture in &mut view.captures {
@@ -2455,12 +3734,89 @@ async fn load_web_view(app: Option<&Arc<AppState>>, url: &str) -> WebView {
     view
 }
 
-/// What the empty-lookup panel can offer.
+async fn load_web_view(app: Option<&Arc<AppState>>, url: &str) -> WebView {
+    let target = normalize_web_url(url);
+    if target.is_empty() {
+        load_landing_view(app, 1).await
+    } else {
+        load_url_view(app, &target, None, None, None).await
+    }
+}
+
+async fn load_site_view(
+    app: Option<&Arc<AppState>>,
+    raw: &str,
+    status: Option<ia_repo::StatusBand>,
+    page: u32,
+) -> std::result::Result<SiteView, String> {
+    let mut view = SiteView {
+        query: raw.trim().to_string(),
+        status_chips: site_status_chips(raw.trim(), status),
+        ..SiteView::default()
+    };
+    if raw.trim().is_empty() {
+        view.error =
+            Some("Enter a site or prefix such as example.com/* or *.example.com.".to_string());
+        return Ok(view);
+    }
+    let search = parse_site_search(raw)?;
+    view.query = search.query.clone();
+    view.title = search.title.clone();
+    view.host = search.host.clone();
+    view.breadcrumbs = search.breadcrumbs.clone();
+    view.status_chips = site_status_chips(&search.query, status);
+    let Some(app) = app else {
+        view.error = Some("No capture database is attached to this UI shard.".to_string());
+        return Ok(view);
+    };
+    match ia_repo::count_site_urls(&app.pool, &search.ranges, status).await {
+        Ok(total) => view.total = total,
+        Err(err) => {
+            record_error(&mut view.error, err);
+            return Ok(view);
+        }
+    }
+    view.total_label = crate::view::format_count(view.total);
+    view.pages = page_count(view.total, SITE_PAGE_SIZE);
+    view.page = page.clamp(1, view.pages.max(1));
+    if view.page > 1 {
+        view.prev_href = Some(site_href(&search.query, status, view.page - 1));
+    }
+    if view.page < view.pages {
+        view.next_href = Some(site_href(&search.query, status, view.page + 1));
+    }
+    let offset = i64::from(view.page.saturating_sub(1)) * SITE_PAGE_SIZE;
+    match ia_repo::list_site_urls(&app.pool, &search.ranges, status, SITE_PAGE_SIZE, offset).await {
+        Ok(rows) => {
+            view.urls = rows
+                .into_iter()
+                .map(|row| SiteUrlView {
+                    href: format!("/web?url={}", urlencode(&row.original_url)),
+                    original_url: row.original_url,
+                    url_key: row.url_key,
+                    captures: crate::view::format_count(row.captures),
+                    first: row.first_ts,
+                    last: row.last_ts,
+                    last_status: row
+                        .last_status
+                        .map(|value| value.to_string())
+                        .unwrap_or_else(|| "—".to_string()),
+                    status_css: status_css(row.last_status),
+                })
+                .collect();
+        }
+        Err(err) => record_error(&mut view.error, err),
+    }
+    Ok(view)
+}
+
+/// What the capture panel can offer (always shown on a URL page).
 #[derive(Debug, Clone, Default)]
 struct WebActions {
     target: String,
     crawl_enabled: bool,
     queue_available: bool,
+    has_captures: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -2598,21 +3954,72 @@ async fn web_git_params(app: &AppState, target: &str) -> String {
     }
 }
 
+fn is_site_query(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    !trimmed.is_empty() && (trimmed.starts_with("*.") || trimmed.ends_with('*'))
+}
+
+fn invalid_query_response(theme: &'static str) -> Response {
+    error_page(
+        theme,
+        StatusCode::BAD_REQUEST,
+        "Invalid wayback query",
+        "Check the year, day, status, site or page parameter and try again.",
+    )
+}
+
 async fn web(
     Extension(Theme(theme)): Extension<Theme>,
     app: Option<Extension<Arc<AppState>>>,
     Query(query): Query<WebQuery>,
 ) -> Response {
     let app = app.map(|Extension(app)| app);
-    let view = load_web_view(app.as_ref(), query.url.as_deref().unwrap_or("")).await;
+    let raw = query
+        .q
+        .as_deref()
+        .or(query.url.as_deref())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let status = match parse_status(query.status.as_deref()) {
+        Ok(status) => status,
+        Err(_) => return invalid_query_response(theme),
+    };
+    let year = match parse_year(query.year.as_deref()) {
+        Ok(year) => year,
+        Err(_) => return invalid_query_response(theme),
+    };
+    let day = match parse_day(query.day.as_deref()) {
+        Ok(day) => day,
+        Err(_) => return invalid_query_response(theme),
+    };
+    let page = match parse_page(query.page.as_deref()) {
+        Ok(page) => page,
+        Err(_) => return invalid_query_response(theme),
+    };
+    if is_site_query(&raw) {
+        let view = match load_site_view(app.as_ref(), &raw, status, page).await {
+            Ok(view) => view,
+            Err(_) => return invalid_query_response(theme),
+        };
+        return render(WaybackSiteTmpl {
+            theme,
+            nav: "web",
+            view,
+        });
+    }
+    let view = if raw.is_empty() {
+        load_landing_view(app.as_ref(), page).await
+    } else {
+        load_url_view(app.as_ref(), &raw, status, year.as_deref(), day.as_deref()).await
+    };
     let actions = match &app {
-        Some(app) if !view.target.is_empty() && view.error.is_none() && view.count == 0 => {
-            Some(WebActions {
-                target: view.target.clone(),
-                crawl_enabled: app.config.crawl.enabled,
-                queue_available: app.jobs.is_some(),
-            })
-        }
+        Some(app) if !view.target.is_empty() && view.error.is_none() => Some(WebActions {
+            target: view.target.clone(),
+            crawl_enabled: app.config.crawl.enabled,
+            queue_available: app.jobs.is_some(),
+            has_captures: view.count > 0,
+        }),
         _ => None,
     };
     let flash = web_flash(&query);
@@ -2622,6 +4029,45 @@ async fn web(
         view,
         actions,
         flash,
+    })
+}
+
+async fn web_site(
+    Extension(Theme(theme)): Extension<Theme>,
+    app: Option<Extension<Arc<AppState>>>,
+    Query(query): Query<WebQuery>,
+) -> Response {
+    let app = app.map(|Extension(app)| app);
+    let raw = query
+        .site
+        .as_deref()
+        .or(query.q.as_deref())
+        .or(query.url.as_deref())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let status = match parse_status(query.status.as_deref()) {
+        Ok(status) => status,
+        Err(_) => return invalid_query_response(theme),
+    };
+    if parse_year(query.year.as_deref()).is_err() {
+        return invalid_query_response(theme);
+    }
+    if parse_day(query.day.as_deref()).is_err() {
+        return invalid_query_response(theme);
+    }
+    let page = match parse_page(query.page.as_deref()) {
+        Ok(page) => page,
+        Err(_) => return invalid_query_response(theme),
+    };
+    let view = match load_site_view(app.as_ref(), &raw, status, page).await {
+        Ok(view) => view,
+        Err(_) => return invalid_query_response(theme),
+    };
+    render(WaybackSiteTmpl {
+        theme,
+        nav: "web",
+        view,
     })
 }
 
@@ -2987,6 +4433,7 @@ fn with_capture_headers(
 
 #[allow(clippy::too_many_arguments)]
 fn payload_response(
+    theme: &'static str,
     app: &AppState,
     capture: &ia_repo::CaptureRecord,
     payload: &ia_replay::ReplayPayload,
@@ -3029,6 +4476,7 @@ fn payload_response(
     builder = with_capture_headers(builder, app, capture, relation, requested_timestamp);
     builder.body(body).unwrap_or_else(|_| {
         error_page(
+            theme,
             StatusCode::INTERNAL_SERVER_ERROR,
             "Replay failed",
             "The capture headers could not be serialised.",
@@ -3036,9 +4484,14 @@ fn payload_response(
     })
 }
 
-fn error_page(status: StatusCode, heading: &'static str, detail: &'static str) -> Response {
+fn error_page(
+    theme: &'static str,
+    status: StatusCode,
+    heading: &'static str,
+    detail: &'static str,
+) -> Response {
     let mut response = render(NotFoundTmpl {
-        theme: "light",
+        theme,
         nav: "web",
         heading,
         detail,
@@ -3225,6 +4678,7 @@ async fn web_replay(
 ) -> Response {
     let Some(Extension(app)) = app else {
         return error_page(
+            theme,
             StatusCode::SERVICE_UNAVAILABLE,
             "Replay unavailable",
             "No capture database is attached to this UI shard.",
@@ -3261,6 +4715,7 @@ async fn web_replay(
         Err(err) => {
             tracing::warn!(error = %err, "capture index lookup failed");
             return error_page(
+                theme,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "Replay lookup failed",
                 "The capture index could not be queried.",
@@ -3316,6 +4771,7 @@ async fn web_replay(
             }
             Err(localwayback_ia::IaError::PayloadTooLarge(_)) => {
                 return error_page(
+                    theme,
                     StatusCode::PAYLOAD_TOO_LARGE,
                     "Capture too large to replay",
                     "This payload exceeds wayback.max_payload_bytes.",
@@ -3324,6 +4780,7 @@ async fn web_replay(
             Err(err) => {
                 tracing::warn!(error = %err, "stored replay payload could not be read");
                 return error_page(
+                    theme,
                     StatusCode::BAD_GATEWAY,
                     "Replay failed",
                     "The stored payload could not be read from the blob store.",
@@ -3365,6 +4822,7 @@ async fn web_replay(
     if mode == ReplayMode::Raw {
         let body = std::mem::take(&mut payload.body);
         return payload_response(
+            theme,
             &app,
             &capture,
             &payload,
@@ -3393,6 +4851,7 @@ async fn web_replay(
             Body::from(rewritten)
         };
         return payload_response(
+            theme,
             &app,
             &capture,
             &payload,
@@ -3408,6 +4867,7 @@ async fn web_replay(
         let text = String::from_utf8_lossy(&payload.body);
         let rewritten = ia_replay::rewrite_css(&text, &page_url, &capture.timestamp_14);
         return payload_response(
+            theme,
             &app,
             &capture,
             &payload,
@@ -3421,6 +4881,7 @@ async fn web_replay(
 
     let body = std::mem::take(&mut payload.body);
     payload_response(
+        theme,
         &app,
         &capture,
         &payload,
@@ -3530,6 +4991,7 @@ async fn missing_asset_response(
                         Body::from(payload.body.clone())
                     };
                     let mut response = payload_response(
+                        theme,
                         app,
                         &capture,
                         &payload,
@@ -3554,6 +5016,7 @@ async fn missing_asset_response(
                 Err(err) => {
                     tracing::warn!(error = %err, "live passthrough failed");
                     error_page(
+                        theme,
                         StatusCode::BAD_GATEWAY,
                         "Live passthrough failed",
                         "The live URL could not be fetched. Nothing was proxied.",
@@ -3611,6 +5074,7 @@ async fn missing_asset_response(
                         Body::from(payload.body.clone())
                     };
                     let mut response = payload_response(
+                        theme,
                         app,
                         &capture,
                         &payload,
@@ -3719,6 +5183,7 @@ async fn timemap(
     if wants_link_format {
         let Some(Extension(app)) = app else {
             return error_page(
+                theme,
                 StatusCode::SERVICE_UNAVAILABLE,
                 "TimeMap unavailable",
                 "No capture database is attached to this UI shard.",
@@ -3760,6 +5225,7 @@ async fn timemap(
             .body(Body::from(body))
             .unwrap_or_else(|_| {
                 error_page(
+                    theme,
                     StatusCode::INTERNAL_SERVER_ERROR,
                     "TimeMap failed",
                     "Could not serialise the TimeMap.",
@@ -3775,12 +5241,14 @@ async fn timemap(
 }
 
 async fn timegate(
+    Extension(Theme(theme)): Extension<Theme>,
     app: Option<Extension<Arc<AppState>>>,
     Path(url): Path<String>,
     headers: HeaderMap,
 ) -> Response {
     let Some(Extension(app)) = app else {
         return error_page(
+            theme,
             StatusCode::SERVICE_UNAVAILABLE,
             "TimeGate unavailable",
             "No capture database is attached to this UI shard.",
@@ -3789,6 +5257,7 @@ async fn timegate(
     let keys = url_key_variants(&url);
     if keys.is_empty() {
         return error_page(
+            theme,
             StatusCode::BAD_REQUEST,
             "Not a replayable URL",
             "The TimeGate only accepts http(s) URLs.",
@@ -3805,7 +5274,7 @@ async fn timegate(
     else {
         return replay_missing(
             &app,
-            "light",
+            theme,
             &url,
             &requested,
             None,
@@ -3833,6 +5302,7 @@ async fn timegate(
     }
     builder.body(Body::empty()).unwrap_or_else(|_| {
         error_page(
+            theme,
             StatusCode::INTERNAL_SERVER_ERROR,
             "TimeGate failed",
             "Could not build the redirect.",
@@ -4531,4 +6001,35 @@ struct NotFoundTmpl {
     nav: &'static str,
     heading: &'static str,
     detail: &'static str,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn upstream_links_strip_credentials() {
+        let upstream = "https://user:tok@github.com/o/r.git";
+        assert_eq!(
+            upstream_pr_link(upstream, 7),
+            (
+                "https://github.com/o/r/pull/7".to_string(),
+                "Original on GitHub".to_string()
+            )
+        );
+        assert_eq!(sanitized_upstream(upstream), "https://github.com/o/r");
+        assert!(!sanitized_upstream(upstream).contains("tok"));
+        assert_eq!(
+            upstream_pr_link("https://gitlab.com/o/r.git", 2).0,
+            "https://gitlab.com/o/r/-/merge_requests/2"
+        );
+        assert_eq!(
+            upstream_pr_link("https://gitea.example/o/r", 3).0,
+            "https://gitea.example/o/r/pulls/3"
+        );
+        assert_eq!(
+            upstream_pr_link("git@github.com:o/r.git", 4),
+            (String::new(), String::new())
+        );
+    }
 }

@@ -242,4 +242,319 @@ async fn postgres_migrations_search_jobs_and_retention() {
         .expect("retention");
     assert!(report.audit >= 1);
     assert!(report.jobs >= 1);
+
+    // Wayback range queries rely on the C-collation index and comparisons.
+    let index_count: i64 = db::query_scalar(
+        "SELECT COUNT(*) FROM pg_indexes
+         WHERE schemaname = 'public' AND indexname = 'idx_web_captures_url_key_c'",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("collation index");
+    assert_eq!(index_count, 1, "0020 C-collation index must exist");
+
+    for (timestamp, url, status) in [
+        ("20000101000000", "http://example.com/a", Some(200)),
+        ("20000102000000", "http://a.example.com/", Some(200)),
+        ("20000103000000", "http://example.community/a", Some(404)),
+        ("20000104000000", "https://example.com/a", Some(301)),
+        ("20000101060000", "http://example.com/page", Some(301)),
+        ("20000101120000", "http://example.com/page", Some(200)),
+        ("20000201000000", "http://example.com/page", Some(404)),
+        ("20010101000000", "http://example.com/page", Some(200)),
+        ("20000101000000", "http://example.com/null-status", None),
+    ] {
+        let mut capture = localwayback_ia::repo::NewCapture::new(
+            url.to_string(),
+            timestamp.to_string(),
+            "ia_cdx",
+            "ia_wayback",
+        );
+        capture.status = status;
+        capture.digest = Some(format!("sha1:{timestamp}"));
+        localwayback_ia::repo::insert_capture(&pool, &capture)
+            .await
+            .expect("wayback capture");
+    }
+    let root = localwayback_ia::canonical::host_key("example.com").expect("host key");
+    let root_ranges = vec![localwayback_ia::canonical::prefix_range(&root)];
+
+    assert_eq!(localwayback_ia::repo::count(&pool).await.expect("count"), 9);
+    assert_eq!(
+        localwayback_ia::repo::count_with_payload(&pool)
+            .await
+            .expect("payload count"),
+        0
+    );
+    assert_eq!(
+        localwayback_ia::repo::count_sites(&pool)
+            .await
+            .expect("sites count"),
+        3
+    );
+    let all_sites = localwayback_ia::repo::list_all_sites(&pool)
+        .await
+        .expect("all sites");
+    assert_eq!(all_sites.len(), 3);
+    assert_eq!(all_sites[0].host_key, "com,example");
+    assert_eq!(all_sites[0].captures, 7);
+    assert_eq!(all_sites[0].urls, 3);
+    let subdomain = all_sites
+        .iter()
+        .find(|site| site.host_key == "com,example,a")
+        .expect("a.example.com site");
+    assert_eq!(subdomain.captures, 1);
+    assert!(
+        all_sites
+            .iter()
+            .any(|site| site.host_key == "community,example")
+    );
+
+    let site_urls = localwayback_ia::repo::list_site_urls(&pool, &root_ranges, None, 10, 0)
+        .await
+        .expect("site urls");
+    assert_eq!(site_urls.len(), 3);
+    assert_eq!(
+        site_urls
+            .iter()
+            .map(|row| row.url_key.as_str())
+            .collect::<Vec<_>>(),
+        vec![
+            "com,example)/page",
+            "com,example)/a",
+            "com,example)/null-status"
+        ]
+    );
+    let a = site_urls
+        .iter()
+        .find(|row| row.url_key == "com,example)/a")
+        .expect("a row");
+    assert_eq!(a.captures, 2);
+    assert_eq!(a.original_url, "https://example.com/a");
+    assert_eq!(a.last_status, Some(301));
+    let page = site_urls
+        .iter()
+        .find(|row| row.url_key == "com,example)/page")
+        .expect("page row");
+    assert_eq!(page.captures, 4);
+    assert_eq!(page.first_ts, "20000101060000");
+    assert_eq!(page.last_ts, "20010101000000");
+    assert_eq!(page.original_url, "http://example.com/page");
+    assert_eq!(page.last_status, Some(200));
+    let null_status = site_urls
+        .iter()
+        .find(|row| row.url_key == "com,example)/null-status")
+        .expect("null status row");
+    assert_eq!(null_status.last_status, None);
+
+    // Status-band variants exercise outer + correlated-subquery bind numbering.
+    use localwayback_ia::repo::StatusBand;
+    assert_eq!(
+        localwayback_ia::repo::count_site_urls(&pool, &root_ranges, None)
+            .await
+            .expect("root count"),
+        3
+    );
+    for (band, expected_count) in [
+        (StatusBand::Success, 2),
+        (StatusBand::Redirect, 2),
+        (StatusBand::Error, 1),
+    ] {
+        assert_eq!(
+            localwayback_ia::repo::count_site_urls(&pool, &root_ranges, Some(band))
+                .await
+                .expect("band count"),
+            expected_count,
+            "{band:?}"
+        );
+        let rows = localwayback_ia::repo::list_site_urls(&pool, &root_ranges, Some(band), 10, 0)
+            .await
+            .expect("band rows");
+        assert_eq!(
+            rows.len(),
+            usize::try_from(expected_count).expect("count"),
+            "{band:?}"
+        );
+        assert!(rows.iter().all(|row| row.last_status.is_some()), "{band:?}");
+    }
+    let ok_rows = localwayback_ia::repo::list_site_urls(
+        &pool,
+        &root_ranges,
+        Some(StatusBand::Success),
+        10,
+        0,
+    )
+    .await
+    .expect("success rows");
+    let ok_a = ok_rows
+        .iter()
+        .find(|row| row.url_key == "com,example)/a")
+        .expect("success a");
+    assert_eq!(ok_a.captures, 1);
+    assert_eq!(ok_a.original_url, "http://example.com/a");
+    assert_eq!(ok_a.last_status, Some(200));
+    let err_rows =
+        localwayback_ia::repo::list_site_urls(&pool, &root_ranges, Some(StatusBand::Error), 10, 0)
+            .await
+            .expect("error rows");
+    assert_eq!(err_rows[0].url_key, "com,example)/page");
+    assert_eq!(err_rows[0].last_status, Some(404));
+    assert_eq!(
+        localwayback_ia::repo::list_site_urls(
+            &pool,
+            &root_ranges,
+            Some(StatusBand::Redirect),
+            1,
+            0
+        )
+        .await
+        .expect("redirect first page")
+        .len(),
+        1
+    );
+
+    // Path prefix range only includes /page URLs.
+    let prefix_ranges = vec![localwayback_ia::canonical::prefix_range(
+        "com,example)/page",
+    )];
+    let prefix_urls = localwayback_ia::repo::list_site_urls(&pool, &prefix_ranges, None, 10, 0)
+        .await
+        .expect("prefix urls");
+    assert_eq!(prefix_urls.len(), 1);
+    assert_eq!(prefix_urls[0].url_key, "com,example)/page");
+    assert_eq!(
+        localwayback_ia::repo::count_site_urls(&pool, &prefix_ranges, None)
+            .await
+            .expect("prefix count"),
+        1
+    );
+
+    // Domain wildcard includes bare host + subdomains, not example.community.
+    let base = root.trim_end_matches(')');
+    let domain_ranges = vec![
+        localwayback_ia::canonical::prefix_range(&root),
+        localwayback_ia::canonical::prefix_range(&format!("{base},")),
+    ];
+    let domain_count = localwayback_ia::repo::count_site_urls(&pool, &domain_ranges, None)
+        .await
+        .expect("domain count");
+    assert_eq!(
+        domain_count, 4,
+        "bare host plus subdomain; boundary host example.community is excluded"
+    );
+    let domain_urls = localwayback_ia::repo::list_site_urls(&pool, &domain_ranges, None, 10, 0)
+        .await
+        .expect("domain urls");
+    assert_eq!(domain_urls.len(), 4);
+    assert!(
+        domain_urls
+            .iter()
+            .any(|row| row.url_key == "com,example,a)/")
+    );
+    assert!(
+        domain_urls
+            .iter()
+            .all(|row| !row.url_key.contains("community"))
+    );
+
+    let page_keys = localwayback_ia::url_key_variants("http://example.com/page");
+    assert_eq!(
+        localwayback_ia::repo::counts_by_year_band(&pool, &page_keys, None)
+            .await
+            .expect("years"),
+        vec![("2000".to_string(), 3), ("2001".to_string(), 1)]
+    );
+    assert_eq!(
+        localwayback_ia::repo::counts_by_year_band(&pool, &page_keys, Some(StatusBand::Success))
+            .await
+            .expect("ok years"),
+        vec![("2000".to_string(), 1), ("2001".to_string(), 1)]
+    );
+    assert_eq!(
+        localwayback_ia::repo::counts_by_year_band(&pool, &page_keys, Some(StatusBand::Redirect))
+            .await
+            .expect("redirect years"),
+        vec![("2000".to_string(), 1)]
+    );
+    assert_eq!(
+        localwayback_ia::repo::counts_by_month(&pool, &page_keys, "2000", None)
+            .await
+            .expect("months"),
+        vec![("01".to_string(), 2), ("02".to_string(), 1)]
+    );
+    assert_eq!(
+        localwayback_ia::repo::counts_by_month(
+            &pool,
+            &page_keys,
+            "2000",
+            Some(StatusBand::Success)
+        )
+        .await
+        .expect("ok months"),
+        vec![("01".to_string(), 1)]
+    );
+    assert_eq!(
+        localwayback_ia::repo::counts_by_day(&pool, &page_keys, "2000", None)
+            .await
+            .expect("days"),
+        vec![("20000101".to_string(), 2), ("20000201".to_string(), 1)]
+    );
+    assert_eq!(
+        localwayback_ia::repo::counts_by_day(&pool, &page_keys, "2000", Some(StatusBand::Redirect))
+            .await
+            .expect("redirect days"),
+        vec![("20000101".to_string(), 1)]
+    );
+    let day_rows = localwayback_ia::repo::list_for_day(&pool, &page_keys, "20000101", None, 100)
+        .await
+        .expect("day rows");
+    assert_eq!(day_rows.len(), 2);
+    assert_eq!(day_rows[0].timestamp_14, "20000101060000");
+    assert_eq!(day_rows[0].status, Some(301));
+    assert_eq!(day_rows[1].timestamp_14, "20000101120000");
+    assert_eq!(day_rows[1].status, Some(200));
+    assert_eq!(
+        localwayback_ia::repo::list_for_day(
+            &pool,
+            &page_keys,
+            "20000101",
+            Some(StatusBand::Success),
+            100
+        )
+        .await
+        .expect("day ok")
+        .len(),
+        1
+    );
+    assert_eq!(
+        localwayback_ia::repo::list_for_day(
+            &pool,
+            &page_keys,
+            "20000201",
+            Some(StatusBand::Error),
+            100
+        )
+        .await
+        .expect("day error")
+        .len(),
+        1
+    );
+    assert_eq!(
+        localwayback_ia::repo::count_for_keys_band(&pool, &page_keys, Some(StatusBand::Error))
+            .await
+            .expect("keys band count"),
+        1
+    );
+    assert_eq!(
+        localwayback_ia::repo::list_for_keys_band(
+            &pool,
+            &page_keys,
+            Some(StatusBand::Redirect),
+            100
+        )
+        .await
+        .expect("keys band list")
+        .len(),
+        1
+    );
 }

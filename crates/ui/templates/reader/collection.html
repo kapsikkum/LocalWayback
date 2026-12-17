@@ -10,7 +10,7 @@
     <h1 class="t-title">{{ detail.collection.name }}</h1>
     <p class="lede">{% if detail.collection.description != "" %}{{ detail.collection.description }}{% else %}No description yet.{% endif %}</p>
   </div>
-  <div class="row"><a class="btn" href="/upload">Add material</a><a class="btn btn-primary" href="/search">Search this archive</a></div>
+  <div class="row"><a class="btn" href="/export?scope=collection:{{ detail.collection.slug }}"><svg class="i"><use href="#i-download"/></svg>Export</a><a class="btn" href="/upload">Add material</a><a class="btn btn-primary" href="/search">Search this archive</a></div>
 </div>
 
 <div class="cols-side">

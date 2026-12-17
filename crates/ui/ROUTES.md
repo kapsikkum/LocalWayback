@@ -8,7 +8,7 @@ Routes served by `crates/ui`. Every screen reads live repositories through
 | Route | Template | Data source |
 |---|---|---|
 | `/` | `reader/index.html` | `items::count_visible/list`, `collections::list_with_counts`, `items::count_by_origin_visible`, `tags::list_with_counts`, `replicas::tier_present_count`; Storage link only for admins |
-| `/search` | `reader/search.html` | `core::search::{search,facets}` with `origin`/`media_kind` filters |
+| `/search` | `reader/search.html` | `core::search::{search,facets}` with `origin`/`media_kind`/`tag`/`collection` filters |
 | `/items/{id}` | `reader/item.html` | `items::get/origin_checks/find_by_blob` (skipped when tombstoned), `tags::for_item`, `collections::for_item`, `replicas::list_for_blob`, `blobs::get` |
 | `/collections` | `reader/collections.html` | `collections::list_with_counts`, recent `items::list` |
 | `/collections/{slug}` | `reader/collection.html` | `collections::{get_by_slug,ancestors,list_with_counts}`, `items::list_by_collection`, `items::count_by_origin_in_collection` |

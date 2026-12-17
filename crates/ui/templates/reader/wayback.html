@@ -3,18 +3,41 @@
 {% import "partials/ui.html" as ui %}
 {% block content %}
 
+{% if view.target.is_empty() %}
 <nav class="crumbs" aria-label="Breadcrumb"><a href="/">Archive</a><span class="sep-dot"></span><span>Web captures</span></nav>
+
+<section class="wb-hero">
+  <div class="wb-hero-copy">
+    <span class="wb-kicker">Local Wayback Machine</span>
+    <h1 class="t-title">Browse the local web archive</h1>
+    <p class="lede">Search a full URL, a path prefix like <span class="mono">example.com/*</span>, or a whole domain with <span class="mono">*.example.com</span>. Every capture replays from stored bytes; nothing reaches the live web by default.</p>
+  </div>
+  <form class="wb-search" role="search" action="/web" method="get">
+    <div class="input-wrap lg grow"><svg class="i"><use href="#i-search"/></svg><input class="input input-lg" type="text" name="url" value="{{ view.target }}" aria-label="URL or site prefix to look up" placeholder="example.com/* or *.example.com or https://example.com/page"></div>
+    <button class="btn btn-primary btn-lg" type="submit">Look up</button>
+  </form>
+  <div class="row-wrap t-xs t-3 wb-hints">
+    <span>Try</span>
+    <a class="chip" href="/web?url=example.com/*">example.com/*</a>
+    <a class="chip" href="/web?url=example.com/path/*">example.com/path/*</a>
+    <a class="chip" href="/web?url=*.example.com">*.example.com</a>
+    <a class="chip" href="/web?url=https://example.com/">full URL</a>
+  </div>
+</section>
+{% else %}
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/">Archive</a><span class="sep-dot"></span><a href="/web">Web captures</a><span class="sep-dot"></span><span class="mono">{{ view.target }}</span></nav>
 
 <div class="page-head">
   <div class="grow">
-    <h1 class="t-title">Web captures</h1>
-    <p class="lede">The local Wayback index. Replay serves stored payloads behind a sandboxed frame; missing payloads follow the configured policy and never reach the live web by default.</p>
+    <h1 class="t-title">Captures of <span class="mono">{{ view.target }}</span></h1>
+    <p class="lede">{{ view.count }} total · {{ view.payload_count }} with payload. Replay serves stored payloads behind a sandboxed frame; nearest-capture fallback is enabled.</p>
   </div>
   <form class="row rw-w560" role="search" action="/web" method="get">
-    <div class="input-wrap grow"><svg class="i"><use href="#i-globe"/></svg><input class="input" type="text" name="url" value="{{ view.target }}" aria-label="URL to look up" placeholder="https://example.com/page"></div>
+    <div class="input-wrap grow"><svg class="i"><use href="#i-globe"/></svg><input class="input" type="text" name="url" value="{{ view.target }}" aria-label="URL or site prefix to look up" placeholder="example.com/* or https://example.com/page"></div>
     <button class="btn btn-primary" type="submit">Look up</button>
   </form>
 </div>
+{% endif %}
 
 {% match view.error %}
 {% when Some with (error) %}
@@ -26,44 +49,90 @@
 {% endif %}
 
 {% if view.target.is_empty() %}
-<section class="panel">
-  <div class="panel-h">
-    <h2><svg class="i"><use href="#i-clock"/></svg>Recent captures</h2>
-    <span class="t-xs t-3">{{ view.count }} captures · {{ view.payload_count }} with payload</span>
-  </div>
-  <div class="panel-b">
-    {% if view.recent.is_empty() %}
-      <p class="t-sm t-2">No captures are indexed yet. Import a WARC file from <a href="/ingest?source=warc">Ingest</a>.</p>
-    {% else %}
-    <div class="tbl-wrap">
-      <table class="tbl">
-        <thead><tr><th>Captured</th><th>URL</th><th class="num">Status</th><th>MIME</th><th>Origin</th><th>Payload</th></tr></thead>
-        <tbody>
-        {% for capture in view.recent %}
-          <tr data-href="{{ capture.href }}" tabindex="0" aria-label="Open the {{ capture.display }} UTC capture of {{ capture.url }}">
-            <td class="nw">{{ capture.display }}</td>
-            <td class="mono t-xs">{{ capture.url }}</td>
-            <td class="num">{{ capture.status }}</td>
-            <td>{{ capture.mime }}</td>
-            <td><span class="origin {{ capture.origin_css }}">{{ capture.origin }}</span></td>
-            <td>{% if capture.payload %}stored{% else %}missing{% endif %}</td>
-          </tr>
-        {% endfor %}
-        </tbody>
-      </table>
+<div class="stack">
+  <section class="panel" id="web-sites">
+    <div class="panel-h">
+      <h2><svg class="i"><use href="#i-network"/></svg>Sites</h2>
+      <span class="t-xs t-3">{{ view.site_total_label }} sites indexed</span>
+    </div>
+    <div class="panel-b flush">
+      {% if view.sites.is_empty() %}
+        <p class="t-sm t-2 rw-pad-list">No sites are indexed yet. Import a WARC file from <a href="/ingest?source=warc">Ingest</a>.</p>
+      {% else %}
+      <div class="tbl-wrap">
+        <table class="tbl">
+          <thead><tr><th>Host</th><th class="num">URLs</th><th class="num">Captures</th><th>First capture</th><th>Last capture</th></tr></thead>
+          <tbody>
+          {% for site in view.sites %}
+            <tr>
+              <td><a class="mono" href="{{ site.href }}">{{ site.host }}</a></td>
+              <td class="num">{{ site.urls }}</td>
+              <td class="num">{{ site.captures }}</td>
+              <td class="nw">{{ site.first }}</td>
+              <td class="nw">{{ site.last }}</td>
+            </tr>
+          {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% endif %}
+    </div>
+    {% if view.site_pages > 1 %}
+    <div class="panel-f">
+      <div class="spread">
+        <span class="t-xs t-3">Page {{ view.site_page }} of {{ view.site_pages }}</span>
+        <div class="row">
+          {% if let Some(href) = view.sites_prev_href %}<a class="btn btn-sm" href="{{ href }}"><svg class="i"><use href="#i-chev-l"/></svg>Previous</a>{% endif %}
+          {% if let Some(href) = view.sites_next_href %}<a class="btn btn-sm" href="{{ href }}">Next<svg class="i"><use href="#i-chev-r"/></svg></a>{% endif %}
+        </div>
+      </div>
     </div>
     {% endif %}
-  </div>
-</section>
+  </section>
+
+  <section class="panel" id="web-recent">
+    <div class="panel-h">
+      <h2><svg class="i"><use href="#i-clock"/></svg>Recent captures</h2>
+      <span class="t-xs t-3">{{ view.count }} captures · {{ view.payload_count }} with payload</span>
+    </div>
+    <div class="panel-b">
+      {% if view.recent.is_empty() %}
+        <p class="t-sm t-2">No captures are indexed yet. Import a WARC file from <a href="/ingest?source=warc">Ingest</a>.</p>
+      {% else %}
+      <div class="wb-grid">
+        {% for capture in view.recent %}
+        <article class="wb-card">
+          <a class="wb-card-link" href="{{ capture.href }}" title="{{ capture.url }}">
+            <div class="capture-thumb" aria-hidden="true">{{ capture.letter }}</div>
+            <div class="wb-card-body">
+              <div class="wb-card-host">{{ capture.host }}</div>
+              <div class="wb-card-path mono">{{ capture.path }}</div>
+              <div class="spread wb-card-foot">
+                <span class="t-xs t-3 nw">{{ capture.display }}</span>
+                <span class="status {{ capture.status_css }}">{{ capture.status }}</span>
+              </div>
+            </div>
+          </a>
+        </article>
+        {% endfor %}
+      </div>
+      {% endif %}
+    </div>
+  </section>
+</div>
 {% else %}
 {% if let Some(actions) = actions %}
 <section class="panel" id="web-actions">
   <div class="panel-h">
-    <h2><svg class="i"><use href="#i-download"/></svg>Nothing captured yet</h2>
+    <h2><svg class="i"><use href="#i-download"/></svg>{% if actions.has_captures %}Capture again{% else %}Nothing captured yet{% endif %}</h2>
     <span class="t-xs t-3 mono">{{ actions.target }}</span>
   </div>
   <div class="panel-b stack">
+    {% if actions.has_captures %}
+    <p class="t-sm t-2">Captures already exist for this URL. Capture a fresh copy, keep watching it on a schedule, or pull older captures from the Internet Archive. Each action runs as a background job; reload this page afterwards.</p>
+    {% else %}
     <p class="t-sm t-2">LocalWayback has no capture of this URL. Each action runs as a background job and this page does not change until it finishes; reload it afterwards.</p>
+    {% endif %}
     {% if !actions.crawl_enabled %}
     <div class="alert s-warn-box" id="web-crawl-disabled"><svg class="i"><use href="#i-alert"/></svg><div>The crawler is disabled, so capturing and watching are unavailable. Set <span class="mono">[crawl] enabled = true</span> in <span class="mono">config.toml</span> and restart the server; see <a href="/admin/crawl">/admin/crawl</a>. The Internet Archive backfill still works.</div></div>
     {% else if !actions.queue_available %}
@@ -78,13 +147,13 @@
       </form>
       <form class="stack-sm" method="post" action="/web/capture" id="web-capture">
         <input type="hidden" name="url" value="{{ actions.target }}">
-        <b>Capture this page now</b>
+        <b>{% if actions.has_captures %}Capture again{% else %}Capture this page now{% endif %}</b>
         <p class="t-xs t-3">Fetches the live page once, politely and honouring robots.txt, plus linked pages under this URL (at most 50, 2 links deep).</p>
-        <button class="btn" type="submit"{% if !actions.crawl_enabled || !actions.queue_available %} disabled{% endif %}><svg class="i"><use href="#i-globe"/></svg>Capture now</button>
+        <button class="btn" type="submit"{% if !actions.crawl_enabled || !actions.queue_available %} disabled{% endif %}><svg class="i"><use href="#i-globe"/></svg>{% if actions.has_captures %}Capture again{% else %}Capture now{% endif %}</button>
       </form>
       <form class="stack-sm" method="post" action="/web/watch" id="web-watch">
         <input type="hidden" name="url" value="{{ actions.target }}">
-        <b>Capture and keep watching</b>
+        <b>{% if actions.has_captures %}Watch{% else %}Capture and keep watching{% endif %}</b>
         <p class="t-xs t-3">Captures now, then re-crawls this page and same-site links found from it on a schedule (UTC), while the server runs.</p>
         <div class="row">
           <label class="label-t nw" for="web-watch-schedule">Re-crawl</label>
@@ -94,20 +163,123 @@
             <option value="weekly">weekly</option>
           </select>
         </div>
-        <button class="btn" type="submit"{% if !actions.crawl_enabled || !actions.queue_available %} disabled{% endif %}><svg class="i"><use href="#i-clock"/></svg>Capture and watch</button>
+        <button class="btn" type="submit"{% if !actions.crawl_enabled || !actions.queue_available %} disabled{% endif %}><svg class="i"><use href="#i-clock"/></svg>{% if actions.has_captures %}Watch{% else %}Capture and watch{% endif %}</button>
       </form>
     </div>
   </div>
 </section>
 {% endif %}
+
 <div class="cols-aside">
 <div class="stack">
-  <section class="panel">
+  <section class="panel" id="web-years">
+    <div class="panel-h">
+      <h2><svg class="i"><use href="#i-dash"/></svg>Captures by year</h2>
+      <span class="t-xs t-3">{{ view.count }} total · click a bar for its calendar</span>
+    </div>
+    <div class="panel-b">
+      {% if view.years.is_empty() %}
+        <p class="t-sm t-2">No captures match this filter.</p>
+      {% else %}
+      <div class="histo" role="group" aria-label="Capture histogram by year">
+        {% for year in view.years %}
+        <a class="col{% if year.selected %} is-sel{% endif %}" href="{{ year.href }}" aria-label="{{ year.aria_label }}" title="{{ year.aria_label }}"{% if year.selected %} aria-current="true"{% endif %}>
+          <i class="{{ year.height_class }}"></i>
+        </a>
+        {% endfor %}
+      </div>
+      <div class="histo-axis">
+        {% for year in view.years %}
+        <span class="{% if year.selected %}sel{% endif %}">{{ year.year }}</span>
+        {% endfor %}
+      </div>
+      {% endif %}
+    </div>
+  </section>
+
+  {% if let Some(calendar) = view.calendar %}
+  <section class="panel" id="web-calendar">
+    <div class="panel-h">
+      <h2><svg class="i"><use href="#i-calendar"/></svg>{{ calendar.year }} calendar</h2>
+      <span class="t-xs t-3">{{ calendar.total }} capture(s) this year</span>
+    </div>
+    <div class="panel-b stack">
+      <div class="spread">
+        <div class="row">
+          {% if let Some(href) = calendar.prev_href %}<a class="btn btn-sm" href="{{ href }}"><svg class="i"><use href="#i-chev-l"/></svg>{{ calendar.prev_label }}</a>{% endif %}
+          {% if let Some(href) = calendar.next_href %}<a class="btn btn-sm" href="{{ href }}">{{ calendar.next_label }}<svg class="i"><use href="#i-chev-r"/></svg></a>{% endif %}
+        </div>
+        <span class="t-xs t-3">Darker days have more captures. Click a day to list its captures.</span>
+      </div>
+      <div class="cal-grid">
+        {% for month in calendar.months %}
+        <section class="cal-month">
+          <div class="spread">
+            <h3>{{ month.name }}</h3>
+            {% if !month.total_label.is_empty() %}<span class="t-xs t-3">{{ month.total_label }}</span>{% endif %}
+          </div>
+          <div class="cal">
+            <span class="dow">Mo</span><span class="dow">Tu</span><span class="dow">We</span><span class="dow">Th</span><span class="dow">Fr</span><span class="dow">Sa</span><span class="dow">Su</span>
+            {% for cell in month.cells %}
+              {% if cell.blank %}
+                <span class="d off"></span>
+              {% else if cell.count > 0 %}
+                <a class="d cal-l{{ cell.intensity }}{% if cell.selected %} is-sel{% endif %}" href="{{ cell.href }}" aria-label="{{ cell.aria_label }}" title="{{ cell.aria_label }}"{% if cell.selected %} aria-current="true"{% endif %}><span>{{ cell.day }}</span><small>{{ cell.count_label }}</small></a>
+              {% else %}
+                <span class="d">{{ cell.day }}</span>
+              {% endif %}
+            {% endfor %}
+          </div>
+        </section>
+        {% endfor %}
+      </div>
+    </div>
+  </section>
+  {% endif %}
+
+  {% if let Some(day) = view.day %}
+  <section class="panel" id="web-day">
+    <div class="panel-h">
+      <h2><svg class="i"><use href="#i-clock"/></svg>Captures on {{ day.label }}</h2>
+      <span class="t-xs t-3">{{ day.day }}</span>
+    </div>
+    <div class="panel-b">
+      {% if day.captures.is_empty() %}
+        <p class="t-sm t-2">No captures on this day match the current filter.</p>
+      {% else %}
+      <div class="tbl-wrap">
+        <table class="tbl">
+          <thead><tr><th>Captured</th><th>URL</th><th class="num">Status</th><th>MIME</th><th>Origin</th><th>Replay</th></tr></thead>
+          <tbody>
+          {% for capture in day.captures %}
+            <tr data-href="{{ capture.href }}" tabindex="0" aria-label="Open the {{ capture.display }} UTC capture of {{ capture.url }}">
+              <td class="nw">{{ capture.display }}</td>
+              <td class="mono t-xs">{{ capture.url }}</td>
+              <td class="num"><span class="status {{ capture.status_css }}">{{ capture.status }}</span></td>
+              <td>{{ capture.mime }}</td>
+              <td><span class="origin {{ capture.origin_css }}">{{ capture.origin }}</span></td>
+              <td><a href="{{ capture.href }}">open</a></td>
+            </tr>
+          {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% endif %}
+    </div>
+  </section>
+  {% endif %}
+
+  <section class="panel" id="web-captures">
     <div class="panel-h">
       <h2><svg class="i"><use href="#i-clock"/></svg>Captures of this URL</h2>
       <span class="t-xs t-3">{{ view.count }} total · {{ view.payload_count }} with payload</span>
     </div>
     <div class="panel-b">
+      <div class="row-wrap mb-3" aria-label="Filter captures by status">
+        {% for chip in view.status_chips %}
+        <a class="chip{% if chip.active %} is-on{% endif %}" href="{{ chip.href }}"{% if chip.active %} aria-current="true"{% endif %}>{{ chip.label }}</a>
+        {% endfor %}
+      </div>
       {% if view.captures.is_empty() %}
         <p class="t-sm t-2">No captures match <span class="mono">{{ view.target }}</span>.</p>
       {% else %}
@@ -118,7 +290,7 @@
           {% for capture in view.captures %}
             <tr data-href="{{ capture.href }}" tabindex="0" aria-label="Open the {{ capture.display }} UTC capture"{% if capture.nearest %} class="is-selected"{% endif %}>
               <td class="nw">{{ capture.display }}</td>
-              <td class="num">{{ capture.status }}</td>
+              <td class="num"><span class="status {{ capture.status_css }}">{{ capture.status }}</span></td>
               <td>{{ capture.mime }}</td>
               <td class="mono t-xs">{{ capture.digest }}</td>
               <td><span class="origin {{ capture.origin_css }}">{{ capture.origin }}</span></td>
@@ -131,33 +303,32 @@
       </div>
       {% endif %}
     </div>
-    <div class="panel-f">Nearest capture is highlighted. <a class="mono" href="/web/timemap/{{ view.target }}">TimeMap</a></div>
+    <div class="panel-f">Nearest capture is highlighted. <a class="mono" href="{{ view.timemap_href }}">TimeMap</a> · <a class="mono" href="{{ view.timegate_href }}">TimeGate</a></div>
   </section>
 </div>
 <aside class="stack" aria-label="Capture summary">
-  <section class="panel">
-    <div class="panel-h"><h2><svg class="i"><use href="#i-calendar"/></svg>By year</h2></div>
-    <div class="panel-b stack-sm">
-      {% if view.years.is_empty() %}
-        <span class="t-sm t-2">No captures.</span>
-      {% else %}
-      {% for year in view.years %}
-        <div class="spread"><span class="mono">{{ year.year }}</span><span class="t-xs t-3">{{ year.label }}</span></div>
-      {% endfor %}
-      {% endif %}
-    </div>
-  </section>
   {% match view.nearest %}
   {% when Some with (capture) %}
-  <section class="panel">
+  <section class="panel" id="web-nearest">
     <div class="panel-h"><h2><svg class="i"><use href="#i-check"/></svg>Nearest capture</h2></div>
     <div class="panel-b stack-sm">
       <div class="spread"><span class="mono">{{ capture.display }}</span><span class="origin {{ capture.origin_css }}">{{ capture.origin }}</span></div>
       <div class="t-xs t-3">digest <span class="mono">{{ capture.digest }}</span></div>
       <div class="t-xs t-3">{% if capture.payload %}payload stored{% else %}payload missing{% endif %}</div>
+      <div class="row-wrap"><a class="btn btn-sm" href="{{ capture.href }}"><svg class="i"><use href="#i-play"/></svg>Replay nearest</a></div>
     </div>
   </section>
   {% when None %}{% endmatch %}
+  <section class="panel">
+    <div class="panel-h"><h2><svg class="i"><use href="#i-link"/></svg>Memento</h2></div>
+    <div class="panel-b stack-sm">
+      <p class="t-xs t-3">Machine-readable links for this URL.</p>
+      <div class="row-wrap">
+        <a class="chip" href="{{ view.timemap_href }}">TimeMap</a>
+        <a class="chip" href="{{ view.timegate_href }}">TimeGate</a>
+      </div>
+    </div>
+  </section>
 </aside>
 </div>
 {% endif %}

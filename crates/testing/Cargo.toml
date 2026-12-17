@@ -36,6 +36,7 @@ ulid.workspace = true
 [dev-dependencies]
 localwayback-app = { path = "../app" }
 localwayback-export = { path = "../export" }
+localwayback-ia = { path = "../ia" }
 localwayback-preview = { path = "../preview" }
 image = { version = "0.25", default-features = false, features = ["png"] }
 rand.workspace = true
