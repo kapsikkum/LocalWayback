@@ -77,7 +77,7 @@ pub(crate) async fn audit_change(
 
 /// Append an audit row for a named actor. User administration passes the
 /// request principal here so shared deployments can attribute the change.
-pub(crate) async fn audit_change_as(
+pub async fn audit_change_as(
     state: &AdminState,
     actor: &str,
     action: &str,

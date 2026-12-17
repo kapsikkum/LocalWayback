@@ -131,7 +131,6 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/admin/takedowns/{id}/apply", post(apply_takedown))
         .route("/admin/takedowns/{id}/reject", post(reject_takedown))
         .route("/jobs", get(jobs))
-        .route("/preferences", get(preferences).post(save_preferences))
         .route("/admin/jobs/{id}/retry", post(retry_job))
         .route("/admin/jobs/{id}/cancel", post(cancel_job))
         .route("/admin/jobs/kinds/{kind}/pause", post(pause_kind))
@@ -226,66 +225,15 @@ where
     type Rejection = std::convert::Infallible;
 
     async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
-        Ok(Self(resolve_theme(parts)))
-    }
-}
-
-/// The stored choice, which may be `system`.
-struct ThemeChoice(&'static str);
-
-impl<S> FromRequestParts<S> for ThemeChoice
-where
-    S: Send + Sync,
-{
-    type Rejection = std::convert::Infallible;
-
-    async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
-        Ok(Self(resolve_theme_choice(parts)))
-    }
-}
-
-fn query_theme(parts: &Parts) -> Option<&'static str> {
-    match Query::<ThemeQuery>::try_from_uri(&parts.uri) {
-        Ok(Query(query)) => match query.theme.as_deref() {
-            Some("dark") => Some("dark"),
-            Some("light") => Some("light"),
-            _ => None,
-        },
-        Err(_) => None,
-    }
-}
-
-fn cookie_theme(parts: &Parts) -> Option<&'static str> {
-    let cookies = parts
-        .headers
-        .get(header::COOKIE)
-        .and_then(|value| value.to_str().ok())?;
-    for cookie in cookies.split(';') {
-        let (name, value) = cookie.trim().split_once('=')?;
-        if name != "lw_theme" {
-            continue;
-        }
-        return match value {
-            "dark" => Some("dark"),
-            "light" => Some("light"),
-            "system" => Some("system"),
-            _ => None,
+        let requested = match Query::<ThemeQuery>::try_from_uri(&parts.uri) {
+            Ok(Query(query)) => match query.theme.as_deref() {
+                Some("dark") => Some("dark"),
+                Some("light") => Some("light"),
+                _ => None,
+            },
+            Err(_) => None,
         };
-    }
-    None
-}
-
-fn resolve_theme_choice(parts: &Parts) -> &'static str {
-    if let Some(theme) = query_theme(parts) {
-        return theme;
-    }
-    cookie_theme(parts).unwrap_or("system")
-}
-
-fn resolve_theme(parts: &Parts) -> &'static str {
-    match resolve_theme_choice(parts) {
-        "dark" => "dark",
-        _ => "light",
+        Ok(Self(crate::web::theme::resolve(&parts.headers, requested)))
     }
 }
 
@@ -635,14 +583,6 @@ struct BlobIndexPage {
     query: String,
     blobs: Vec<RecentBlobView>,
     total: String,
-}
-
-#[derive(Template)]
-#[template(path = "admin/preferences.html")]
-struct PreferencesPage {
-    theme: String,
-    nav: &'static str,
-    choice: String,
 }
 
 #[derive(Template)]
@@ -3288,38 +3228,6 @@ async fn blob(
         Err(AdminError::NotFound(_)) => not_found(theme, format!("/admin/blobs/{hash}")),
         Err(err) => error_response(err),
     }
-}
-
-async fn preferences(Theme(theme): Theme, ThemeChoice(choice): ThemeChoice) -> Response {
-    render(&PreferencesPage {
-        theme: theme.to_string(),
-        nav: "admin",
-        choice: choice.to_string(),
-    })
-}
-
-#[derive(Deserialize)]
-struct PreferencesForm {
-    theme: Option<String>,
-}
-
-async fn save_preferences(Form(form): Form<PreferencesForm>) -> Response {
-    let choice = match form.theme.as_deref() {
-        Some("dark") => "dark",
-        Some("light") => "light",
-        _ => "system",
-    };
-    let mut response = Redirect::to("/preferences").into_response();
-    let cookie = format!("lw_theme={choice}; Path=/; Max-Age=31536000; SameSite=Lax");
-    match HeaderValue::from_str(&cookie) {
-        Ok(value) => {
-            response.headers_mut().insert(header::SET_COOKIE, value);
-        }
-        Err(err) => {
-            tracing::error!(error = %err, "could not build theme cookie");
-        }
-    }
-    response
 }
 
 #[derive(Deserialize)]

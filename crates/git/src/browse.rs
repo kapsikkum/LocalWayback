@@ -12,7 +12,6 @@ use parking_lot::Mutex;
 use time::OffsetDateTime;
 use time::format_description::FormatItem;
 use time::macros::format_description;
-use tokio::process::Command;
 
 use crate::error::{GitError, Result};
 
@@ -204,9 +203,7 @@ fn format_date(stamp: i64) -> String {
 }
 
 async fn run(binary: &Path, cwd: &Path, args: &[&str]) -> Result<String> {
-    let output = Command::new(binary)
-        .arg("-C")
-        .arg(cwd)
+    let output = crate::mirror::git_in(binary, cwd)
         .args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
         .stdin(Stdio::null())
