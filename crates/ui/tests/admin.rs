@@ -12,7 +12,7 @@ use localwayback_core::db;
 use localwayback_core::jobs::JobQueue;
 use localwayback_core::repos::blobs::{self, NewBlob};
 use localwayback_core::repos::items::{self, NewItem};
-use localwayback_core::repos::{collections, replicas};
+use localwayback_core::repos::replicas;
 use localwayback_ingest::IngestService;
 use localwayback_storage::StorageRouter;
 use localwayback_ui::admin::{router, static_router};
@@ -665,23 +665,17 @@ async fn users_page_is_real_and_forms_create_tokens_and_set_visibility() {
     .await;
     assert_eq!(status, StatusCode::SEE_OTHER);
 
-    // The collection visibility POST stays available even though its panel
-    // moved to the collections UI.
-    collections::create(&env.state.pool, "photos", "Photos", None, None)
-        .await
-        .expect("collection");
+    // The old collection-visibility and delete UI endpoints are gone; the
+    // collections page and the admin API own those operations now.
     let (status, _) = post_form(
         &app,
         "/admin/users/collections/photos",
         "visibility=private&next=%2Fadmin%2Fusers",
     )
     .await;
-    assert_eq!(status, StatusCode::SEE_OTHER);
-    let record = collections::get_by_slug(&env.state.pool, "photos")
-        .await
-        .expect("read")
-        .expect("collection");
-    assert_eq!(record.visibility, "private");
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = post_form(&app, &format!("/admin/users/{id}/delete"), "").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]
@@ -700,9 +694,23 @@ async fn old_admin_urls_redirect_to_new_locations() {
             .fetch_one(&env.state.pool)
             .await
             .expect("created user");
+    let hash = "a".repeat(64);
+    for bad in [
+        "/admin/blobs/latest",
+        "/admin/blobs/deadbeef",
+        "/admin/blobs/not-hex",
+    ] {
+        let (status, body, _) = get(&app, bad).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{bad}: {body}");
+    }
+    let (status, _, headers) = get(&app, &format!("/admin/blobs/{hash}")).await;
+    assert!(status.is_redirection());
+    assert_eq!(
+        headers.get(header::LOCATION).and_then(|v| v.to_str().ok()),
+        Some(format!("/admin/integrity/blobs/{hash}").as_str())
+    );
     for (old, new) in [
         ("/admin/blobs", "/admin/integrity/blobs"),
-        ("/admin/blobs/latest", "/admin/integrity/blobs/latest"),
         (
             "/admin/at-risk?format=flash",
             "/admin/integrity/at-risk?format=flash",

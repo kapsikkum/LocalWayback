@@ -193,10 +193,6 @@ pub fn router(state: Arc<AdminState>) -> Router {
         )
         .route("/api/v1/admin/users/{id}/logout", post(force_logout_user))
         .route(
-            "/api/v1/admin/collections/visibility",
-            get(list_collection_visibility),
-        )
-        .route(
             "/api/v1/admin/collections/{slug}/visibility",
             patch(set_collection_visibility),
         )
@@ -861,13 +857,6 @@ async fn revoke_user_token(
 ) -> Result<Json<Value>, AdminError> {
     let revoked = user_ops::revoke_user_token(&state, &actor, &id, &token_id).await?;
     Ok(Json(json!({"id": token_id, "revoked": revoked})))
-}
-
-async fn list_collection_visibility(
-    State(state): State<Arc<AdminState>>,
-) -> Result<Json<Value>, AdminError> {
-    let collections = user_ops::list_collection_visibility(&state.pool).await?;
-    Ok(Json(json!({"collections": collections})))
 }
 
 async fn set_collection_visibility(

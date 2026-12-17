@@ -554,20 +554,6 @@ pub async fn revoke_user_token(
     Ok(changed)
 }
 
-/// Collections and their visibility.
-pub async fn list_collection_visibility(pool: &AnyPool) -> Result<Vec<CollectionVisibility>> {
-    let rows = collections::list(pool).await.map_err(core_error)?;
-    Ok(rows
-        .into_iter()
-        .map(|collection| CollectionVisibility {
-            id: collection.id,
-            slug: collection.slug,
-            name: collection.name,
-            visibility: collection.visibility,
-        })
-        .collect())
-}
-
 /// Change one collection's visibility and audit the before/after values.
 pub async fn set_collection_visibility(
     state: &AdminState,

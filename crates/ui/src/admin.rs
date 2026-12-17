@@ -81,15 +81,10 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/admin/users/{id}", get(user_detail))
         .route("/admin/users/{id}/update", post(update_user))
         .route("/admin/users/{id}/logout", post(force_logout_user))
-        .route("/admin/users/{id}/delete", post(delete_user))
         .route("/admin/users/{id}/tokens", post(create_user_token))
         .route(
             "/admin/users/{id}/tokens/{token_id}/delete",
             post(revoke_user_token),
-        )
-        .route(
-            "/admin/users/collections/{slug}",
-            post(set_collection_visibility),
         )
         .route("/admin/audit", get(audit))
         .route("/admin/backups", get(backups).post(create_backup))
@@ -1836,18 +1831,6 @@ async fn force_logout_user(
     }
 }
 
-async fn delete_user(
-    State(admin): State<Arc<AdminState>>,
-    Path(id): Path<String>,
-    Actor(actor): Actor,
-    Form(form): Form<ActionForm>,
-) -> Response {
-    match user_ops::delete_user(&admin, &actor, &id).await {
-        Ok(_) => redirect_to(form.next, "/admin/users"),
-        Err(err) => error_response(err),
-    }
-}
-
 #[derive(Deserialize)]
 struct CreateTokenForm {
     name: String,
@@ -1905,24 +1888,6 @@ async fn revoke_user_token(
 ) -> Response {
     match user_ops::revoke_user_token(&admin, &actor, &id, &token_id).await {
         Ok(_) => redirect_to(form.next, &format!("/admin/users/{id}#tokens")),
-        Err(err) => error_response(err),
-    }
-}
-
-#[derive(Deserialize)]
-struct VisibilityForm {
-    visibility: String,
-    next: Option<String>,
-}
-
-async fn set_collection_visibility(
-    State(admin): State<Arc<AdminState>>,
-    Path(slug): Path<String>,
-    Actor(actor): Actor,
-    Form(form): Form<VisibilityForm>,
-) -> Response {
-    match user_ops::set_collection_visibility(&admin, &actor, &slug, &form.visibility).await {
-        Ok(_) => redirect_to(form.next, "/admin/users"),
         Err(err) => error_response(err),
     }
 }
@@ -3075,7 +3040,14 @@ async fn blob_index_redirect(OriginalUri(uri): OriginalUri) -> Response {
     redirect_with_query(&uri, "/admin/integrity/blobs")
 }
 
-async fn blob_redirect(OriginalUri(uri): OriginalUri, Path(hash): Path<String>) -> Response {
+async fn blob_redirect(
+    OriginalUri(uri): OriginalUri,
+    Path(hash): Path<String>,
+    Theme(theme): Theme,
+) -> Response {
+    if hash.len() != 64 || !hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return not_found(theme, format!("/admin/blobs/{hash}"));
+    }
     redirect_with_query(&uri, &format!("/admin/integrity/blobs/{hash}"))
 }
 

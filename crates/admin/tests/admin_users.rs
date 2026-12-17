@@ -400,17 +400,12 @@ async fn token_is_shown_once_listed_without_secret_and_revoked() {
 }
 
 #[tokio::test]
-async fn collection_visibility_persists_and_is_validated() {
+async fn collection_visibility_patch_persists_and_is_validated() {
     let env = env().await;
     let app = app(env.state.clone());
     collections::create(&env.pool, "photos", "Photos", None, None)
         .await
         .expect("collection");
-
-    let (status, listed) = request(&app, "GET", "/api/v1/admin/collections/visibility", None).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(listed["collections"][0]["slug"], "photos");
-    assert_eq!(listed["collections"][0]["visibility"], "public");
 
     let (status, changed) = request(
         &app,

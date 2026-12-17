@@ -83,7 +83,7 @@ The assembled app is:
 Router::new()
     .merge(routes::router())
     .merge(admin::router())
-    .merge(content::router())
+    .merge(content::router_with_state(state))
 ```
 
 until the other two files land. `src/routes.rs` keeps the `admin`/`content`
