@@ -412,9 +412,16 @@ async fn ingest_files_redirects_to_upload() {
 #[tokio::test]
 async fn ingest_forms_offer_collection_dropdowns() {
     let state = app().await;
-    localwayback_core::repos::collections::create(&state.pool, "zines", "Zines", None, None, "public")
-        .await
-        .expect("collection");
+    localwayback_core::repos::collections::create(
+        &state.pool,
+        "zines",
+        "Zines",
+        None,
+        None,
+        "public",
+    )
+    .await
+    .expect("collection");
     for (path, id) in [
         ("/ingest?source=warc", "collection"),
         ("/ingest?source=ia", "ia-collection"),

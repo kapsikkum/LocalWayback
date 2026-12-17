@@ -1090,3 +1090,97 @@ async fn chunked_warc_does_not_reuse_an_inaccessible_item() {
     .await;
     assert_eq!(old_item, StatusCode::NOT_FOUND);
 }
+
+#[tokio::test]
+async fn retry_on_a_reused_item_does_not_attach_metadata_without_edit_rights() {
+    let fixture = fixture(|_| {}).await;
+    let app = &fixture.app;
+    let alice = user_token(&fixture.state, "alice", "uploader", "write").await;
+    let bob = user_token(&fixture.state, "bob", "uploader", "write").await;
+    let bob_col = localwayback_core::repos::collections::create(
+        &fixture.state.pool,
+        "bob-col",
+        "Bob collection",
+        None,
+        None,
+        "public",
+    )
+    .await
+    .expect("collection");
+    let warc = warc_record("http://example.org/shared", "first");
+
+    let (alice_upload, status) = create_upload(app, &alice, "shared.warc", warc.as_bytes()).await;
+    assert_eq!(status, StatusCode::OK);
+    let alice_path = format!("/api/v1/uploads/{alice_upload}/warc");
+    let (status, queued) = call(app, "POST", &alice_path, Some(&alice), Some(json!({}))).await;
+    assert_eq!(status, StatusCode::OK, "{queued}");
+    let alice_item = queued["item_id"].as_str().expect("item").to_string();
+    run_next_warc_job(&fixture).await;
+
+    let (status, created) = call(
+        app,
+        "POST",
+        "/api/v1/uploads",
+        Some(&bob),
+        Some(json!({
+            "filename": "shared.warc",
+            "size_hint": warc.len(),
+            "collection": "bob-col",
+            "tags": ["bob:tag"],
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let bob_upload = created["upload_id"].as_str().expect("upload").to_string();
+    let request = Request::builder()
+        .method("PATCH")
+        .uri(format!("/api/v1/uploads/{bob_upload}"))
+        .header(header::AUTHORIZATION, format!("Bearer {bob}"))
+        .header(
+            header::CONTENT_RANGE,
+            format!("bytes 0-{}/{}", warc.len() - 1, warc.len()),
+        )
+        .body(Body::from(warc.clone()))
+        .expect("request");
+    let response = app.clone().oneshot(request).await.expect("response");
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let bob_path = format!("/api/v1/uploads/{bob_upload}/warc");
+    let (status, first) = call(app, "POST", &bob_path, Some(&bob), Some(json!({}))).await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    assert_eq!(first["item_id"], alice_item, "public item is reused");
+    let first_job = first["job_id"].as_str().expect("job").to_string();
+    localwayback_core::db::query("UPDATE jobs SET status = 'failed' WHERE id = ?")
+        .bind(&first_job)
+        .execute(&fixture.state.pool)
+        .await
+        .expect("fail job");
+
+    let (status, retried) = call(app, "POST", &bob_path, Some(&bob), Some(json!({}))).await;
+    assert_eq!(status, StatusCode::OK, "{retried}");
+    assert_ne!(retried["job_id"], first_job);
+    assert_eq!(retried["item_id"], alice_item);
+    assert!(
+        retried["message"].as_str().is_some(),
+        "ignored metadata is documented"
+    );
+
+    let collection_links: i64 = localwayback_core::db::query_scalar(
+        "SELECT COUNT(*) FROM item_collections WHERE item_id = ? AND collection_id = ?",
+    )
+    .bind(&alice_item)
+    .bind(&bob_col)
+    .fetch_one(&fixture.state.pool)
+    .await
+    .expect("collection links");
+    assert_eq!(collection_links, 0);
+    let tag_links: i64 = localwayback_core::db::query_scalar(
+        "SELECT COUNT(*) FROM item_tags it JOIN tags t ON t.id = it.tag_id
+         WHERE it.item_id = ? AND t.namespace = 'bob' AND t.value = 'tag'",
+    )
+    .bind(&alice_item)
+    .fetch_one(&fixture.state.pool)
+    .await
+    .expect("tag links");
+    assert_eq!(tag_links, 0);
+}

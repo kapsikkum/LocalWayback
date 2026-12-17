@@ -907,6 +907,12 @@ fn parse_warc_batches(
         let record = match reader.next_record() {
             Ok(Some(record)) => record,
             Ok(None) => break,
+            Err(err @ IaError::Io(_)) => {
+                if !captures.is_empty() {
+                    let _ = tx.blocking_send(std::mem::take(&mut captures));
+                }
+                return Err(err);
+            }
             Err(err) => {
                 if !captures.is_empty() {
                     let _ = tx.blocking_send(std::mem::take(&mut captures));

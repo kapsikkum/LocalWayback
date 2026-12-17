@@ -258,6 +258,19 @@ pub async fn warc_import(
                 )
             })?;
             let expected_ref = format!("upload:{id}");
+            let own_item = matches!(item.source_type.as_str(), "upload" | "warc_import")
+                && (item.source_ref.as_deref() == Some(expected_ref.as_str())
+                    || item
+                        .provenance_json
+                        .as_deref()
+                        .and_then(|json| serde_json::from_str::<serde_json::Value>(json).ok())
+                        .and_then(|value| {
+                            value
+                                .get("upload_id")
+                                .and_then(|value| value.as_str())
+                                .map(|upload_id| upload_id == id)
+                        })
+                        .unwrap_or(false));
             if item.source_type == "upload" && item.source_ref.as_deref() == Some(&expected_ref) {
                 localwayback_core::db::query(
                     "UPDATE items SET origin = 'warc_import', source_type = 'warc_import',
@@ -286,9 +299,21 @@ pub async fn warc_import(
                 )
                 .await?;
             }
-            apply_upload_metadata(&state, &upload, &item_id).await?;
+            let owner = items::created_by(&state.pool, &item_id).await?;
+            let is_owner = owner.is_some() && owner.as_deref() == principal.user_id.as_deref();
+            let can_edit =
+                principal.is_admin() || principal.allows(RequiredAccess::Curate) || is_owner;
+            let message = if own_item || can_edit {
+                apply_upload_metadata(&state, &upload, &item_id).await?;
+                None
+            } else {
+                Some(
+                    "This upload's collection and tags were ignored because you cannot edit the item it reuses."
+                        .to_string(),
+                )
+            };
             let blob_hash = item.primary_blob_hash.unwrap_or_default();
-            (item_id, blob_hash, None)
+            (item_id, blob_hash, message)
         }
         "open" => {
             let path = std::path::PathBuf::from(&upload.temp_path);
@@ -424,13 +449,7 @@ pub async fn warc_import(
         Some(job_id) => job_id,
         None => localwayback_core::repos::uploads::warc_job_id(&state.pool, &id)
             .await?
-            .ok_or_else(|| {
-                ApiError::new(
-                    StatusCode::CONFLICT,
-                    "Conflict",
-                    "another WARC indexing job is already active for this upload",
-                )
-            })?,
+            .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Not Found", "upload not found"))?,
     };
     let mut body = json!({
         "upload_id": id,

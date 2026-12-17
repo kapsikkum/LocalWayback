@@ -509,7 +509,11 @@ pub async fn warc_import_upsert(
              records = excluded.records,
              responses = excluded.responses,
              updated_at = excluded.updated_at
-         WHERE warc_imports.item_id = excluded.item_id",
+         WHERE warc_imports.item_id = excluded.item_id
+            OR NOT EXISTS (
+                SELECT 1 FROM items
+                WHERE items.id = warc_imports.item_id AND items.deleted_at IS NULL
+            )",
     )
     .bind(new_id())
     .bind(filename)
