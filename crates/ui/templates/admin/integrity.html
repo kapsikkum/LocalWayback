@@ -57,12 +57,16 @@
 {% if !parity_enabled %}
 <p class="t-2">Parity is disabled (<span class="mono">parity.enabled = false</span>). Enable the <span class="mono">[parity]</span> section in config.toml before creating sets. Existing sets are still listed.</p>
 {% else %}
+<p class="t-sm t-2">Create a parity set from the <a href="/admin/integrity/blobs">Blob inspector</a> with the <b>Create parity</b> button on the blob.</p>
+<details>
+<summary class="t-xs t-3">Advanced · create from a raw blob hash</summary>
 <form method="post" action="/admin/integrity/parity" class="row">
 <input type="hidden" name="next" value="/admin/integrity">
 <div class="field"><label class="label-t" for="parity-blob">Blob hash</label><input class="input mono" id="parity-blob" name="blob_hash" placeholder="blake3 hex or prefix" required></div>
 <div class="field"><label class="label-t" for="parity-collection">Collection (optional)</label><input class="input" id="parity-collection" name="collection" placeholder="slug"></div>
 <div class="field"><label class="label-t" for="parity-submit">&nbsp;</label><button class="btn" id="parity-submit" type="submit">Create parity</button></div>
 </form>
+</details>
 {% endif %}
 <div class="tbl-wrap">
 <table class="tbl compact">

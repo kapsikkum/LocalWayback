@@ -632,6 +632,7 @@ struct BlobPage {
     replicas: Vec<ReplicaView>,
     items: Vec<BlobItemView>,
     next: String,
+    parity_enabled: bool,
 }
 
 #[derive(Template)]
@@ -1194,7 +1195,7 @@ fn check_view(check: &OriginCheckRecord) -> CheckView {
     }
 }
 
-fn blob_page(theme: String, detail: BlobDetail) -> BlobPage {
+fn blob_page(theme: String, detail: BlobDetail, parity_enabled: bool) -> BlobPage {
     let hash = detail.blob.blake3_hex.clone();
     let mut items = Vec::with_capacity(detail.items.len());
     for reference in &detail.items {
@@ -1236,6 +1237,7 @@ fn blob_page(theme: String, detail: BlobDetail) -> BlobPage {
         present: format!("{} / {}", detail.present_replicas, detail.replicas.len()),
         replicas: detail.replicas.iter().map(replica_view).collect(),
         items,
+        parity_enabled,
     }
 }
 
@@ -3131,9 +3133,14 @@ async fn blob(
     Theme(theme): Theme,
     Path(hash): Path<String>,
 ) -> Response {
+    let parity_enabled = admin
+        .config
+        .as_ref()
+        .map(|config| config.parity.enabled)
+        .unwrap_or(false);
     match queries::blob_detail(&admin.pool, &hash).await {
-        Ok(detail) => render(&blob_page(theme.to_string(), detail)),
-        Err(AdminError::NotFound(_)) => not_found(theme, format!("/admin/blobs/{hash}")),
+        Ok(detail) => render(&blob_page(theme.to_string(), detail, parity_enabled)),
+        Err(AdminError::NotFound(_)) => not_found(theme, format!("/admin/integrity/blobs/{hash}")),
         Err(err) => error_response(err),
     }
 }

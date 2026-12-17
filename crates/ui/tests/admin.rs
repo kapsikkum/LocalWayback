@@ -807,3 +807,43 @@ async fn integrity_page_gives_parity_its_own_panel_and_blob_page_has_no_stale_co
     assert!(!body.contains("Not implemented"));
     assert!(!body.contains("Phase 5"));
 }
+
+#[tokio::test]
+async fn blob_inspector_creates_parity_and_integrity_keeps_raw_under_advanced() {
+    let env = env().await;
+    let mut config = (*env.state.config).clone();
+    config.parity.enabled = true;
+    // rebuild state with parity enabled
+    let data_dir = config.storage.data_dir.clone();
+    let ingest = IngestService::new(
+        env.state.pool.clone(),
+        env.state.router.clone(),
+        &data_dir,
+        config.uploads.clone(),
+    )
+    .expect("ingest");
+    let state = AppState::new(
+        env.state.pool.clone(),
+        env.state.router.clone(),
+        ingest,
+        Arc::new(config),
+        data_dir,
+        false,
+        Some(env.queue.clone()),
+        None,
+    );
+    let app_with_parity = router(state.clone()).merge(static_router());
+    let hash = seed_item(&env, b"parity me", "parity.txt").await;
+    let (status, body, _) = get(&app_with_parity, &format!("/admin/integrity/blobs/{hash}")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains("Create parity"));
+    assert!(body.contains(&format!("name=\"blob_hash\" value=\"{hash}\"")));
+    assert!(body.contains("action=\"/admin/integrity/parity\""));
+
+    let (status, body, _) = get(&app_with_parity, "/admin/integrity").await;
+    assert_eq!(status, StatusCode::OK);
+    let advanced = body.find("<details>").expect("advanced details");
+    let raw = body.find("id=\"parity-blob\"").expect("raw input");
+    assert!(advanced < raw, "raw blob input lives under Advanced");
+    assert!(body.contains("Create a parity set from the <a href=\"/admin/integrity/blobs\">"));
+}
