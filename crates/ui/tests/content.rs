@@ -239,10 +239,9 @@ async fn assert_links_resolve(html: &str, path: &str) {
 const ROUTES: &[&str] = &[
     "/git",
     "/ingest",
-    "/ingest/ia",
-    "/ingest/warc",
-    "/ingest/files",
-    "/ingest/folder",
+    "/ingest?source=files",
+    "/ingest?source=warc",
+    "/ingest?source=ia",
 ];
 
 #[tokio::test]
@@ -264,48 +263,46 @@ async fn every_route_renders_with_chrome() {
 }
 
 #[tokio::test]
-async fn ingest_overview_has_cards_but_no_ingest_form() {
+async fn ingest_page_has_source_tabs_and_one_form() {
     let (status, html, _) = get("/ingest").await;
     assert_eq!(status, StatusCode::OK);
-    assert!(
-        !html.contains("action=\"/ingest"),
-        "the overview must not post an ingest form: {html}"
-    );
-    assert!(
-        !html.contains("enctype=\"multipart/form-data\""),
-        "the overview must not contain an upload form"
-    );
     for href in [
-        "/ingest/ia",
-        "/ingest/warc",
-        "/ingest/files",
-        "/ingest/folder",
+        "/ingest?source=files",
+        "/ingest?source=warc",
+        "/ingest?source=ia",
     ] {
         assert!(html.contains(&format!("href=\"{href}\"")), "missing {href}");
     }
     assert!(
-        !html.contains("/ingest/torrent"),
+        !html.contains("/ingest/torrent") && !html.contains("source=torrent"),
         "a disabled torrent tab must not be advertised"
     );
-    assert!(html.contains("Internet Archive"));
-    assert!(html.contains("WARC file"));
-    assert!(html.contains("Folder on disk"));
+    assert!(
+        html.contains("action=\"/upload\""),
+        "files tab embeds upload form"
+    );
+    assert!(html.contains("enctype=\"multipart/form-data\""));
+    assert!(html.contains("localwayback import dir &lt;path&gt;"));
+    assert!(!html.contains("Folder on disk</a>"));
+
+    let (status, _, _) = get("/ingest?source=torrent").await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
 }
 
 #[tokio::test]
-async fn each_ingest_tab_has_its_own_form() {
+async fn each_ingest_source_has_its_own_form() {
     let cases = [
-        ("/ingest/ia", "action=\"/ingest/ia\""),
-        ("/ingest/warc", "action=\"/ingest/warc\""),
-        ("/ingest/files", "action=\"/ingest/files\""),
+        ("/ingest?source=ia", "action=\"/ingest/ia\""),
+        ("/ingest?source=warc", "action=\"/ingest/warc\""),
     ];
     for (path, needle) in cases {
         let (status, html, _) = get(path).await;
         assert_eq!(status, StatusCode::OK, "{path}");
         assert!(html.contains(needle), "{path}: missing own form");
+        assert!(html.contains("localwayback import dir &lt;path&gt;"));
     }
 
-    let (status, html, _) = get("/ingest/warc").await;
+    let (status, html, _) = get("/ingest?source=warc").await;
     assert_eq!(status, StatusCode::OK);
     assert!(
         html.contains("enctype=\"multipart/form-data\""),
@@ -315,11 +312,20 @@ async fn each_ingest_tab_has_its_own_form() {
         html.contains("type=\"file\""),
         "WARC form needs a file input"
     );
+}
 
-    let (status, html, _) = get("/ingest/folder").await;
-    assert_eq!(status, StatusCode::OK);
-    assert!(!html.contains("action=\"/ingest"), "folder is CLI-only");
-    assert!(html.contains("localwayback import dir"));
+#[tokio::test]
+async fn old_ingest_urls_redirect_to_the_new_page() {
+    for (path, target) in [
+        ("/ingest/files", "/upload"),
+        ("/ingest/folder", "/ingest?source=files"),
+        ("/ingest/ia", "/ingest?source=ia"),
+        ("/ingest/warc", "/ingest?source=warc"),
+    ] {
+        let (status, _, headers) = get(path).await;
+        assert_eq!(status, StatusCode::SEE_OTHER, "{path}");
+        assert_eq!(headers.get(header::LOCATION).unwrap(), target, "{path}");
+    }
 }
 
 #[tokio::test]
@@ -327,6 +333,7 @@ async fn torrent_tab_is_hidden_when_torrents_are_disabled() {
     let (status, html, _) = get("/ingest").await;
     assert_eq!(status, StatusCode::OK);
     assert!(!html.contains("/ingest/torrent"));
+    assert!(!html.contains("source=torrent"));
 
     let (status, _, headers) = get("/ingest/torrent").await;
     assert_eq!(status, StatusCode::SEE_OTHER);
@@ -396,40 +403,76 @@ async fn warc_upload_creates_an_item_and_indexes_records() {
 }
 
 #[tokio::test]
-async fn files_upload_creates_an_item_and_redirects() {
-    let (status, _, headers) = post_multipart(
-        "/ingest/files",
-        &[
-            ("file", Some("note.txt"), b"hello from the ingest files tab"),
-            ("title", None, b"Ingest files upload"),
-            ("tags", None, b"kind:test"),
-        ],
-    )
-    .await;
+async fn ingest_files_redirects_to_upload() {
+    let (status, _, headers) = get("/ingest/files").await;
     assert_eq!(status, StatusCode::SEE_OTHER);
-    let location = headers
-        .get(header::LOCATION)
-        .expect("location header")
-        .to_str()
-        .expect("ascii location");
-    assert!(
-        location.starts_with("/items/"),
-        "expected an item redirect, got {location}"
-    );
+    assert_eq!(headers.get(header::LOCATION).unwrap(), "/upload");
 }
 
 #[tokio::test]
-async fn files_upload_rejects_an_oversized_file() {
-    let big = vec![b'x'; 70 * 1024];
-    let (status, html, _) = post_multipart(
-        "/ingest/files",
-        &[("file", Some("big.bin"), big.as_slice())],
+async fn ingest_forms_offer_collection_dropdowns() {
+    let state = app().await;
+    localwayback_core::repos::collections::create(
+        &state.pool,
+        "zines",
+        "Zines",
+        None,
+        None,
+        "public",
     )
-    .await;
-    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{html}");
-    assert_chrome(&html, "/ingest/files");
-    assert!(html.contains("Upload failed"));
-    assert!(html.contains("exceeds"));
+    .await
+    .expect("collection");
+    for (path, id) in [
+        ("/ingest?source=warc", "collection"),
+        ("/ingest?source=ia", "ia-collection"),
+    ] {
+        let res = router_with_state(state.clone())
+            .oneshot(Request::builder().uri(path).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK, "{path}");
+        let body = res.into_body().collect().await.unwrap().to_bytes();
+        let html = String::from_utf8(body.to_vec()).unwrap();
+        assert!(
+            html.contains(&format!(
+                "<select class=\"select\" id=\"{id}\" name=\"collection\">"
+            )),
+            "{path}: missing collection select"
+        );
+        assert!(html.contains("<option value=\"zines\">Zines ("), "{path}");
+    }
+}
+
+#[tokio::test]
+async fn ia_enqueued_job_links_the_jobs_page_only_for_admins() {
+    let state = app().await;
+    let path = "/ingest?source=ia&enqueued=01JOBTEST";
+    let res = router_with_state(state.clone())
+        .oneshot(Request::builder().uri(path).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let body = res.into_body().collect().await.unwrap().to_bytes();
+    let html = String::from_utf8(body.to_vec()).unwrap();
+    assert!(html.contains("01JOBTEST"), "{html}");
+    assert!(
+        !html.contains("/admin/jobs?job=01JOBTEST"),
+        "non-admins must not get a jobs link: {html}"
+    );
+
+    let mut request = Request::builder().uri(path).body(Body::empty()).unwrap();
+    request
+        .extensions_mut()
+        .insert(localwayback_auth::AuthPrincipal::anonymous(true));
+    let res = router_with_state(state.clone())
+        .oneshot(request)
+        .await
+        .unwrap();
+    let body = res.into_body().collect().await.unwrap().to_bytes();
+    let html = String::from_utf8(body.to_vec()).unwrap();
+    assert!(
+        html.contains("href=\"/admin/jobs?job=01JOBTEST\""),
+        "{html}"
+    );
 }
 
 #[tokio::test]

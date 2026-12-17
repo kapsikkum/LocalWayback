@@ -264,6 +264,10 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/api/v1/uploads/{id}", patch(uploads::append))
         .route("/api/v1/uploads/{id}", delete(uploads::abort))
         .route("/api/v1/uploads/{id}/complete", post(uploads::complete))
+        .route(
+            "/api/v1/uploads/{id}/warc",
+            get(uploads::warc_status).post(uploads::warc_import),
+        )
         .route("/api/v1/exports", get(exports::list).post(exports::create))
         .route("/api/v1/exports/{id}", get(exports::detail))
         .route("/api/v1/exports/{id}/download", get(exports::download))

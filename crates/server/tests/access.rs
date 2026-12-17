@@ -9,6 +9,8 @@ use axum::http::{Request, StatusCode, header};
 use localwayback_app::AppState;
 use localwayback_auth::{create_token, hash_password};
 use localwayback_core::config::{Config, DatabaseConfig, ServerConfig};
+use localwayback_core::jobs::JobQueue;
+use localwayback_core::jobs::runner::execute_job;
 use localwayback_core::repos::{audit, users};
 use localwayback_core::{db, search};
 use localwayback_ingest::IngestRequest;
@@ -16,6 +18,7 @@ use localwayback_server::{ServeSettings, build_app};
 use localwayback_storage::StorageRouter;
 use serde_json::{Value, json};
 use tempfile::TempDir;
+use tokio_util::sync::CancellationToken;
 use tower::ServiceExt;
 
 const PASSWORD: &str = "correct horse battery";
@@ -24,6 +27,7 @@ struct Fixture {
     _dir: TempDir,
     state: Arc<AppState>,
     app: Router,
+    queue: Arc<JobQueue>,
 }
 
 async fn fixture(customize: impl FnOnce(&mut Config)) -> Fixture {
@@ -58,6 +62,11 @@ async fn fixture(customize: impl FnOnce(&mut Config)) -> Fixture {
     )
     .expect("ingest");
     let auth_enabled = config.auth.enabled;
+    let queue = Arc::new(JobQueue::new(
+        pool.clone(),
+        "test",
+        std::time::Duration::from_secs(60),
+    ));
     let state = AppState::new(
         pool,
         router,
@@ -65,7 +74,7 @@ async fn fixture(customize: impl FnOnce(&mut Config)) -> Fixture {
         Arc::new(config),
         data_dir,
         auth_enabled,
-        None,
+        Some(queue.clone()),
         None,
     );
     let app = build_app(
@@ -76,6 +85,7 @@ async fn fixture(customize: impl FnOnce(&mut Config)) -> Fixture {
         _dir: dir,
         state,
         app,
+        queue,
     }
 }
 
@@ -657,4 +667,520 @@ async fn single_operator_mode_is_audited_as_the_explicit_operator() {
         status_of(app, "GET", &format!("/api/v1/items/{other}"), None).await,
         StatusCode::OK
     );
+}
+
+fn warc_record(uri: &str, body: &str) -> String {
+    let content = format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n{body}");
+    format!(
+        "WARC/1.0\r\nWARC-Type: response\r\nWARC-Target-URI: {uri}\r\n\
+         WARC-Date: 1998-11-14T11:47:02Z\r\n\
+         Content-Type: application/http; msgtype=response\r\n\
+         Content-Length: {}\r\n\r\n{content}\r\n\r\n",
+        content.len()
+    )
+}
+
+async fn create_upload(
+    app: &Router,
+    token: &str,
+    filename: &str,
+    bytes: &[u8],
+) -> (String, StatusCode) {
+    let (status, created) = call(
+        app,
+        "POST",
+        "/api/v1/uploads",
+        Some(token),
+        Some(json!({ "filename": filename, "size_hint": bytes.len() })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let id = created["upload_id"].as_str().expect("id").to_string();
+    let request = Request::builder()
+        .method("PATCH")
+        .uri(format!("/api/v1/uploads/{id}"))
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .header(
+            header::CONTENT_RANGE,
+            format!("bytes 0-{}/{}", bytes.len() - 1, bytes.len()),
+        )
+        .body(Body::from(bytes.to_vec()))
+        .expect("request");
+    let response = app.clone().oneshot(request).await.expect("response");
+    (id, response.status())
+}
+
+async fn open_upload(app: &Router, token: &str, filename: &str, size_hint: u64) -> String {
+    let (status, created) = call(
+        app,
+        "POST",
+        "/api/v1/uploads",
+        Some(token),
+        Some(json!({ "filename": filename, "size_hint": size_hint })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    created["upload_id"].as_str().expect("id").to_string()
+}
+
+async fn run_next_warc_job(fixture: &Fixture) {
+    let job = fixture
+        .queue
+        .claim(localwayback_ia::WARC_INDEX, 1)
+        .await
+        .expect("claim")
+        .expect("queued warc_index job");
+    let service =
+        localwayback_ia::IaService::from_ingest(fixture.state.ingest.clone()).expect("ia");
+    let handler = localwayback_ia::jobs::WarcIndexHandler::new(service);
+    execute_job(
+        fixture.queue.clone(),
+        handler,
+        job,
+        CancellationToken::new(),
+    )
+    .await;
+}
+
+async fn item_count(state: &AppState) -> i64 {
+    localwayback_core::db::query_scalar("SELECT COUNT(*) FROM items")
+        .fetch_one(&state.pool)
+        .await
+        .expect("items")
+}
+
+async fn capture_count(state: &AppState, source_ref: &str) -> i64 {
+    localwayback_core::db::query_scalar(
+        "SELECT COUNT(*) FROM web_captures WHERE source_type = 'local_warc' AND source_ref = ?",
+    )
+    .bind(source_ref)
+    .fetch_one(&state.pool)
+    .await
+    .expect("captures")
+}
+
+#[tokio::test]
+async fn chunked_warc_upload_queues_job_and_reuses_duplicates() {
+    let fixture = fixture(|_| {}).await;
+    let app = &fixture.app;
+    let alice = user_token(&fixture.state, "alice", "uploader", "write").await;
+    let warc = format!(
+        "{}{}",
+        warc_record("http://example.org/one", "first"),
+        warc_record("http://example.org/two", "second")
+    );
+
+    let (id, patch_status) = create_upload(app, &alice, "chunked.warc", warc.as_bytes()).await;
+    assert_eq!(patch_status, StatusCode::OK);
+    let path = format!("/api/v1/uploads/{id}/warc");
+    let (status, queued) = call(app, "POST", &path, Some(&alice), Some(json!({}))).await;
+    assert_eq!(status, StatusCode::OK, "{queued}");
+    let job_id = queued["job_id"].as_str().expect("job id").to_string();
+    let item_id = queued["item_id"].as_str().expect("item").to_string();
+    assert_eq!(queued["filename"], "chunked.warc");
+    let bound: Option<String> =
+        localwayback_core::db::query_scalar("SELECT warc_job_id FROM uploads WHERE id = ?")
+            .bind(&id)
+            .fetch_one(&fixture.state.pool)
+            .await
+            .expect("bound job");
+    assert_eq!(bound.as_deref(), Some(job_id.as_str()));
+    let jobs_for_kind: i64 =
+        localwayback_core::db::query_scalar("SELECT COUNT(*) FROM jobs WHERE kind = 'warc_index'")
+            .fetch_one(&fixture.state.pool)
+            .await
+            .expect("jobs");
+    assert_eq!(jobs_for_kind, 1);
+
+    let (status, state) = call(app, "GET", &path, Some(&alice), None).await;
+    assert_eq!(status, StatusCode::OK, "{state}");
+    assert_eq!(state["status"], "queued");
+    assert_eq!(state["job_id"], job_id);
+
+    run_next_warc_job(&fixture).await;
+
+    let (status, state) = call(app, "GET", &path, Some(&alice), None).await;
+    assert_eq!(status, StatusCode::OK, "{state}");
+    assert_eq!(state["status"], "succeeded");
+    assert_eq!(state["item_id"], item_id);
+    assert_eq!(state["records"], 2);
+    assert_eq!(state["responses"], 2);
+
+    let origin: (String, String) =
+        localwayback_core::db::query_as("SELECT origin, source_type FROM items WHERE id = ?")
+            .bind(&item_id)
+            .fetch_one(&fixture.state.pool)
+            .await
+            .expect("origin");
+    assert_eq!(
+        origin,
+        ("warc_import".to_string(), "warc_import".to_string())
+    );
+    assert_eq!(capture_count(&fixture.state, "chunked.warc").await, 2);
+    assert_eq!(item_count(&fixture.state).await, 1);
+
+    // A second trigger returns the same job and creates nothing new.
+    let (status, again) = call(app, "POST", &path, Some(&alice), Some(json!({}))).await;
+    assert_eq!(status, StatusCode::OK, "{again}");
+    assert_eq!(again["job_id"], job_id);
+    let jobs_for_kind: i64 =
+        localwayback_core::db::query_scalar("SELECT COUNT(*) FROM jobs WHERE kind = 'warc_index'")
+            .fetch_one(&fixture.state.pool)
+            .await
+            .expect("jobs");
+    assert_eq!(jobs_for_kind, 1, "one job under two sequential triggers");
+    assert_eq!(item_count(&fixture.state).await, 1);
+    assert_eq!(capture_count(&fixture.state, "chunked.warc").await, 2);
+
+    // Re-uploading the same filename+bytes reuses the existing item.
+    let (second_upload, patch_status) =
+        create_upload(app, &alice, "chunked.warc", warc.as_bytes()).await;
+    assert_eq!(patch_status, StatusCode::OK);
+    let second_path = format!("/api/v1/uploads/{second_upload}/warc");
+    let (status, second) = call(app, "POST", &second_path, Some(&alice), Some(json!({}))).await;
+    assert_eq!(status, StatusCode::OK, "{second}");
+    assert_eq!(second["item_id"], item_id);
+    assert_ne!(second["job_id"], job_id);
+    assert_eq!(item_count(&fixture.state).await, 1);
+    run_next_warc_job(&fixture).await;
+    assert_eq!(item_count(&fixture.state).await, 1);
+    assert_eq!(capture_count(&fixture.state, "chunked.warc").await, 2);
+    let imported: (String, String) = localwayback_core::db::query_as(
+        "SELECT item_id, blob_hash FROM warc_imports WHERE filename = 'chunked.warc'",
+    )
+    .fetch_one(&fixture.state.pool)
+    .await
+    .expect("warc import");
+    assert_eq!(imported.0, item_id);
+    let capture_item: String = localwayback_core::db::query_scalar(
+        "SELECT warc_item_id FROM web_captures WHERE source_ref = 'chunked.warc' LIMIT 1",
+    )
+    .fetch_one(&fixture.state.pool)
+    .await
+    .expect("capture item");
+    assert_eq!(capture_item, item_id);
+}
+
+#[tokio::test]
+async fn chunked_warc_gzip_upload_indexes_records() {
+    use flate2::Compression;
+    use flate2::write::GzEncoder;
+    use std::io::Write;
+
+    let fixture = fixture(|_| {}).await;
+    let app = &fixture.app;
+    let alice = user_token(&fixture.state, "alice", "uploader", "write").await;
+    let raw = format!(
+        "{}{}",
+        warc_record("http://example.org/gz-one", "one"),
+        warc_record("http://example.org/gz-two", "two")
+    );
+    let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+    encoder.write_all(raw.as_bytes()).expect("gzip write");
+    let gz = encoder.finish().expect("gzip finish");
+    let (id, patch_status) = create_upload(app, &alice, "archive.warc.gz", &gz).await;
+    assert_eq!(patch_status, StatusCode::OK);
+    let path = format!("/api/v1/uploads/{id}/warc");
+    let (status, queued) = call(app, "POST", &path, Some(&alice), Some(json!({}))).await;
+    assert_eq!(status, StatusCode::OK, "{queued}");
+    run_next_warc_job(&fixture).await;
+    let (status, state) = call(app, "GET", &path, Some(&alice), None).await;
+    assert_eq!(status, StatusCode::OK, "{state}");
+    assert_eq!(state["status"], "succeeded");
+    assert_eq!(state["records"], 2);
+    assert_eq!(capture_count(&fixture.state, "archive.warc.gz").await, 2);
+}
+
+#[tokio::test]
+async fn chunked_warc_denies_and_rejects_without_orphans() {
+    let fixture = fixture(|_| {}).await;
+    let app = &fixture.app;
+    let alice = user_token(&fixture.state, "alice", "uploader", "write").await;
+    let bob = user_token(&fixture.state, "bob", "uploader", "write").await;
+    let admin = user_token(&fixture.state, "root", "admin", "admin").await;
+    let viewer = user_token(&fixture.state, "reader", "viewer", "read").await;
+    let warc = warc_record("http://example.org/one", "first");
+
+    let (notes, status) = create_upload(app, &alice, "notes.txt", b"not a warc").await;
+    assert_eq!(status, StatusCode::OK);
+    let notes_path = format!("/api/v1/uploads/{notes}/warc");
+    let (status, _) = call(app, "POST", &notes_path, Some(&alice), Some(json!({}))).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(item_count(&fixture.state).await, 0);
+
+    let (bad, status) = create_upload(app, &alice, "broken.warc", b"definitely not a warc").await;
+    assert_eq!(status, StatusCode::OK);
+    let bad_path = format!("/api/v1/uploads/{bad}/warc");
+    let (status, _) = call(app, "POST", &bad_path, Some(&alice), Some(json!({}))).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(item_count(&fixture.state).await, 0);
+    let blobs: i64 = localwayback_core::db::query_scalar("SELECT COUNT(*) FROM blobs")
+        .fetch_one(&fixture.state.pool)
+        .await
+        .expect("blobs");
+    assert_eq!(blobs, 0);
+
+    let partial = open_upload(app, &alice, "partial.warc", warc.len() as u64).await;
+    let partial_path = format!("/api/v1/uploads/{partial}/warc");
+    let (status, _) = call(app, "POST", &partial_path, Some(&alice), Some(json!({}))).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(item_count(&fixture.state).await, 0);
+
+    let (id, status) = create_upload(app, &alice, "owned.warc", warc.as_bytes()).await;
+    assert_eq!(status, StatusCode::OK);
+    let path = format!("/api/v1/uploads/{id}/warc");
+    let (status, _) = call(app, "POST", &path, Some(&bob), Some(json!({}))).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "other user is a 404");
+    let (status, _) = call(app, "POST", &path, Some(&viewer), Some(json!({}))).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "read-only token denied");
+    let (status, _) = call(app, "GET", &path, Some(&viewer), None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "read-only status denied");
+    let (status, _) = call(app, "POST", &path, None, Some(json!({}))).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "anonymous denied");
+
+    let (status, queued) = call(app, "POST", &path, Some(&admin), Some(json!({}))).await;
+    assert_eq!(status, StatusCode::OK, "{queued}");
+    assert!(queued["job_id"].is_string());
+    let (status, state) = call(app, "GET", &path, Some(&alice), None).await;
+    assert_eq!(status, StatusCode::OK, "{state}");
+    assert_eq!(state["status"], "queued");
+    assert_eq!(item_count(&fixture.state).await, 1);
+}
+
+#[tokio::test]
+async fn upload_sweep_removes_only_stale_warc_temp_files() {
+    let fixture = fixture(|_| {}).await;
+    let dir = fixture.state.data_dir.join("tmp").join("warc");
+    std::fs::create_dir_all(&dir).expect("warc temp dir");
+    let stale = dir.join("stale.part");
+    let fresh = dir.join("fresh.part");
+    std::fs::write(&stale, b"old").expect("stale");
+    std::fs::write(&fresh, b"new").expect("fresh");
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(25 * 60 * 60);
+    std::fs::File::options()
+        .write(true)
+        .open(&stale)
+        .expect("open stale")
+        .set_modified(old)
+        .expect("age stale");
+
+    fixture.state.ingest.sweep_uploads().await.expect("sweep");
+    assert!(!stale.exists(), "stale tmp/warc file removed");
+    assert!(fresh.exists(), "fresh tmp/warc file kept");
+}
+
+#[tokio::test]
+async fn chunked_warc_failed_job_can_be_retried_and_errors_are_sanitized() {
+    let fixture = fixture(|_| {}).await;
+    let app = &fixture.app;
+    let alice = user_token(&fixture.state, "alice", "uploader", "write").await;
+    let admin = user_token(&fixture.state, "root", "admin", "admin").await;
+    let warc = warc_record("http://example.org/retry", "first");
+    let (id, status) = create_upload(app, &alice, "retry.warc", warc.as_bytes()).await;
+    assert_eq!(status, StatusCode::OK);
+    let path = format!("/api/v1/uploads/{id}/warc");
+    let (status, first) = call(app, "POST", &path, Some(&alice), Some(json!({}))).await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    let first_job = first["job_id"].as_str().expect("job").to_string();
+    localwayback_core::db::query(
+        "UPDATE jobs SET status = 'failed', last_error = '/secret/path.warc exploded' WHERE id = ?",
+    )
+    .bind(&first_job)
+    .execute(&fixture.state.pool)
+    .await
+    .expect("fail job");
+
+    let (status, state) = call(app, "GET", &path, Some(&alice), None).await;
+    assert_eq!(status, StatusCode::OK, "{state}");
+    assert_eq!(state["status"], "failed");
+    let error = state["error"].as_str().expect("error");
+    assert!(
+        !error.contains("/secret"),
+        "non-admin sees sanitized error: {error}"
+    );
+    let (status, admin_state) = call(app, "GET", &path, Some(&admin), None).await;
+    assert_eq!(status, StatusCode::OK, "{admin_state}");
+    assert_eq!(admin_state["error"], "/secret/path.warc exploded");
+
+    let (status, retried) = call(app, "POST", &path, Some(&alice), Some(json!({}))).await;
+    assert_eq!(status, StatusCode::OK, "{retried}");
+    let retry_job = retried["job_id"].as_str().expect("job").to_string();
+    assert_ne!(retry_job, first_job);
+    let bound: Option<String> =
+        localwayback_core::db::query_scalar("SELECT warc_job_id FROM uploads WHERE id = ?")
+            .bind(&id)
+            .fetch_one(&fixture.state.pool)
+            .await
+            .expect("bound job");
+    assert_eq!(bound.as_deref(), Some(retry_job.as_str()));
+    run_next_warc_job(&fixture).await;
+    let (status, done) = call(app, "GET", &path, Some(&alice), None).await;
+    assert_eq!(status, StatusCode::OK, "{done}");
+    assert_eq!(done["status"], "succeeded");
+    assert_eq!(capture_count(&fixture.state, "retry.warc").await, 1);
+}
+
+#[tokio::test]
+async fn chunked_warc_does_not_reuse_an_inaccessible_item() {
+    let fixture = fixture(|_| {}).await;
+    let app = &fixture.app;
+    let alice = user_token(&fixture.state, "alice", "uploader", "write").await;
+    let bob = user_token(&fixture.state, "bob", "uploader", "write").await;
+    let warc = warc_record("http://example.org/private", "first");
+
+    let (alice_upload, status) = create_upload(app, &alice, "private.warc", warc.as_bytes()).await;
+    assert_eq!(status, StatusCode::OK);
+    let alice_path = format!("/api/v1/uploads/{alice_upload}/warc");
+    let (status, queued) = call(app, "POST", &alice_path, Some(&alice), Some(json!({}))).await;
+    assert_eq!(status, StatusCode::OK, "{queued}");
+    let alice_item = queued["item_id"].as_str().expect("item").to_string();
+    run_next_warc_job(&fixture).await;
+    localwayback_core::db::query("UPDATE items SET visibility = 'private' WHERE id = ?")
+        .bind(&alice_item)
+        .execute(&fixture.state.pool)
+        .await
+        .expect("private item");
+
+    let (bob_upload, status) = create_upload(app, &bob, "private.warc", warc.as_bytes()).await;
+    assert_eq!(status, StatusCode::OK);
+    let bob_path = format!("/api/v1/uploads/{bob_upload}/warc");
+    let (status, queued) = call(app, "POST", &bob_path, Some(&bob), Some(json!({}))).await;
+    assert_eq!(status, StatusCode::OK, "{queued}");
+    let bob_item = queued["item_id"].as_str().expect("item").to_string();
+    assert_ne!(bob_item, alice_item, "no leak or reuse of the hidden item");
+    assert_eq!(item_count(&fixture.state).await, 2);
+    run_next_warc_job(&fixture).await;
+    assert_eq!(capture_count(&fixture.state, "private.warc").await, 1);
+    let capture_item: String = localwayback_core::db::query_scalar(
+        "SELECT warc_item_id FROM web_captures WHERE source_ref = 'private.warc' LIMIT 1",
+    )
+    .fetch_one(&fixture.state.pool)
+    .await
+    .expect("capture item");
+    let blobs: (Option<String>, Option<String>) = localwayback_core::db::query_as(
+        "SELECT (SELECT primary_blob_hash FROM items WHERE id = ?),
+                (SELECT primary_blob_hash FROM items WHERE id = ?)",
+    )
+    .bind(&alice_item)
+    .bind(&bob_item)
+    .fetch_one(&fixture.state.pool)
+    .await
+    .expect("item blobs");
+    if blobs.0 == blobs.1 {
+        assert_eq!(capture_item, bob_item, "same blob may move the capture");
+    } else {
+        assert_eq!(capture_item, alice_item, "different blob must not steal");
+    }
+    let imported: String = localwayback_core::db::query_scalar(
+        "SELECT item_id FROM warc_imports WHERE filename = 'private.warc'",
+    )
+    .fetch_one(&fixture.state.pool)
+    .await
+    .expect("warc import");
+    assert_eq!(
+        imported, alice_item,
+        "Alice's import row must not be repointed"
+    );
+    let old_item = status_of(
+        app,
+        "GET",
+        &format!("/api/v1/items/{alice_item}"),
+        Some(&bob),
+    )
+    .await;
+    assert_eq!(old_item, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn retry_on_a_reused_item_does_not_attach_metadata_without_edit_rights() {
+    let fixture = fixture(|_| {}).await;
+    let app = &fixture.app;
+    let alice = user_token(&fixture.state, "alice", "uploader", "write").await;
+    let bob = user_token(&fixture.state, "bob", "uploader", "write").await;
+    let bob_col = localwayback_core::repos::collections::create(
+        &fixture.state.pool,
+        "bob-col",
+        "Bob collection",
+        None,
+        None,
+        "public",
+    )
+    .await
+    .expect("collection");
+    let warc = warc_record("http://example.org/shared", "first");
+
+    let (alice_upload, status) = create_upload(app, &alice, "shared.warc", warc.as_bytes()).await;
+    assert_eq!(status, StatusCode::OK);
+    let alice_path = format!("/api/v1/uploads/{alice_upload}/warc");
+    let (status, queued) = call(app, "POST", &alice_path, Some(&alice), Some(json!({}))).await;
+    assert_eq!(status, StatusCode::OK, "{queued}");
+    let alice_item = queued["item_id"].as_str().expect("item").to_string();
+    run_next_warc_job(&fixture).await;
+
+    let (status, created) = call(
+        app,
+        "POST",
+        "/api/v1/uploads",
+        Some(&bob),
+        Some(json!({
+            "filename": "shared.warc",
+            "size_hint": warc.len(),
+            "collection": "bob-col",
+            "tags": ["bob:tag"],
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let bob_upload = created["upload_id"].as_str().expect("upload").to_string();
+    let request = Request::builder()
+        .method("PATCH")
+        .uri(format!("/api/v1/uploads/{bob_upload}"))
+        .header(header::AUTHORIZATION, format!("Bearer {bob}"))
+        .header(
+            header::CONTENT_RANGE,
+            format!("bytes 0-{}/{}", warc.len() - 1, warc.len()),
+        )
+        .body(Body::from(warc.clone()))
+        .expect("request");
+    let response = app.clone().oneshot(request).await.expect("response");
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let bob_path = format!("/api/v1/uploads/{bob_upload}/warc");
+    let (status, first) = call(app, "POST", &bob_path, Some(&bob), Some(json!({}))).await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    assert_eq!(first["item_id"], alice_item, "public item is reused");
+    let first_job = first["job_id"].as_str().expect("job").to_string();
+    localwayback_core::db::query("UPDATE jobs SET status = 'failed' WHERE id = ?")
+        .bind(&first_job)
+        .execute(&fixture.state.pool)
+        .await
+        .expect("fail job");
+
+    let (status, retried) = call(app, "POST", &bob_path, Some(&bob), Some(json!({}))).await;
+    assert_eq!(status, StatusCode::OK, "{retried}");
+    assert_ne!(retried["job_id"], first_job);
+    assert_eq!(retried["item_id"], alice_item);
+    assert!(
+        retried["message"].as_str().is_some(),
+        "ignored metadata is documented"
+    );
+
+    let collection_links: i64 = localwayback_core::db::query_scalar(
+        "SELECT COUNT(*) FROM item_collections WHERE item_id = ? AND collection_id = ?",
+    )
+    .bind(&alice_item)
+    .bind(&bob_col)
+    .fetch_one(&fixture.state.pool)
+    .await
+    .expect("collection links");
+    assert_eq!(collection_links, 0);
+    let tag_links: i64 = localwayback_core::db::query_scalar(
+        "SELECT COUNT(*) FROM item_tags it JOIN tags t ON t.id = it.tag_id
+         WHERE it.item_id = ? AND t.namespace = 'bob' AND t.value = 'tag'",
+    )
+    .bind(&alice_item)
+    .fetch_one(&fixture.state.pool)
+    .await
+    .expect("tag links");
+    assert_eq!(tag_links, 0);
 }

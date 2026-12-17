@@ -2017,6 +2017,7 @@ dependencies = [
  "axum",
  "blake3",
  "bytes",
+ "flate2",
  "futures",
  "hex",
  "hyper",

@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use localwayback_core::domain::Origin;
 use localwayback_core::ids::now_ms;
-use localwayback_core::repos::{collections, items, quarantine};
+use localwayback_core::repos::{collections, items, quarantine, tags};
 use localwayback_ingest::{IngestRequest, IngestService};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -764,53 +764,9 @@ impl IaService {
                 }
             };
 
-        let mut records = 0usize;
-        let mut responses = 0usize;
-        let mut reader = warc::WarcReader::new(warc::open_reader(path)?);
-        while let Some(record) = reader.next_record()? {
-            records += 1;
-            if !record.is_capture() {
-                continue;
-            }
-            let (Some(target), Some(timestamp)) =
-                (record.target_uri.as_deref(), record.timestamp_14())
-            else {
-                continue;
-            };
-            responses += 1;
-            let digest = format!("sha1:{}", hex::encode(sha1::Sha1::digest(&record.content)));
-            let mut capture = NewCapture::new(
-                target.to_string(),
-                timestamp.clone(),
-                "local_warc",
-                Origin::WarcImport.as_str(),
-            );
-            capture.captured_at = record.captured_at_ms();
-            capture.status = record.http_status;
-            capture.mime = record.mime.clone();
-            capture.digest = Some(digest);
-            capture.warc_item_id = Some(item_id.clone());
-            capture.warc_blob_hash = Some(blob_hash.clone());
-            capture.warc_offset = Some(i64::try_from(record.offset).unwrap_or(i64::MAX));
-            capture.warc_length = Some(i64::try_from(record.length).unwrap_or(i64::MAX));
-            capture.record_type = Some(record.record_type.clone());
-            capture.payload_present = localwayback_core::db::DbBool(true);
-            capture.payload_size = Some(i64::try_from(record.content.len()).unwrap_or(i64::MAX));
-            capture.source_ref = Some(filename.to_string());
-            capture.provenance_json = Some(
-                json!({
-                    "warc": {
-                        "filename": filename,
-                        "record_type": record.record_type,
-                        "offset": record.offset,
-                        "length": record.length,
-                        "content_type": record.content_type,
-                    }
-                })
-                .to_string(),
-            );
-            repo::insert_capture(&self.pool, &capture).await?;
-        }
+        let (records, responses) = self
+            .index_warc_records(path, filename, &item_id, &blob_hash)
+            .await?;
 
         repo::warc_import_upsert(
             &self.pool,
@@ -830,6 +786,194 @@ impl IaService {
             responses,
         })
     }
+
+    /// Index a WARC whose bytes were already stored as an item's primary blob
+    /// (for example through the chunked upload API).
+    pub async fn index_warc_for_item(
+        &self,
+        path: &Path,
+        filename: &str,
+        item_id: &str,
+        blob_hash: &str,
+    ) -> Result<WarcReport> {
+        let digests = checksums::digest_file(path).await?;
+        tags::tag_item(&self.pool, item_id, "source:warc").await?;
+        let (records, responses) = self
+            .index_warc_records(path, filename, item_id, blob_hash)
+            .await?;
+        repo::warc_import_upsert(
+            &self.pool,
+            filename,
+            &digests.sha256,
+            blob_hash,
+            item_id,
+            records as i64,
+            responses as i64,
+        )
+        .await?;
+        Ok(WarcReport {
+            filename: filename.to_string(),
+            item_id: item_id.to_string(),
+            records,
+            responses,
+        })
+    }
+
+    /// Materialize a stored WARC blob and index its response records against
+    /// the item that owns it. Used by the chunked-upload job and any caller
+    /// that already has a deduplicated blob.
+    pub async fn index_warc_blob(
+        &self,
+        blob_hash: &str,
+        filename: &str,
+        item_id: &str,
+    ) -> Result<WarcReport> {
+        let directory = self
+            .ingest
+            .temp_dir()
+            .parent()
+            .map(|parent| parent.join("warc"))
+            .unwrap_or_else(|| self.ingest.temp_dir().join("warc"));
+        tokio::fs::create_dir_all(&directory).await?;
+        let path = directory.join(format!("{}.part", localwayback_core::ids::new_id()));
+        let result = async {
+            let mut reader = self.ingest.router().get(blob_hash, None).await?;
+            let mut file = tokio::fs::File::create(&path).await?;
+            tokio::io::copy(&mut reader, &mut file).await?;
+            tokio::io::AsyncWriteExt::flush(&mut file).await?;
+            warc::validate_file(&path, filename).map_err(IaError::Warc)?;
+            self.index_warc_for_item(&path, filename, item_id, blob_hash)
+                .await
+        }
+        .await;
+        let _ = tokio::fs::remove_file(&path).await;
+        result
+    }
+
+    async fn index_warc_records(
+        &self,
+        path: &Path,
+        filename: &str,
+        item_id: &str,
+        blob_hash: &str,
+    ) -> Result<(usize, usize)> {
+        let path = path.to_path_buf();
+        let filename = filename.to_string();
+        let item_id = item_id.to_string();
+        let blob_hash = blob_hash.to_string();
+        let (tx, mut rx) = tokio::sync::mpsc::channel::<Vec<NewCapture>>(2);
+        let producer = tokio::task::spawn_blocking(move || {
+            parse_warc_batches(&path, &filename, &item_id, &blob_hash, tx)
+        });
+        let mut insert_result = Ok(());
+        while let Some(batch) = rx.recv().await {
+            for capture in batch {
+                if let Err(err) = repo::insert_capture(&self.pool, &capture).await {
+                    insert_result = Err(err);
+                    break;
+                }
+            }
+            if insert_result.is_err() {
+                break;
+            }
+        }
+        drop(rx);
+        let joined = producer.await.map_err(|err| {
+            IaError::Io(std::io::Error::other(format!(
+                "WARC parse task failed: {err}"
+            )))
+        })?;
+        if let Err(err) = insert_result {
+            return Err(err.into());
+        }
+        let (records, responses) = joined?;
+        Ok((records, responses))
+    }
+}
+
+fn parse_warc_batches(
+    path: &Path,
+    filename: &str,
+    item_id: &str,
+    blob_hash: &str,
+    tx: tokio::sync::mpsc::Sender<Vec<NewCapture>>,
+) -> Result<(usize, usize)> {
+    const BATCH_SIZE: usize = 1000;
+    let mut records = 0usize;
+    let mut responses = 0usize;
+    let mut captures = Vec::with_capacity(BATCH_SIZE);
+    let mut reader = warc::WarcReader::new(warc::open_reader(path)?);
+    loop {
+        let record = match reader.next_record() {
+            Ok(Some(record)) => record,
+            Ok(None) => break,
+            Err(err @ IaError::Io(_)) => {
+                if !captures.is_empty() {
+                    let _ = tx.blocking_send(std::mem::take(&mut captures));
+                }
+                return Err(err);
+            }
+            Err(err) => {
+                if !captures.is_empty() {
+                    let _ = tx.blocking_send(std::mem::take(&mut captures));
+                }
+                return Err(IaError::Warc(format!(
+                    "{err}; stopped after {records} records ({responses} responses)"
+                )));
+            }
+        };
+        records += 1;
+        if !record.is_capture() {
+            continue;
+        }
+        let (Some(target), Some(timestamp)) = (record.target_uri.as_deref(), record.timestamp_14())
+        else {
+            continue;
+        };
+        responses += 1;
+        let digest = format!("sha1:{}", hex::encode(sha1::Sha1::digest(&record.content)));
+        let mut capture = NewCapture::new(
+            target.to_string(),
+            timestamp.clone(),
+            "local_warc",
+            Origin::WarcImport.as_str(),
+        );
+        capture.captured_at = record.captured_at_ms();
+        capture.status = record.http_status;
+        capture.mime = record.mime.clone();
+        capture.digest = Some(digest);
+        capture.warc_item_id = Some(item_id.to_string());
+        capture.warc_blob_hash = Some(blob_hash.to_string());
+        capture.warc_offset = Some(i64::try_from(record.offset).unwrap_or(i64::MAX));
+        capture.warc_length = Some(i64::try_from(record.length).unwrap_or(i64::MAX));
+        capture.record_type = Some(record.record_type.clone());
+        capture.payload_present = localwayback_core::db::DbBool(true);
+        capture.payload_size = Some(i64::try_from(record.content.len()).unwrap_or(i64::MAX));
+        capture.source_ref = Some(filename.to_string());
+        capture.provenance_json = Some(
+            json!({
+                "warc": {
+                    "filename": filename,
+                    "record_type": record.record_type,
+                    "offset": record.offset,
+                    "length": record.length,
+                    "content_type": record.content_type,
+                }
+            })
+            .to_string(),
+        );
+        captures.push(capture);
+        if captures.len() >= BATCH_SIZE {
+            if tx.blocking_send(std::mem::take(&mut captures)).is_err() {
+                return Ok((records, responses));
+            }
+            captures.reserve(BATCH_SIZE);
+        }
+    }
+    if !captures.is_empty() {
+        let _ = tx.blocking_send(captures);
+    }
+    Ok((records, responses))
 }
 
 struct CdxOutcome {

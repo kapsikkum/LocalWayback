@@ -23,6 +23,7 @@ localwayback-auth = { path = "../auth" }
 localwayback-git = { path = "../git" }
 localwayback-export = { path = "../export" }
 localwayback-ingest = { path = "../ingest" }
+localwayback-ia = { path = "../ia" }
 localwayback-preview = { path = "../preview" }
 localwayback-storage = { path = "../storage" }
 localwayback-torrent = { path = "../torrent" }
@@ -41,6 +42,7 @@ tracing.workspace = true
 [dev-dependencies]
 localwayback-ia = { path = "../ia" }
 blake3.workspace = true
+flate2.workspace = true
 hex.workspace = true
 sha2.workspace = true
 tempfile.workspace = true

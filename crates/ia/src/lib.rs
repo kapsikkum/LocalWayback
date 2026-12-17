@@ -34,3 +34,4 @@ pub use repo::{CaptureRecord, NewCapture};
 pub use service::{
     CdxReport, CdxRequest, FileOutcome, IaService, ItemReport, ItemRequest, WarcReport,
 };
+pub use warc::validate_file as validate_warc_file;
