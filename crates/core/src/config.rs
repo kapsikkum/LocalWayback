@@ -1938,8 +1938,11 @@ pub fn level_rank(level: &str) -> Option<u8> {
 pub struct RetentionConfig {
     /// Delete terminal jobs and old audit rows in the background.
     pub enabled: bool,
-    /// Keep terminal jobs (succeeded, failed, cancelled, dead) this long.
+    /// Keep completed jobs (succeeded, cancelled) this long.
     pub job_days: u64,
+    /// Keep failed and dead-lettered jobs this long so operators can inspect
+    /// and retry them before the sweep removes them.
+    pub failed_job_days: u64,
     /// Keep audit-log rows this long.
     pub audit_days: u64,
     /// Rows removed per statement, to keep write locks short.
@@ -1953,6 +1956,7 @@ impl Default for RetentionConfig {
         Self {
             enabled: true,
             job_days: 30,
+            failed_job_days: 90,
             audit_days: 180,
             batch_size: 5_000,
             sweep_interval_hours: 6,
@@ -1965,6 +1969,11 @@ impl RetentionConfig {
         if !(1..=3650).contains(&self.job_days) {
             return Err(CoreError::Config(
                 "retention.job_days must be between 1 and 3650".to_string(),
+            ));
+        }
+        if !(1..=3650).contains(&self.failed_job_days) {
+            return Err(CoreError::Config(
+                "retention.failed_job_days must be between 1 and 3650".to_string(),
             ));
         }
         if !(1..=3650).contains(&self.audit_days) {

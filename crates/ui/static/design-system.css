@@ -799,6 +799,7 @@ input[type="file"]::file-selector-button:hover { background: var(--paper-3); }
 .wb-card:hover { background: var(--paper-hover); border-color: var(--line-strong); box-shadow: var(--shadow-float); transform: translateY(-1px); }
 .wb-card-link { display: flex; flex-direction: column; height: 100%; color: inherit; text-decoration: none; }
 .capture-thumb { position: relative; display: flex; align-items: center; justify-content: center; aspect-ratio: 16 / 10; overflow: hidden; background: linear-gradient(135deg, var(--paper-2), var(--paper-3)); border-bottom: 1px solid var(--line-soft); color: var(--ink-2); font: 500 44px/1 var(--font-serif); }
+.capture-thumb img { width: 100%; height: 100%; object-fit: cover; }
 .wb-card-body { display: flex; flex-direction: column; flex: 1; gap: var(--s2); padding: var(--s3); min-width: 0; }
 .wb-card-host { color: var(--ink); font: 500 13px/18px var(--font-sans); overflow-wrap: anywhere; }
 .wb-card-path { display: -webkit-box; overflow: hidden; min-height: 32px; color: var(--ink-2); overflow-wrap: anywhere; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }

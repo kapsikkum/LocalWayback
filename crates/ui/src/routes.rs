@@ -157,6 +157,7 @@ struct IndexPage {
     is_admin: bool,
     stats: view::Stats,
     recent: Vec<ItemView>,
+    recent_captures: Vec<view::CaptureCardView>,
     collections: Vec<view::CollectionView>,
     origins: Vec<view::OriginView>,
     tiers: Vec<view::TierView>,
@@ -392,6 +393,9 @@ async fn index(
         // "Recently added" strip for uploaded and imported content.
         recent.items.retain(|item| item.origin != "crawl");
         recent.items.truncate(8);
+        let recent_captures = localwayback_ia::repo::list_newest(&state.pool, 8)
+            .await
+            .unwrap_or_default();
         let all_collections = collections::list_with_counts(&state.pool, access).await?;
         let origins = items::count_by_origin_visible(&state.pool, access).await?;
         let mut tag_counts = tags::list_with_counts(&state.pool, None, 12, access).await?;
@@ -413,6 +417,7 @@ async fn index(
             capture_count,
             repo_count,
             recent,
+            recent_captures,
             all_collections,
             origins,
             tag_counts,
@@ -427,6 +432,7 @@ async fn index(
         capture_count,
         repo_count,
         recent,
+        recent_captures,
         all_collections,
         origins,
         tag_counts,
@@ -466,7 +472,11 @@ async fn index(
             tiers: state.tier_count().to_string(),
             bytes: view::format_bytes(bytes),
         },
-        recent: recent.items.iter().map(ItemView::from_record).collect(),
+        recent: item_views(&state, &recent.items).await,
+        recent_captures: recent_captures
+            .iter()
+            .map(view::CaptureCardView::from_record)
+            .collect(),
         collections,
         origins: origins
             .iter()
@@ -688,6 +698,7 @@ async fn search(
         search_view.next_offset = offset + limit;
         search_view.active_origin = filter.origin.clone();
         search_view.active_kind = filter.media_kind.clone();
+        let mut item_views = item_views(&state, &page.items).await.into_iter();
         search_view.hits = page
             .items
             .iter()
@@ -701,7 +712,9 @@ async fn search(
                     &terms,
                 );
                 view::SearchHit {
-                    item: ItemView::from_record(item),
+                    item: item_views
+                        .next()
+                        .unwrap_or_else(|| ItemView::from_record(item)),
                     title,
                     snippet,
                 }
@@ -1431,6 +1444,106 @@ async fn record_text(record: &localwayback_preview::DerivativeRecord) -> Option<
     tokio::fs::read_to_string(&record.path).await.ok()
 }
 
+fn listing_thumb_kind(
+    record: &localwayback_core::repos::items::ItemRecord,
+) -> Option<(&'static str, Kind)> {
+    let media = record.media_kind.as_deref().unwrap_or("other");
+    let mime = record.mime.as_deref().unwrap_or("");
+    let ext = record
+        .original_filename
+        .as_deref()
+        .and_then(|name| name.rsplit_once('.'))
+        .map(|(_, ext)| ext.to_ascii_lowercase())
+        .unwrap_or_default();
+    match media {
+        "image" => Some(("thumb256", Kind::ImageThumb256)),
+        "video" => Some(("poster", Kind::VideoPoster)),
+        "document" if mime == "application/pdf" || ext == "pdf" => {
+            Some(("pdf_page1", Kind::PdfPage1))
+        }
+        _ => None,
+    }
+}
+
+/// At most this many new preview jobs a single listing render may enqueue.
+const LISTING_THUMB_ENQUEUE_CAP: usize = 8;
+
+async fn cached_listing_thumb(
+    state: &AppState,
+    record: &localwayback_core::repos::items::ItemRecord,
+) -> Option<String> {
+    let previews = state.previews.as_ref()?;
+    let blob_hash = record.primary_blob_hash.as_deref()?;
+    let (api_kind, kind) = listing_thumb_kind(record)?;
+    cached_kind(previews, blob_hash, kind)
+        .await
+        .map(|_| format!("/api/v1/items/{}/preview/{api_kind}", record.id))
+}
+
+async fn maybe_enqueue_listing_thumb(
+    state: &AppState,
+    record: &localwayback_core::repos::items::ItemRecord,
+    budget: &mut usize,
+) {
+    if *budget == 0 {
+        return;
+    }
+    let Some(previews) = state.previews.as_ref() else {
+        return;
+    };
+    let Some(blob_hash) = record.primary_blob_hash.as_deref() else {
+        return;
+    };
+    let Some((api_kind, kind)) = listing_thumb_kind(record) else {
+        return;
+    };
+    if previews.failed(blob_hash, kind).await {
+        return;
+    }
+    let Some(queue) = state.jobs.as_ref() else {
+        return;
+    };
+    let dedupe_key = format!("listing_thumb:{}:{}", record.id, api_kind);
+    let payload = serde_json::json!({
+        "item_id": record.id,
+        "blob_hash": blob_hash,
+        "kind": api_kind,
+    });
+    match queue
+        .enqueue_deduped("preview_render", &payload, 20, &dedupe_key)
+        .await
+    {
+        Ok((_id, true)) => *budget -= 1,
+        Ok((_id, false)) => {}
+        Err(err) => {
+            tracing::warn!(item = %record.id, error = %err, "could not enqueue listing preview_render");
+        }
+    }
+}
+
+async fn item_views(
+    state: &AppState,
+    records: &[localwayback_core::repos::items::ItemRecord],
+) -> Vec<ItemView> {
+    let cached = futures::future::join_all(
+        records
+            .iter()
+            .map(|record| cached_listing_thumb(state, record)),
+    )
+    .await;
+    let mut views = Vec::with_capacity(records.len());
+    let mut budget = LISTING_THUMB_ENQUEUE_CAP;
+    for (record, thumb) in records.iter().zip(cached) {
+        let mut view = ItemView::from_record(record);
+        if thumb.is_none() {
+            maybe_enqueue_listing_thumb(state, record, &mut budget).await;
+        }
+        view.thumb = thumb;
+        views.push(view);
+    }
+    views
+}
+
 async fn cached_kind(
     previews: &localwayback_preview::PreviewService,
     blob_hash: &str,
@@ -1648,7 +1761,7 @@ async fn collections_page(
         nav: "browse",
         tree,
         collections,
-        recent: recent.items.iter().map(ItemView::from_record).collect(),
+        recent: item_views(&state, &recent.items).await,
         total: view::format_count(total),
         can_write: can_write(&principal),
         can_curate: can_curate(&principal),
@@ -1921,6 +2034,7 @@ async fn collection_page(
         Err(err) => return internal(err),
     };
 
+    let item_list = item_views(&state, &items).await;
     let detail = view::CollectionDetail {
         collection: view::CollectionView {
             slug: found.slug.clone(),
@@ -1940,7 +2054,7 @@ async fn collection_page(
             .map(view::collection_link)
             .collect(),
         children,
-        items: items.iter().map(ItemView::from_record).collect(),
+        items: item_list,
         origins: origins
             .iter()
             .map(|stat| view::OriginView::from_stat(stat, count))
@@ -1999,11 +2113,12 @@ async fn tag_page(
         Err(err) => return internal(err),
     };
 
+    let item_list = item_views(&state, &items).await;
     render(TagPage {
         theme: theme::resolve(&headers, query.theme.as_deref()),
         nav: "browse",
         tag: tag_view,
-        items: items.iter().map(ItemView::from_record).collect(),
+        items: item_list,
         related: related.iter().map(view::TagView::from_count).collect(),
     })
 }

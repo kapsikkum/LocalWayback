@@ -1936,8 +1936,34 @@ impl CrawlService {
                     })
                     .to_string(),
                 );
-                let _ = insert_capture(&self.pool, &new).await?;
+                let (capture_id, inserted) = insert_capture(&self.pool, &new).await?;
+                if inserted
+                    && let Some(mime) = new.mime.as_deref()
+                    && localwayback_ia::capture_thumb::is_html_mime(Some(mime))
+                {
+                    localwayback_ia::capture_thumb::maybe_enqueue_capture_thumb(
+                        ingest.router().enqueuer().map(|e| e.as_ref()),
+                        &capture_id,
+                        Some(mime),
+                        self.config.preview.enabled,
+                    )
+                    .await;
+                }
             }
+        }
+        // Retry pages from this run now that all its image captures exist.
+        let enqueuer = ingest.router().enqueuer().map(|e| e.as_ref());
+        let source_ref = format!("crawl:{run_id}");
+        if let Err(err) = localwayback_ia::capture_thumb::requeue_html_captures_for_source_ref(
+            &self.pool,
+            enqueuer,
+            &source_ref,
+            self.config.preview.enabled,
+            500,
+        )
+        .await
+        {
+            warn!(run = %run_id, error = %err, "could not requeue crawl capture thumbnails");
         }
         Ok(item_ids)
     }

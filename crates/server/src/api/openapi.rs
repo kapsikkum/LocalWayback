@@ -62,6 +62,12 @@ const OPERATIONS: &[(&str, &str, &str, &str)] = &[
         "read",
         "Cached derivative",
     ),
+    (
+        "/api/v1/captures/{id}/thumb",
+        "get",
+        "read",
+        "Cached thumbnail for an archived web capture",
+    ),
     ("/api/v1/items/{id}/pin", "post", "curate", "Pin"),
     ("/api/v1/items/{id}/unpin", "post", "curate", "Unpin"),
     ("/api/v1/items/{id}/tags", "get", "read", "Tags of an item"),

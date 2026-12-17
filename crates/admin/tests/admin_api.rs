@@ -238,6 +238,56 @@ async fn job_lifecycle_retry_cancel_pause_and_audit() {
 }
 
 #[tokio::test]
+async fn retry_clears_dedupe_key_when_another_job_is_active() {
+    let env = env().await;
+    let app = app(env.state.clone());
+    let key = "listing_thumb:item-one:thumb256";
+    let (active_id, inserted) = env
+        .queue
+        .enqueue_deduped(
+            "preview_render",
+            &serde_json::json!({"item_id": "item-one"}),
+            0,
+            key,
+        )
+        .await
+        .expect("active");
+    assert!(inserted);
+    let failed_id = env
+        .queue
+        .enqueue(
+            "preview_render",
+            &serde_json::json!({"item_id": "item-two"}),
+            0,
+        )
+        .await
+        .expect("failed");
+    env.queue.fail(&failed_id, "boom").await.expect("fail");
+    localwayback_core::db::query("UPDATE jobs SET dedupe_key = ? WHERE id = ?")
+        .bind(key)
+        .bind(&failed_id)
+        .execute(&env.pool)
+        .await
+        .expect("failed row shares dedupe key");
+
+    let (status, json) = request(
+        &app,
+        "POST",
+        &format!("/api/v1/admin/jobs/{failed_id}/retry"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    assert_eq!(json["status"], "queued");
+    let retried = queries::job(&env.pool, &failed_id).await.expect("query");
+    assert!(
+        retried.dedupe_key.is_none(),
+        "retry clears the old dedupe key"
+    );
+    let active = queries::job(&env.pool, &active_id).await.expect("query");
+    assert_eq!(active.status, "queued");
+}
+
+#[tokio::test]
 async fn integrity_summary_counts_corruption_and_queues_scrub() {
     let env = env().await;
     let app = app(env.state.clone());

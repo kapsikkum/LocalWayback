@@ -13,6 +13,7 @@ ammonia = "4"
 askama.workspace = true
 axum.workspace = true
 bytes.workspace = true
+futures.workspace = true
 localwayback-app = { path = "../app" }
 localwayback-admin = { path = "../admin" }
 localwayback-auth = { path = "../auth" }
@@ -43,6 +44,7 @@ url.workspace = true
 blake3.workspace = true
 hex.workspace = true
 http-body-util = "0.1"
+image = { version = "0.25", default-features = false, features = ["png"] }
 localwayback-testing = { path = "../testing" }
 sha2.workspace = true
 sqlx.workspace = true

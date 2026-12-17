@@ -21,6 +21,7 @@ use localwayback_export::{BuildOptions, ExportFormat, ExportScope, ExportService
 use localwayback_git::jobs::{GIT_REPO_SYNC, GIT_THREAD_SYNC, register_git_jobs};
 use localwayback_git::{GitService, GitSettings, store as git_store};
 use localwayback_ia::jobs::register_ia_jobs;
+use localwayback_ia::register_capture_thumb_job;
 use localwayback_ia::service::{CdxRequest, IaService, ItemRequest};
 use localwayback_ingest::jobs::register_ingest_jobs;
 use localwayback_ingest::{ImportOptions, IngestService, import_dir};
@@ -209,6 +210,15 @@ enum IaCommand {
         /// Only fetch metadata and print the file plan.
         #[arg(long)]
         dry_run: bool,
+    },
+    /// Backfill titles and thumbnails for existing HTML captures.
+    Thumbs {
+        /// Resume after this capture id cursor.
+        #[arg(long)]
+        after: Option<String>,
+        /// Page size, 1..=500.
+        #[arg(long, default_value_t = 500)]
+        limit: i64,
     },
     /// Import a CDX range.
     Cdx {
@@ -668,6 +678,9 @@ async fn run() -> Result<()> {
                 )
                 .await
             }
+            IaCommand::Thumbs { after, limit } => {
+                ia_thumbs_cmd(cli.config.as_deref(), after, limit).await
+            }
             IaCommand::Cdx {
                 pattern,
                 from,
@@ -973,6 +986,7 @@ async fn serve(
     ));
     register_git_jobs(&mut registry, git);
     let ia = IaService::from_ingest(ingest.clone()).map_err(|err| anyhow!("{err}"))?;
+    ia.set_previews_enabled(previews.is_some());
     register_ia_jobs(&mut registry, ia);
     let crawl = localwayback_crawl::CrawlService::new(
         pool.clone(),
@@ -1007,6 +1021,7 @@ async fn serve(
             pool.clone(),
             router.clone(),
         );
+        register_capture_thumb_job(&mut registry, previews.clone(), router.clone());
     }
     let registry = Arc::new(registry);
 
@@ -1017,6 +1032,7 @@ async fn serve(
     per_kind.insert("blob_gc".to_string(), 1usize);
     per_kind.insert("upload_sweep".to_string(), 1usize);
     per_kind.insert("preview_render".to_string(), 1usize);
+    per_kind.insert(localwayback_ia::CAPTURE_THUMB.to_string(), 1usize);
     per_kind.insert("tier_migrate".to_string(), 1usize);
     per_kind.insert(GIT_REPO_SYNC.to_string(), 1usize);
     per_kind.insert(GIT_THREAD_SYNC.to_string(), 1usize);
@@ -2803,6 +2819,43 @@ async fn ia_item_cmd(
             file.status, file.verification, file.size_bytes, file.filename
         );
     }
+    Ok(())
+}
+
+async fn ia_thumbs_cmd(
+    config_path: Option<&Path>,
+    after: Option<String>,
+    limit: i64,
+) -> Result<()> {
+    if !(1..=500).contains(&limit) {
+        bail!("--limit must be between 1 and 500");
+    }
+    let config = load_config(config_path)?;
+    prepare_dirs(&config)?;
+    let pool = open_pool(&config).await?;
+    let router = build_router(&config, &pool, None).await?;
+    let previews = build_preview_service(&config.preview, &config.storage.data_dir)
+        .map_err(|err| anyhow!(err))?
+        .ok_or_else(|| {
+            anyhow!("preview engine is disabled; enable [preview] to render thumbnails")
+        })?;
+    let report = localwayback_ia::backfill_capture_thumbs_page(
+        &previews,
+        &router,
+        &pool,
+        after.as_deref(),
+        limit,
+    )
+    .await
+    .map_err(|err| anyhow!("{err}"))?;
+    println!(
+        "captures thumbnailed: {} (scanned {})",
+        report.updated, report.scanned
+    );
+    println!(
+        "last_cursor: {}",
+        report.last_cursor.as_deref().unwrap_or("-")
+    );
     Ok(())
 }
 

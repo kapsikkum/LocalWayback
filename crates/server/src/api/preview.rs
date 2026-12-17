@@ -121,6 +121,11 @@ pub async fn serve(
         return Ok(response);
     }
 
+    if preview_failed(previews, &blob_hash, &kind).await {
+        return Err(ApiError::not_found(format!(
+            "preview kind {kind:?} failed for this item"
+        )));
+    }
     enqueue_render(&state, &item, &blob_hash, &kind).await;
     Ok((
         StatusCode::ACCEPTED,
@@ -128,6 +133,25 @@ pub async fn serve(
         json!({"status": "pending"}).to_string(),
     )
         .into_response())
+}
+
+async fn preview_failed(
+    previews: &localwayback_preview::PreviewService,
+    blob_hash: &str,
+    kind: &str,
+) -> bool {
+    if kind == "text" {
+        for candidate in text_candidates() {
+            if previews.failed(blob_hash, candidate).await {
+                return true;
+            }
+        }
+        return false;
+    }
+    match localwayback_preview::api_kind(kind) {
+        Some(candidate) => previews.failed(blob_hash, candidate).await,
+        None => false,
+    }
 }
 
 async fn enqueue_render(
@@ -150,11 +174,13 @@ async fn enqueue_render(
         "blob_hash": blob_hash,
         "kind": if kind == "text" { hint } else { kind },
     });
-    if let Err(err) = localwayback_core::jobs::JobEnqueuer::enqueue_job(
+    let dedupe_key = format!("listing_thumb:{}:{}", item.id, kind);
+    if let Err(err) = localwayback_core::jobs::JobEnqueuer::enqueue_job_deduped(
         queue.as_ref(),
         "preview_render",
         &payload,
         20,
+        &dedupe_key,
     )
     .await
     {

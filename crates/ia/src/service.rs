@@ -1,8 +1,10 @@
 //! IA item ingest, CDX capture import and WARC indexing.
 
+use std::collections::HashMap;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use localwayback_core::domain::Origin;
 use localwayback_core::ids::now_ms;
@@ -98,6 +100,7 @@ pub struct IaService {
     ingest: Arc<IngestService>,
     pool: AnyPool,
     download_dir: PathBuf,
+    previews_enabled: AtomicBool,
 }
 
 impl IaService {
@@ -113,7 +116,48 @@ impl IaService {
             ingest,
             pool,
             download_dir,
+            previews_enabled: AtomicBool::new(false),
         }))
+    }
+
+    /// Whether the process has the preview engine (and capture_thumb handler)
+    /// enabled. Capture ingest only queues thumbnail jobs when this is true.
+    pub fn set_previews_enabled(&self, enabled: bool) {
+        self.previews_enabled.store(enabled, Ordering::Relaxed);
+    }
+
+    fn previews_enabled(&self) -> bool {
+        self.previews_enabled.load(Ordering::Relaxed)
+    }
+
+    async fn queue_capture_thumb(&self, capture_id: &str, mime: Option<&str>) {
+        crate::capture_thumb::maybe_enqueue_capture_thumb(
+            self.ingest.router().enqueuer().map(|e| e.as_ref()),
+            capture_id,
+            mime,
+            self.previews_enabled(),
+        )
+        .await;
+    }
+
+    async fn requeue_host_pages(&self, url_key_prefix: &str, checked_before_ms: i64) {
+        let enqueuer = self.ingest.router().enqueuer().map(|e| e.as_ref());
+        if let Err(err) = crate::capture_thumb::requeue_html_captures_for_host_prefix(
+            &self.pool,
+            enqueuer,
+            url_key_prefix,
+            self.previews_enabled(),
+            checked_before_ms,
+            16,
+        )
+        .await
+        {
+            warn!(
+                url_key_prefix,
+                error = %err,
+                "could not requeue capture thumbnails for host"
+            );
+        }
     }
 
     /// Build a service against the live Internet Archive using the ingest
@@ -558,6 +602,9 @@ impl IaService {
         };
         let mut offset = request.offset;
         let start = offset;
+        // Debounce host requeues once per import job, keyed by host url_key
+        // prefix, with the latest image capture insertion time for that host.
+        let mut image_hosts: HashMap<String, i64> = HashMap::new();
         while (offset - start) < max_captures {
             let query = CdxQuery {
                 url_pattern: request.url_pattern.clone(),
@@ -582,6 +629,16 @@ impl IaService {
                         }
                         if outcome.payload {
                             report.payloads += 1;
+                            if crate::capture_thumb::is_image_mime(Some(row.mimetype.as_str()))
+                                && let Some(prefix) =
+                                    crate::capture_thumb::host_url_key_prefix(&row.original)
+                            {
+                                let seen_at = now_ms();
+                                image_hosts
+                                    .entry(prefix)
+                                    .and_modify(|at| *at = (*at).max(seen_at))
+                                    .or_insert(seen_at);
+                            }
                         } else {
                             report.missing_payloads += 1;
                         }
@@ -601,6 +658,9 @@ impl IaService {
                 break;
             }
             report.next_offset = Some(offset);
+        }
+        for (prefix, checked_before) in image_hosts {
+            self.requeue_host_pages(&prefix, checked_before).await;
         }
         Ok(report)
     }
@@ -695,6 +755,8 @@ impl IaService {
                     row.mimetype.as_str().into(),
                 )
                 .await?;
+                self.queue_capture_thumb(&id, Some(row.mimetype.as_str()))
+                    .await;
                 let _ = tokio::fs::remove_file(&dest).await;
                 Ok(CdxOutcome {
                     inserted,
@@ -862,15 +924,24 @@ impl IaService {
         let item_id = item_id.to_string();
         let blob_hash = blob_hash.to_string();
         let (tx, mut rx) = tokio::sync::mpsc::channel::<Vec<NewCapture>>(2);
+        let producer_filename = filename.clone();
         let producer = tokio::task::spawn_blocking(move || {
-            parse_warc_batches(&path, &filename, &item_id, &blob_hash, tx)
+            parse_warc_batches(&path, &producer_filename, &item_id, &blob_hash, tx)
         });
         let mut insert_result = Ok(());
         while let Some(batch) = rx.recv().await {
             for capture in batch {
-                if let Err(err) = repo::insert_capture(&self.pool, &capture).await {
-                    insert_result = Err(err);
-                    break;
+                match repo::insert_capture(&self.pool, &capture).await {
+                    Ok((capture_id, inserted)) => {
+                        if inserted {
+                            self.queue_capture_thumb(&capture_id, capture.mime.as_deref())
+                                .await;
+                        }
+                    }
+                    Err(err) => {
+                        insert_result = Err(err);
+                        break;
+                    }
                 }
             }
             if insert_result.is_err() {
@@ -887,6 +958,20 @@ impl IaService {
             return Err(err.into());
         }
         let (records, responses) = joined?;
+        // Retry HTML pages in this WARC now that all its image resources are
+        // indexed, in case a page's first thumbnail pass ran before its image.
+        let enqueuer = self.ingest.router().enqueuer().map(|e| e.as_ref());
+        if let Err(err) = crate::capture_thumb::requeue_html_captures_for_source_ref(
+            &self.pool,
+            enqueuer,
+            &filename,
+            self.previews_enabled(),
+            500,
+        )
+        .await
+        {
+            warn!(filename = %filename, error = %err, "could not requeue WARC capture thumbnails");
+        }
         Ok((records, responses))
     }
 }

@@ -20,6 +20,7 @@ futures.workspace = true
 hex.workspace = true
 localwayback-core = { path = "../core" }
 localwayback-ingest = { path = "../ingest" }
+localwayback-preview = { path = "../preview" }
 localwayback-storage = { path = "../storage" }
 md-5.workspace = true
 parking_lot.workspace = true
@@ -38,6 +39,7 @@ time.workspace = true
 
 [dev-dependencies]
 axum.workspace = true
+image = { version = "0.25", default-features = false, features = ["png"] }
 tempfile.workspace = true
 tokio-stream.workspace = true
 tower.workspace = true

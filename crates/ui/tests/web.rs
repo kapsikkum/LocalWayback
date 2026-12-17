@@ -1252,7 +1252,7 @@ async fn scripted_iframe_requires_matching_ui_host_or_uri_authority() {
     );
 }
 
-async fn insert_status(state: &Arc<AppState>, timestamp: &str, url: &str, status: i64) {
+async fn insert_status(state: &Arc<AppState>, timestamp: &str, url: &str, status: i64) -> String {
     let mut capture = NewCapture::new(
         url.to_string(),
         timestamp.to_string(),
@@ -1264,16 +1264,26 @@ async fn insert_status(state: &Arc<AppState>, timestamp: &str, url: &str, status
     capture.digest = Some(format!("sha1:{timestamp}:{status}"));
     repo::insert_capture(&state.pool, &capture)
         .await
-        .expect("insert");
+        .expect("insert")
+        .0
 }
 
 #[tokio::test]
 async fn wayback_landing_lists_sites_and_recent_capture_cards() {
     let state = state().await;
-    insert_status(&state, "20050101000000", "http://example.com/two", 404).await;
+    let thumbed = insert_status(&state, "20050101000000", "http://example.com/two", 404).await;
     insert_status(&state, "20000101000000", "http://example.com/one", 200).await;
     insert_status(&state, "19990101000000", "http://www.example.com/home", 200).await;
     insert_status(&state, "20010101000000", "http://other.org/", 200).await;
+    let thumb_hash = "a".repeat(64);
+    repo::set_capture_thumbnail(
+        &state.pool,
+        &thumbed,
+        Some("Thumbed capture"),
+        Some(&thumb_hash),
+    )
+    .await
+    .expect("capture thumb");
     let router = content::router_with_state(state);
 
     let (status, html) = body(router.clone(), "/web").await;
@@ -1289,6 +1299,14 @@ async fn wayback_landing_lists_sites_and_recent_capture_cards() {
     assert!(
         html.contains("capture-thumb"),
         "thumbnail placeholder class missing: {html}"
+    );
+    assert!(
+        html.contains(&format!("src=\"/api/v1/captures/{thumbed}/thumb\"")),
+        "capture thumbnail img missing: {html}"
+    );
+    assert!(
+        html.contains("loading=\"lazy\""),
+        "capture thumbnail should be lazy: {html}"
     );
     assert!(html.contains("/two"), "recent card path missing: {html}");
     assert!(

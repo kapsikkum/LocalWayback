@@ -64,4 +64,7 @@ pub enum IaError {
 
     #[error("payload for capture {0} exceeds the configured replay limit")]
     PayloadTooLarge(String),
+
+    #[error(transparent)]
+    Preview(#[from] localwayback_preview::PreviewError),
 }

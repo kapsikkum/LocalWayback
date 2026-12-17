@@ -103,7 +103,7 @@
         {% for capture in view.recent %}
         <article class="wb-card">
           <a class="wb-card-link" href="{{ capture.href }}" title="{{ capture.url }}">
-            <div class="capture-thumb" aria-hidden="true">{{ capture.letter }}</div>
+            <div class="capture-thumb" aria-hidden="true">{% match capture.thumb %}{% when Some with (thumb) %}<img src="{{ thumb }}" alt="" loading="lazy">{% when None %}{{ capture.letter }}{% endmatch %}</div>
             <div class="wb-card-body">
               <div class="wb-card-host">{{ capture.host }}</div>
               <div class="wb-card-path mono">{{ capture.path }}</div>

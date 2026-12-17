@@ -2971,6 +2971,7 @@ struct CaptureView {
     host: String,
     path: String,
     letter: String,
+    thumb: Option<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -3165,6 +3166,7 @@ fn capture_view(record: &ia_repo::CaptureRecord) -> CaptureView {
         host,
         path,
         letter,
+        thumb: localwayback_ia::capture_thumb_url(record),
     }
 }
 
