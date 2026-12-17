@@ -472,9 +472,9 @@ fn push_key_ranges<'a>(builder: &mut QueryBuilder<'a>, ranges: &'a [(String, Str
 pub async fn list_all_sites(pool: &AnyPool) -> Result<Vec<SiteSummary>> {
     let host_expr = host_key_expr();
     let order = if localwayback_core::db::is_postgres() {
-        "ORDER BY captures DESC, host_key COLLATE \"C\" ASC"
+        format!("ORDER BY captures DESC, {host_expr} COLLATE \"C\" ASC")
     } else {
-        "ORDER BY captures DESC, host_key ASC"
+        "ORDER BY captures DESC, host_key ASC".to_string()
     };
     let sql = format!(
         "SELECT {host_expr} AS host_key, COUNT(*) AS captures,
