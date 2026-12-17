@@ -590,11 +590,12 @@ impl PreviewService {
     fn evict(&self, protected: &[(String, Kind)]) -> Vec<(PathBuf, PathBuf)> {
         let mut state = self.cache.lock();
         let mut evicted = Vec::new();
+        let mut freed = 0u64;
         while state.total_bytes > self.config.cache_bytes {
             let victim = state
                 .entries
                 .iter()
-                .filter(|(key, _)| !protected.contains(key))
+                .filter(|(key, _)| !protected.contains(key) && !key.1.eviction_pinned())
                 .min_by_key(|(_, entry)| entry.last_used)
                 .map(|(key, entry)| (key.clone(), entry.clone()));
             let Some((victim_key, entry)) = victim else {
@@ -602,7 +603,29 @@ impl PreviewService {
             };
             state.entries.remove(&victim_key);
             state.total_bytes = state.total_bytes.saturating_sub(entry.bytes);
+            freed = freed.saturating_add(entry.bytes);
             evicted.push((entry.derivative, entry.meta_path));
+        }
+        if !evicted.is_empty() {
+            tracing::info!(
+                evicted = evicted.len(),
+                freed_bytes = freed,
+                total_bytes = state.total_bytes,
+                cache_bytes = self.config.cache_bytes,
+                "preview cache evicted least-recently-used entries"
+            );
+        }
+        if state.total_bytes > self.config.cache_bytes {
+            tracing::warn!(
+                total_bytes = state.total_bytes,
+                cache_bytes = self.config.cache_bytes,
+                pinned_entries = state
+                    .entries
+                    .iter()
+                    .filter(|(key, _)| key.1.eviction_pinned())
+                    .count(),
+                "preview cache is over budget; only pinned and in-flight entries remain"
+            );
         }
         evicted
     }
@@ -753,6 +776,62 @@ mod tests {
         assert!(normalize_hash(&"a".repeat(63)).is_err());
         assert!(normalize_hash(&"g".repeat(64)).is_err());
         assert!(normalize_hash("../escape").is_err());
+    }
+
+    #[test]
+    fn pinned_thumbnail_kinds() {
+        assert!(Kind::ImageThumb256.eviction_pinned());
+        assert!(Kind::VideoPoster.eviction_pinned());
+        assert!(Kind::PdfPage1.eviction_pinned());
+        assert!(!Kind::ImageThumb1024.eviction_pinned());
+        assert!(!Kind::FallbackPeek.eviction_pinned());
+        assert!(!Kind::TextHighlight.eviction_pinned());
+    }
+
+    #[test]
+    fn eviction_skips_pinned_thumbnail_entries() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut cfg = PreviewConfig::new(dir.path().join("derived"));
+        cfg.cache_bytes = 100;
+        let service = PreviewService::new(cfg).expect("service");
+        {
+            let mut state = service.cache.lock();
+            state.tick += 1;
+            state.entries.insert(
+                ("a".repeat(64), Kind::ImageThumb256),
+                CacheEntry {
+                    derivative: dir.path().join("thumb.png"),
+                    meta_path: dir.path().join("thumb.meta.json"),
+                    bytes: 60,
+                    last_used: 1,
+                },
+            );
+            state.tick += 1;
+            state.entries.insert(
+                ("b".repeat(64), Kind::FallbackPeek),
+                CacheEntry {
+                    derivative: dir.path().join("peek.txt"),
+                    meta_path: dir.path().join("peek.meta.json"),
+                    bytes: 60,
+                    last_used: 2,
+                },
+            );
+            state.total_bytes = 120;
+        }
+        let evicted = service.evict(&[]);
+        assert_eq!(evicted.len(), 1);
+        assert!(evicted[0].0.ends_with("peek.txt"));
+        let state = service.cache.lock();
+        assert!(
+            state
+                .entries
+                .contains_key(&("a".repeat(64), Kind::ImageThumb256))
+        );
+        assert!(
+            !state
+                .entries
+                .contains_key(&("b".repeat(64), Kind::FallbackPeek))
+        );
     }
 
     #[test]

@@ -41,6 +41,17 @@ impl Kind {
         Kind::FallbackPeek,
     ];
 
+    /// Whether eviction must leave the derivative alone. Small listing
+    /// thumbnails are cheap to keep and expensive to lose from a browsing
+    /// surface; capture thumbnails reuse [`Kind::ImageThumb256`], so they are
+    /// pinned too.
+    pub fn eviction_pinned(self) -> bool {
+        matches!(
+            self,
+            Kind::ImageThumb256 | Kind::VideoPoster | Kind::PdfPage1
+        )
+    }
+
     /// Stable directory / metadata string.
     pub fn as_str(self) -> &'static str {
         match self {

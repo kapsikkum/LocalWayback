@@ -1791,7 +1791,8 @@ pub fn level_rank(level: &str) -> Option<u8> {
 pub struct RetentionConfig {
     /// Delete terminal jobs and old audit rows in the background.
     pub enabled: bool,
-    /// Keep terminal jobs (succeeded, failed, cancelled, dead) this long.
+    /// Keep completed jobs (succeeded, cancelled) this long. Failed and dead
+    /// jobs stay until they are retried or cancelled.
     pub job_days: u64,
     /// Keep audit-log rows this long.
     pub audit_days: u64,

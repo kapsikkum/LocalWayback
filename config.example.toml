@@ -248,7 +248,8 @@ min_level = "warn"
 timeout_ms = 5000
 max_attempts = 3
 [retention]
-# Bounded cleanup of terminal jobs and audit history. The worker role runs it
+# Bounded cleanup of completed jobs and audit history. Failed and dead jobs are
+# retained until an operator retries or cancels them. The worker role runs it
 # on the node holding the scheduler lock.
 enabled = true
 job_days = 30

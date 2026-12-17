@@ -1,9 +1,12 @@
-//! Bounded cleanup of terminal jobs and audit history.
+//! Bounded cleanup of completed jobs and audit history.
 //!
-//! The sweep is deliberately batched so a multi-million-row purge never holds
-//! a SQLite writer lock or a PostgreSQL table lock for long. Every statement is
-//! idempotent and safe to run from more than one worker; the worker role only
-//! schedules it on the node that holds the scheduler advisory lock.
+//! Failed and dead-lettered jobs are never swept automatically: they keep
+//! their payload and error in the admin jobs screen until an operator retries
+//! or cancels them. The sweep is deliberately batched so a multi-million-row
+//! purge never holds a SQLite writer lock or a PostgreSQL table lock for long.
+//! Every statement is idempotent and safe to run from more than one worker;
+//! the worker role only schedules it on the node that holds the scheduler
+//! advisory lock.
 
 use serde::Serialize;
 use sqlx::AnyPool;
@@ -18,7 +21,8 @@ pub struct SweepReport {
     pub audit: u64,
 }
 
-/// Delete terminal jobs and audit rows older than the configured cutoffs.
+/// Delete completed jobs and audit rows older than the configured cutoffs.
+/// Failed and dead jobs are retained until an operator retries or cancels them.
 pub async fn sweep(pool: &AnyPool, config: &RetentionConfig, now: i64) -> Result<SweepReport> {
     if !config.enabled {
         return Ok(SweepReport::default());
@@ -32,7 +36,7 @@ pub async fn sweep(pool: &AnyPool, config: &RetentionConfig, now: i64) -> Result
         pool,
         "DELETE FROM jobs WHERE id IN (
              SELECT id FROM jobs
-             WHERE status IN ('succeeded', 'failed', 'cancelled', 'dead')
+             WHERE status IN ('succeeded', 'cancelled')
                AND updated_at < ?
              ORDER BY updated_at ASC
              LIMIT ?
@@ -103,6 +107,8 @@ mod tests {
             ("old-ok", "succeeded", now - days_ms(60)),
             ("new-ok", "succeeded", now - days_ms(1)),
             ("old-running", "running", now - days_ms(60)),
+            ("old-failed", "failed", now - days_ms(60)),
+            ("old-dead", "dead", now - days_ms(60)),
         ] {
             db::query(
                 "INSERT INTO jobs
@@ -139,6 +145,14 @@ mod tests {
             .await
             .expect("query");
         assert!(old.is_none());
+        for kept in ["old-failed", "old-dead"] {
+            let row: Option<String> = db::query_scalar("SELECT id FROM jobs WHERE id = ?")
+                .bind(kept)
+                .fetch_optional(&pool)
+                .await
+                .expect("query");
+            assert_eq!(row.as_deref(), Some(kept), "{kept} must stay visible");
+        }
         let running: Option<DbBool> =
             db::query_scalar("SELECT 1 FROM jobs WHERE id = 'old-running'")
                 .fetch_optional(&pool)
