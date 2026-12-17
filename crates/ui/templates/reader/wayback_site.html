@@ -1,0 +1,77 @@
+{% extends "base.html" %}
+{% block title %}{{ view.title }} · Wayback · LocalWayback{% endblock %}
+{% block content %}
+
+<nav class="crumbs" aria-label="Breadcrumb">
+  <a href="/">Archive</a><span class="sep-dot"></span><a href="/web">Web captures</a><span class="sep-dot"></span>
+  {% for crumb in view.breadcrumbs %}
+    {% if !loop.first %}<span class="sep-dot"></span>{% endif %}
+    {% if crumb.current %}<span class="mono">{{ crumb.label }}</span>{% else %}<a class="mono" href="{{ crumb.href }}">{{ crumb.label }}</a>{% endif %}
+  {% endfor %}
+</nav>
+
+<div class="page-head">
+  <div class="grow">
+    <span class="wb-kicker">Site captures</span>
+    <h1 class="t-title"><span class="mono">{{ view.title }}</span></h1>
+    <p class="lede">{{ view.total_label }} URL(s) captured under this {{ view.title }} scope, grouped by canonical SURT key. Choose a URL for its timeline and calendar.</p>
+  </div>
+  <form class="row rw-w560" role="search" action="/web" method="get">
+    <div class="input-wrap grow"><svg class="i"><use href="#i-globe"/></svg><input class="input" type="text" name="url" value="{{ view.query }}" aria-label="URL or site prefix to look up" placeholder="example.com/* or *.example.com or https://example.com/page"></div>
+    <button class="btn btn-primary" type="submit">Look up</button>
+  </form>
+</div>
+
+{% match view.error %}
+{% when Some with (error) %}
+<div class="alert s-warn-box"><svg class="i"><use href="#i-alert"/></svg><div>{{ error }}</div></div>
+{% when None %}{% endmatch %}
+
+<section class="panel" id="site-urls">
+  <div class="panel-h">
+    <h2><svg class="i"><use href="#i-list"/></svg>URLs in scope</h2>
+    <span class="t-xs t-3">Page {{ view.page }} of {{ view.pages }}</span>
+  </div>
+  <div class="panel-b">
+    <div class="row-wrap mb-3" aria-label="Filter URLs by last capture status">
+      {% for chip in view.status_chips %}
+      <a class="chip{% if chip.active %} is-on{% endif %}" href="{{ chip.href }}"{% if chip.active %} aria-current="true"{% endif %}>{{ chip.label }}</a>
+      {% endfor %}
+    </div>
+    {% if view.urls.is_empty() %}
+      <p class="t-sm t-2">No captured URLs match this site scope and filter.</p>
+    {% else %}
+    <div class="tbl-wrap">
+      <table class="tbl">
+        <thead><tr><th>URL</th><th class="num">Captures</th><th>First capture</th><th>Last capture</th><th class="num">Last status</th></tr></thead>
+        <tbody>
+        {% for url in view.urls %}
+          <tr>
+            <td>
+              <a class="mono" href="{{ url.href }}">{{ url.original_url }}</a>
+              <span class="sub mono">{{ url.url_key }}</span>
+            </td>
+            <td class="num">{{ url.captures }}</td>
+            <td class="nw">{{ url.first }}</td>
+            <td class="nw">{{ url.last }}</td>
+            <td class="num"><span class="status {{ url.status_css }}">{{ url.last_status }}</span></td>
+          </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% endif %}
+  </div>
+  {% if view.pages > 1 %}
+  <div class="panel-f">
+    <div class="spread">
+      <span class="t-xs t-3">{{ view.total_label }} URL(s) · Page {{ view.page }} of {{ view.pages }}</span>
+      <div class="row">
+        {% if let Some(href) = view.prev_href %}<a class="btn btn-sm" href="{{ href }}"><svg class="i"><use href="#i-chev-l"/></svg>Previous</a>{% endif %}
+        {% if let Some(href) = view.next_href %}<a class="btn btn-sm" href="{{ href }}">Next<svg class="i"><use href="#i-chev-r"/></svg></a>{% endif %}
+      </div>
+    </div>
+  </div>
+  {% endif %}
+</section>
+{% endblock %}

@@ -7,7 +7,7 @@
 <div class="page-head">
   <div>
     <h1 class="t-title">Feed for “{{ name }}”</h1>
-    <p class="lede">This token is shown once. Treat the feed URL as a password: anyone who has it can read the results this account can see. Revoke it from the saved-search list to invalidate it.</p>
+    <p class="lede">This token is shown once. Treat the feed URL as a password: anyone who has it can read the results this account can see. Use Reset below or mint a new link from Saved searches to invalidate it.</p>
   </div>
 </div>
 
@@ -17,15 +17,14 @@
     <div class="field">
       <label class="label-t" for="feed-rss">RSS 2.0</label>
       <input class="input mono" id="feed-rss" type="text" readonly value="{{ rss_url }}">
-      <span class="hint"><a href="{{ rss_url }}">Open RSS feed</a></span>
     </div>
     <div class="field">
       <label class="label-t" for="feed-atom">Atom</label>
       <input class="input mono" id="feed-atom" type="text" readonly value="{{ atom_url }}">
-      <span class="hint"><a href="{{ atom_url }}">Open Atom feed</a></span>
     </div>
     <div class="row-wrap">
       <a class="btn btn-sm" href="{{ search_href }}">Back to the saved search</a>
+      <form method="post" action="/search/saved/{{ id }}/feed/revoke" data-confirm="Reset this feed link? Existing subscribers will stop receiving updates."><button class="btn btn-sm btn-danger" type="submit">Reset feed link</button></form>
     </div>
   </div>
 </div>

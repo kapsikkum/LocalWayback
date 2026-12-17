@@ -238,9 +238,13 @@ pub async fn requeue_html_captures_for_host_prefix(
 }
 
 pub fn host_url_key_prefix(url: &str) -> Option<String> {
-    let key = crate::canonical::url_key(url)?;
-    let end = key.find(')')?;
-    Some(key[..=end].to_string())
+    let parsed = Url::parse(url).ok()?;
+    let host = parsed.host_str()?;
+    let host = match parsed.port() {
+        Some(port) => format!("{host}:{port}"),
+        None => host.to_string(),
+    };
+    crate::canonical::host_key(&host)
 }
 
 fn truncate_utf8(input: &str, max_bytes: usize) -> &str {

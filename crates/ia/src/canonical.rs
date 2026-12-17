@@ -66,6 +66,65 @@ pub fn url_key(input: &str) -> Option<String> {
     Some(key)
 }
 
+/// Reversed-host SURT prefix for one host, including the closing `)` that
+/// separates a host from its path: `example.com` -> `com,example)`.
+///
+/// A numeric port is part of the host identity, so `example.com:8443` ->
+/// `com,example:8443)` is a separate host from `example.com`. Domain wildcard
+/// searches (`*.example.com`) therefore cover default-port keys only; port
+/// variants are separate hosts.
+/// Returns `None` for an empty or malformed host.
+pub fn host_key(host: &str) -> Option<String> {
+    let trimmed = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let (host_part, port) = match trimmed.rsplit_once(':') {
+        Some((left, port)) if !port.is_empty() && port.chars().all(|ch| ch.is_ascii_digit()) => {
+            (left, Some(port))
+        }
+        _ => (trimmed.as_str(), None),
+    };
+    if host_part.is_empty() || host_part.starts_with('.') || host_part.ends_with('.') {
+        return None;
+    }
+    let labels: Vec<&str> = host_part
+        .split('.')
+        .filter(|label| !label.is_empty())
+        .collect();
+    if labels.is_empty()
+        || labels
+            .iter()
+            .any(|label| label.contains('/') || label.contains('?') || label.contains('#'))
+    {
+        return None;
+    }
+    let mut key = labels.iter().rev().copied().collect::<Vec<_>>().join(",");
+    if let Some(port) = port {
+        key.push(':');
+        key.push_str(port);
+    }
+    key.push(')');
+    Some(key)
+}
+
+/// Lexicographic half-open range for every key starting with `prefix`.
+/// Queries use `column >= low AND column < high` so an index on the column is
+/// walked instead of a `LIKE` scan.
+pub fn prefix_range(prefix: &str) -> (String, String) {
+    let low = prefix.to_string();
+    let mut chars: Vec<char> = prefix.chars().collect();
+    let mut high = None;
+    while let Some(ch) = chars.pop() {
+        if let Some(next) = char::from_u32(u32::from(ch) + 1) {
+            chars.push(next);
+            high = Some(chars.iter().collect());
+            break;
+        }
+    }
+    (low, high.unwrap_or_else(|| format!("{prefix}\u{10FFFF}")))
+}
+
 /// Keys to try when resolving a lookup, most specific first: the exact key,
 /// then the `www.` toggle, then the trailing-slash toggle.
 pub fn url_key_variants(input: &str) -> Vec<String> {
@@ -104,28 +163,6 @@ pub fn url_key_variants(input: &str) -> Vec<String> {
     slashed.set_path(&path);
     push_unique(&mut out, url_key(slashed.as_str()));
     out
-}
-
-/// Half-open range `[prefix, upper)` for a lexicographic prefix scan. Used so
-/// `url_key >= p AND url_key < p_hi` can use an index instead of a leading
-/// wildcard `LIKE`.
-pub fn prefix_range(prefix: &str) -> Option<(String, String)> {
-    if prefix.is_empty() {
-        return None;
-    }
-    let mut chars: Vec<char> = prefix.chars().collect();
-    loop {
-        let last = chars.pop()?;
-        let mut code = last as u32 + 1;
-        while code <= 0x10FFFF {
-            if let Some(next) = char::from_u32(code) {
-                let mut upper: String = chars.iter().collect();
-                upper.push(next);
-                return Some((prefix.to_string(), upper));
-            }
-            code += 1;
-        }
-    }
 }
 
 fn push_unique(out: &mut Vec<String>, key: Option<String>) {
@@ -219,6 +256,43 @@ mod tests {
         assert!(variants.contains(&"com,example)/docs".to_string()));
         assert!(variants.contains(&"com,example,www)/docs".to_string()));
         assert!(variants.contains(&"com,example)/docs/".to_string()));
+    }
+
+    #[test]
+    fn host_key_reverses_labels_and_keeps_ports() {
+        assert_eq!(host_key("example.com").as_deref(), Some("com,example)"));
+        assert_eq!(
+            host_key("WWW.Example.COM.").as_deref(),
+            Some("com,example,www)")
+        );
+        assert_eq!(
+            host_key("example.com:8443").as_deref(),
+            Some("com,example:8443)")
+        );
+        assert_eq!(host_key(""), None);
+        assert_eq!(host_key("example.com/path"), None);
+    }
+
+    #[test]
+    fn prefix_range_covers_the_whole_prefix() {
+        let (low, high) = prefix_range("com,example)/docs/");
+        assert_eq!(low, "com,example)/docs/");
+        assert!(high.as_str() > low.as_str());
+        assert!("com,example)/docs/a" >= low.as_str());
+        assert!("com,example)/docs/a" < high.as_str());
+        assert!("com,example)/docs/" < high.as_str());
+        assert!("com,example)/docs0" >= high.as_str());
+    }
+
+    #[test]
+    fn prefix_range_handles_unicode_prefixes() {
+        let (low, high) = prefix_range("com,example)/café");
+        assert_eq!(low, "com,example)/café");
+        assert_eq!(high, "com,example)/cafê");
+        let inside = "com,example)/café/logo";
+        assert!(inside >= low.as_str());
+        assert!(inside < high.as_str());
+        assert!("com,example)/cafê/logo" >= high.as_str());
     }
 
     #[test]

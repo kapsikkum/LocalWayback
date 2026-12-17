@@ -354,8 +354,10 @@ pub async fn count_with_payload(pool: &AnyPool) -> Result<i64> {
 }
 
 pub async fn list_recent(pool: &AnyPool, limit: i64) -> Result<Vec<CaptureRecord>> {
-    let sql =
-        format!("SELECT {CAPTURE_COLUMNS} FROM web_captures ORDER BY created_at DESC LIMIT ?");
+    let sql = format!(
+        "SELECT {CAPTURE_COLUMNS} FROM web_captures
+         ORDER BY timestamp_14 DESC, created_at DESC LIMIT ?"
+    );
     Ok(localwayback_core::db::query_as::<CaptureRecord>(&sql)
         .bind(limit.max(1))
         .fetch_all(pool)
@@ -371,6 +373,134 @@ pub async fn list_newest(pool: &AnyPool, limit: i64) -> Result<Vec<CaptureRecord
     );
     Ok(localwayback_core::db::query_as::<CaptureRecord>(&sql)
         .bind(limit.max(1))
+        .fetch_all(pool)
+        .await?)
+}
+
+/// HTTP status class used by the Wayback status filter chips.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StatusBand {
+    Success,
+    Redirect,
+    Error,
+}
+
+impl StatusBand {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "2xx" => Some(Self::Success),
+            "3xx" => Some(Self::Redirect),
+            "4xx" | "5xx" | "4xx-5xx" | "error" | "errors" => Some(Self::Error),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Success => "2xx",
+            Self::Redirect => "3xx",
+            Self::Error => "4xx-5xx",
+        }
+    }
+
+    pub fn bounds(self) -> (i64, i64) {
+        match self {
+            Self::Success => (200, 300),
+            Self::Redirect => (300, 400),
+            Self::Error => (400, 600),
+        }
+    }
+}
+
+/// One host in the `/web` Sites listing, grouped by the SURT host portion.
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct SiteSummary {
+    pub host_key: String,
+    pub captures: i64,
+    pub urls: i64,
+    pub first_ts: String,
+    pub last_ts: String,
+}
+
+/// One URL group shown on a Wayback site/prefix page.
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct SiteUrlRecord {
+    pub url_key: String,
+    pub original_url: String,
+    pub captures: i64,
+    pub first_ts: String,
+    pub last_ts: String,
+    pub last_status: Option<i64>,
+}
+
+fn host_key_expr() -> &'static str {
+    if localwayback_core::db::is_postgres() {
+        "split_part(url_key, ')', 1)"
+    } else {
+        "substr(url_key, 1, instr(url_key, ')') - 1)"
+    }
+}
+
+fn url_key_col() -> &'static str {
+    if localwayback_core::db::is_postgres() {
+        "url_key COLLATE \"C\""
+    } else {
+        "url_key"
+    }
+}
+
+fn push_status_band(builder: &mut QueryBuilder<'_>, band: Option<StatusBand>) {
+    push_status_band_on(builder, "status", band);
+}
+
+fn push_status_band_on(builder: &mut QueryBuilder<'_>, column: &str, band: Option<StatusBand>) {
+    if let Some(band) = band {
+        let (low, high) = band.bounds();
+        builder.push(format!(" AND {column} >= "));
+        builder.push_bind(low);
+        builder.push(format!(" AND {column} < "));
+        builder.push_bind(high);
+    }
+}
+
+fn push_key_ranges<'a>(builder: &mut QueryBuilder<'a>, ranges: &'a [(String, String)]) {
+    builder.push(" (");
+    if ranges.is_empty() {
+        builder.push("1 = 0");
+    } else {
+        let column = url_key_col();
+        for (index, (low, high)) in ranges.iter().enumerate() {
+            if index > 0 {
+                builder.push(" OR ");
+            }
+            builder.push(format!("({column} >= "));
+            builder.push_bind(low);
+            builder.push(format!(" AND {column} < "));
+            builder.push_bind(high);
+            builder.push(")");
+        }
+    }
+    builder.push(")");
+}
+
+/// One query over every captured host for the landing page; the caller
+/// paginates in memory and caches the aggregate briefly.
+pub async fn list_all_sites(pool: &AnyPool) -> Result<Vec<SiteSummary>> {
+    let host_expr = host_key_expr();
+    let order = if localwayback_core::db::is_postgres() {
+        format!("ORDER BY captures DESC, {host_expr} COLLATE \"C\" ASC")
+    } else {
+        "ORDER BY captures DESC, host_key ASC".to_string()
+    };
+    let sql = format!(
+        "SELECT {host_expr} AS host_key, COUNT(*) AS captures,
+                COUNT(DISTINCT url_key) AS urls,
+                MIN(timestamp_14) AS first_ts, MAX(timestamp_14) AS last_ts
+         FROM web_captures
+         GROUP BY {host_expr}
+         {order}"
+    );
+    Ok(localwayback_core::db::query_as::<SiteSummary>(&sql)
         .fetch_all(pool)
         .await?)
 }
@@ -495,9 +625,7 @@ pub async fn html_captures_missing_thumb_by_url_prefix(
     checked_before_ms: i64,
     limit: i64,
 ) -> Result<Vec<CaptureRecord>> {
-    let Some((low, high)) = crate::canonical::prefix_range(url_key_prefix) else {
-        return Ok(Vec::new());
-    };
+    let (low, high) = crate::canonical::prefix_range(url_key_prefix);
     let collate = if localwayback_core::db::is_postgres() {
         " COLLATE \"C\""
     } else {
@@ -517,6 +645,250 @@ pub async fn html_captures_missing_thumb_by_url_prefix(
         .bind(high)
         .bind(checked_before_ms)
         .bind(limit.clamp(1, 1000))
+        .fetch_all(pool)
+        .await?)
+}
+
+pub async fn list_sites(pool: &AnyPool, limit: i64, offset: i64) -> Result<Vec<SiteSummary>> {
+    let sites = list_all_sites(pool).await?;
+    let skip = usize::try_from(offset.max(0)).unwrap_or(usize::MAX);
+    let take = usize::try_from(limit.max(1)).unwrap_or(usize::MAX);
+    Ok(sites.into_iter().skip(skip).take(take).collect())
+}
+
+pub async fn count_sites(pool: &AnyPool) -> Result<i64> {
+    let host_expr = host_key_expr();
+    let sql = format!("SELECT COUNT(DISTINCT {host_expr}) FROM web_captures");
+    Ok(localwayback_core::db::query_scalar::<i64>(&sql)
+        .fetch_one(pool)
+        .await?)
+}
+
+pub async fn list_site_urls(
+    pool: &AnyPool,
+    ranges: &[(String, String)],
+    status: Option<StatusBand>,
+    limit: i64,
+    offset: i64,
+) -> Result<Vec<SiteUrlRecord>> {
+    let mut builder: QueryBuilder<'_> = QueryBuilder::new(
+        "WITH grouped AS (
+             SELECT url_key, COUNT(*) AS captures,
+                    MIN(timestamp_14) AS first_ts, MAX(timestamp_14) AS last_ts
+             FROM web_captures WHERE ",
+    );
+    push_key_ranges(&mut builder, ranges);
+    push_status_band(&mut builder, status);
+    builder.push(format!(
+        " GROUP BY url_key
+          ORDER BY last_ts DESC, {} ASC
+          LIMIT ",
+        url_key_col()
+    ));
+    builder.push_bind(limit.max(1));
+    builder.push(" OFFSET ");
+    builder.push_bind(offset.max(0));
+    builder.push(
+        ")
+         SELECT g.url_key AS url_key,
+                g.captures AS captures,
+                g.first_ts AS first_ts,
+                g.last_ts AS last_ts,
+                (SELECT c.original_url FROM web_captures c
+                 WHERE c.url_key = g.url_key",
+    );
+    push_status_band_on(&mut builder, "c.status", status);
+    builder.push(
+        " ORDER BY c.timestamp_14 DESC LIMIT 1) AS original_url,
+                (SELECT c.status FROM web_captures c
+                 WHERE c.url_key = g.url_key",
+    );
+    push_status_band_on(&mut builder, "c.status", status);
+    builder.push(
+        " ORDER BY c.timestamp_14 DESC LIMIT 1) AS last_status
+         FROM grouped g
+         ORDER BY g.last_ts DESC, ",
+    );
+    if localwayback_core::db::is_postgres() {
+        builder.push("g.url_key COLLATE \"C\" ASC");
+    } else {
+        builder.push("g.url_key ASC");
+    }
+    Ok(builder
+        .build_query_as::<SiteUrlRecord>()
+        .fetch_all(pool)
+        .await?)
+}
+
+pub async fn count_site_urls(
+    pool: &AnyPool,
+    ranges: &[(String, String)],
+    status: Option<StatusBand>,
+) -> Result<i64> {
+    let mut builder: QueryBuilder<'_> = QueryBuilder::new(
+        "SELECT COUNT(*) FROM (
+             SELECT 1 FROM web_captures WHERE ",
+    );
+    push_key_ranges(&mut builder, ranges);
+    push_status_band(&mut builder, status);
+    builder.push(" GROUP BY url_key) grouped");
+    Ok(builder.build_query_scalar::<i64>().fetch_one(pool).await?)
+}
+
+pub async fn list_for_keys_band(
+    pool: &AnyPool,
+    keys: &[String],
+    status: Option<StatusBand>,
+    limit: i64,
+) -> Result<Vec<CaptureRecord>> {
+    if keys.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut builder: QueryBuilder<'_> = QueryBuilder::new(format!(
+        "SELECT {CAPTURE_COLUMNS} FROM web_captures WHERE url_key IN ("
+    ));
+    {
+        let mut separated = builder.separated(", ");
+        for key in keys {
+            separated.push_bind(key);
+        }
+    }
+    builder.push(")");
+    push_status_band(&mut builder, status);
+    builder.push(" ORDER BY timestamp_14 ASC LIMIT ");
+    builder.push_bind(limit.max(1));
+    Ok(builder
+        .build_query_as::<CaptureRecord>()
+        .fetch_all(pool)
+        .await?)
+}
+
+pub async fn count_for_keys_band(
+    pool: &AnyPool,
+    keys: &[String],
+    status: Option<StatusBand>,
+) -> Result<i64> {
+    if keys.is_empty() {
+        return Ok(0);
+    }
+    let mut builder: QueryBuilder<'_> =
+        QueryBuilder::new("SELECT COUNT(*) FROM web_captures WHERE url_key IN (");
+    {
+        let mut separated = builder.separated(", ");
+        for key in keys {
+            separated.push_bind(key);
+        }
+    }
+    builder.push(")");
+    push_status_band(&mut builder, status);
+    Ok(builder.build_query_scalar::<i64>().fetch_one(pool).await?)
+}
+
+pub async fn counts_by_year_band(
+    pool: &AnyPool,
+    keys: &[String],
+    status: Option<StatusBand>,
+) -> Result<Vec<(String, i64)>> {
+    if keys.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut builder: QueryBuilder<'_> = QueryBuilder::new(
+        "SELECT substr(timestamp_14, 1, 4) AS year, COUNT(*) AS count
+         FROM web_captures WHERE url_key IN (",
+    );
+    {
+        let mut separated = builder.separated(", ");
+        for key in keys {
+            separated.push_bind(key);
+        }
+    }
+    builder.push(")");
+    push_status_band(&mut builder, status);
+    builder.push(" GROUP BY year ORDER BY year");
+    let rows: Vec<(String, i64)> = builder.build_query_as().fetch_all(pool).await?;
+    Ok(rows)
+}
+
+pub async fn counts_by_month(
+    pool: &AnyPool,
+    keys: &[String],
+    year: &str,
+    status: Option<StatusBand>,
+) -> Result<Vec<(String, i64)>> {
+    if keys.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut builder: QueryBuilder<'_> = QueryBuilder::new(
+        "SELECT substr(timestamp_14, 5, 2) AS month, COUNT(*) AS count
+         FROM web_captures WHERE url_key IN (",
+    );
+    {
+        let mut separated = builder.separated(", ");
+        for key in keys {
+            separated.push_bind(key);
+        }
+    }
+    builder.push(") AND substr(timestamp_14, 1, 4) = ");
+    builder.push_bind(year);
+    push_status_band(&mut builder, status);
+    builder.push(" GROUP BY month ORDER BY month");
+    let rows: Vec<(String, i64)> = builder.build_query_as().fetch_all(pool).await?;
+    Ok(rows)
+}
+
+pub async fn counts_by_day(
+    pool: &AnyPool,
+    keys: &[String],
+    year: &str,
+    status: Option<StatusBand>,
+) -> Result<Vec<(String, i64)>> {
+    if keys.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut builder: QueryBuilder<'_> = QueryBuilder::new(
+        "SELECT substr(timestamp_14, 1, 8) AS day, COUNT(*) AS count
+         FROM web_captures WHERE url_key IN (",
+    );
+    {
+        let mut separated = builder.separated(", ");
+        for key in keys {
+            separated.push_bind(key);
+        }
+    }
+    builder.push(") AND substr(timestamp_14, 1, 4) = ");
+    builder.push_bind(year);
+    push_status_band(&mut builder, status);
+    builder.push(" GROUP BY day ORDER BY day");
+    let rows: Vec<(String, i64)> = builder.build_query_as().fetch_all(pool).await?;
+    Ok(rows)
+}
+
+pub async fn list_for_day(
+    pool: &AnyPool,
+    keys: &[String],
+    day: &str,
+    status: Option<StatusBand>,
+    limit: i64,
+) -> Result<Vec<CaptureRecord>> {
+    if keys.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut builder: QueryBuilder<'_> = QueryBuilder::new(format!(
+        "SELECT {CAPTURE_COLUMNS} FROM web_captures WHERE url_key IN ("
+    ));
+    {
+        let mut separated = builder.separated(", ");
+        for key in keys {
+            separated.push_bind(key);
+        }
+    }
+    builder.push(") AND substr(timestamp_14, 1, 8) = ");
+    builder.push_bind(day);
+    push_status_band(&mut builder, status);
+    builder.push(" ORDER BY timestamp_14 ASC LIMIT ");
+    builder.push_bind(limit.max(1));
+    Ok(builder
+        .build_query_as::<CaptureRecord>()
         .fetch_all(pool)
         .await?)
 }

@@ -345,6 +345,7 @@ pub struct FacetView {
     pub count_label: String,
     pub css: String,
     pub active: bool,
+    pub href: String,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -388,6 +389,15 @@ pub struct SearchView {
     pub collections: Vec<FacetView>,
     pub active_origin: Option<String>,
     pub active_kind: Option<String>,
+    pub active_tag: Option<String>,
+    pub active_collection: Option<String>,
+    pub clear_href: String,
+    pub remove_origin_href: String,
+    pub remove_kind_href: String,
+    pub remove_tag_href: String,
+    pub remove_collection_href: String,
+    pub previous_href: String,
+    pub next_href: String,
     pub offset: i64,
     pub limit: i64,
     pub page: i64,
