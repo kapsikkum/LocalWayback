@@ -13,8 +13,9 @@
   const detail = document.getElementById("upload-detail");
   const result = document.getElementById("upload-result");
   const submit = document.getElementById("upload-submit");
+  const mode = form.dataset.uploadMode || "files";
   const chunkSize = Number(form.dataset.chunkSize) || 4 * 1024 * 1024;
-  const storageKey = "lw-upload-resume";
+  const storageKey = "lw-upload-resume-" + mode;
 
   function show(message, tone) {
     if (!result) return;
@@ -109,6 +110,7 @@
   }
 
   async function startUpload(file) {
+    const collectionInput = document.getElementById("collection");
     const response = await fetch("/api/v1/uploads", {
       method: "POST",
       headers: mutationHeaders({ "content-type": "application/json" }),
@@ -117,7 +119,7 @@
         size_hint: file.size,
         claimed_mime: file.type || null,
         chunk_size: chunkSize,
-        collection: document.getElementById("collection").value || null,
+        collection: (collectionInput && collectionInput.value) || null,
         tags: tags()
       })
     });
@@ -148,6 +150,15 @@
     const response = await fetch("/api/v1/uploads/" + encodeURIComponent(id) + "/complete", {
       method: "POST",
       headers: mutationHeaders()
+    });
+    return json(response);
+  }
+
+  async function indexWarc(id) {
+    const response = await fetch("/api/v1/uploads/" + encodeURIComponent(id) + "/warc", {
+      method: "POST",
+      headers: mutationHeaders({ "content-type": "application/json" }),
+      body: "{}"
     });
     return json(response);
   }
@@ -191,14 +202,27 @@
       const done = await complete(id);
       forget();
       setProgress(file.size, file.size);
-      detail.textContent = done.deduplicated
-        ? "Identical content already stored; a new item now points at the existing copy."
-        : "Stored and hashed.";
-      show("Uploaded. ", "ok");
-      const link = document.createElement("a");
-      link.className = "btn btn-primary";
-      link.href = "/items/" + encodeURIComponent(done.item_id);
-      link.textContent = "Open the item";
+      let link;
+      if (mode === "warc") {
+        detail.textContent = "Indexing WARC records…";
+        const report = await indexWarc(id);
+        detail.textContent =
+          "Indexed " + report.records + " records (" + report.responses + " responses).";
+        show("WARC imported.", "ok");
+        link = document.createElement("a");
+        link.className = "btn btn-primary";
+        link.href = "/items/" + encodeURIComponent(report.item_id);
+        link.textContent = "Open the item";
+      } else {
+        detail.textContent = done.deduplicated
+          ? "Identical content already stored; a new item now points at the existing copy."
+          : "Stored and hashed.";
+        show("Uploaded.", "ok");
+        link = document.createElement("a");
+        link.className = "btn btn-primary";
+        link.href = "/items/" + encodeURIComponent(done.item_id);
+        link.textContent = "Open the item";
+      }
       result.appendChild(link);
     } catch (error) {
       detail.textContent = "Upload stopped.";

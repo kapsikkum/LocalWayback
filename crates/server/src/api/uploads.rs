@@ -12,8 +12,10 @@ use serde::Deserialize;
 use serde_json::json;
 
 use localwayback_auth::{AuthPrincipal, Caller};
+use localwayback_ia::{IaError, IaService};
 use localwayback_ingest::service::{AppendResult, CompletedUpload, UploadCreated};
 use localwayback_ingest::{CreateUploadRequest, UploadActor};
+use tokio::io::AsyncWriteExt;
 
 use crate::AppState;
 use crate::api::{ApiError, ApiResult};
@@ -138,4 +140,99 @@ pub async fn abort(
         .abort_upload_for(&id, &upload_actor(&principal))
         .await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+fn warc_error(err: IaError) -> ApiError {
+    match err {
+        IaError::Warc(message) => {
+            ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, "Invalid WARC", message)
+        }
+        IaError::Core(err) => ApiError::from(err),
+        IaError::Ingest(err) => ApiError::from(err),
+        IaError::Storage(err) => ApiError::from(err),
+        other => {
+            tracing::error!(error = %other, "WARC indexing failed");
+            ApiError::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Internal",
+                "the WARC could not be indexed; see the server log",
+            )
+        }
+    }
+}
+
+/// Finish a resumable upload and index its stored blob as a WARC.
+pub async fn warc_import(
+    State(state): State<Arc<AppState>>,
+    Caller(principal): Caller,
+    Path(id): Path<String>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let actor = upload_actor(&principal);
+    let completed = state
+        .ingest
+        .complete_upload_for(&id, &actor)
+        .await?;
+    let upload = state.ingest.upload_for(&id, &actor).await?;
+    let filename = upload.filename.clone();
+    let lower = filename.to_ascii_lowercase();
+    if !lower.ends_with(".warc") && !lower.ends_with(".warc.gz") {
+        return Err(ApiError::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "Invalid WARC",
+            format!("{filename:?} is not a .warc or .warc.gz file"),
+        ));
+    }
+    let item_id = upload.item_id.clone().ok_or_else(|| {
+        ApiError::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Internal",
+            "completed upload has no item",
+        )
+    })?;
+
+    let directory = state.data_dir.join("tmp").join("warc");
+    tokio::fs::create_dir_all(&directory).await?;
+    let path = directory.join(format!("{}.part", localwayback_core::ids::new_id()));
+    let copy = async {
+        let mut reader = state.router.get(&completed.blob_hash, None).await?;
+        let mut file = tokio::fs::File::create(&path).await?;
+        tokio::io::copy(&mut reader, &mut file).await?;
+        file.flush().await?;
+        Ok::<(), ApiError>(())
+    }
+    .await;
+    if let Err(err) = copy {
+        let _ = tokio::fs::remove_file(&path).await;
+        return Err(err);
+    }
+
+    let result = async {
+        localwayback_ia::validate_warc_file(&path, &filename).map_err(|message| {
+            ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, "Invalid WARC", message)
+        })?;
+        let service = IaService::from_ingest(state.ingest.clone()).map_err(|err| {
+            tracing::error!(error = %err, "could not build the IA service for WARC indexing");
+            ApiError::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Internal",
+                "could not prepare the WARC importer",
+            )
+        })?;
+        service
+            .index_warc_for_item(&path, &filename, &item_id, &completed.blob_hash)
+            .await
+            .map_err(warc_error)
+    }
+    .await;
+    let _ = tokio::fs::remove_file(&path).await;
+
+    let report = result?;
+    Ok(Json(json!({
+        "upload_id": id,
+        "filename": report.filename,
+        "item_id": report.item_id,
+        "blob_hash": completed.blob_hash,
+        "records": report.records,
+        "responses": report.responses,
+    })))
 }

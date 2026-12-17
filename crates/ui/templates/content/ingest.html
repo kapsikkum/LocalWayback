@@ -26,11 +26,11 @@
 <span class="t-xs t-3">.warc · .warc.gz</span>
 </div>
 <div class="panel-b stack">
-<form class="stack" method="post" action="/ingest/warc" enctype="multipart/form-data" id="warc-form">
+<form class="stack" method="post" action="/ingest/warc" enctype="multipart/form-data" id="upload-form" data-upload-mode="warc" data-max-bytes="{{ max_bytes }}" data-chunk-size="{{ chunk_size }}">
 <div class="field">
 <label class="label-t" for="file">WARC file</label>
 <input class="input" id="file" name="file" type="file" accept=".warc,.warc.gz,application/gzip" required>
-<span class="hint">Only <span class="mono">.warc</span> and <span class="mono">.warc.gz</span> are accepted. Gzip framing is kept; replay reads records by offset. Without JavaScript the form accepts files up to {{ max_bytes_label }}; larger files need the resumable uploader.</span>
+<span class="hint">Only <span class="mono">.warc</span> and <span class="mono">.warc.gz</span> are accepted. Gzip framing is kept; replay reads records by offset. Large files are sent in {{ chunk_size_label }} resumable chunks; without JavaScript the form accepts files up to {{ max_bytes_label }}.</span>
 </div>
 <div class="grid-2">
 <div class="field"><label class="label-t" for="collection">Collection</label><input class="input mono" id="collection" name="collection" value="{{ warc_collection }}" placeholder="optional collection slug"></div>
@@ -38,9 +38,17 @@
 </div>
 <div class="spread mt-3">
 <span class="hint">Origin is set to <span class="mono">warc_import</span>. A duplicate WARC reuses its item and re-indexes idempotently.{% if warc_filename != "" %} Last upload: <span class="mono">{{ warc_filename }}</span>.{% endif %}</span>
-<button class="btn btn-primary" type="submit">Import WARC</button>
+<button class="btn btn-primary" type="submit" id="upload-submit">Import WARC</button>
 </div>
 </form>
+<section class="panel" id="upload-status" aria-live="polite" hidden>
+<div class="panel-h"><h2><svg class="i"><use href="#i-upload"/></svg>Progress</h2><span class="t-xs t-3" id="upload-percent">0%</span></div>
+<div class="panel-b stack">
+<progress class="meter-ctl" id="upload-progress" value="0" max="100" aria-label="Upload progress">0%</progress>
+<div class="t-xs t-2 mono" id="upload-detail">Starting…</div>
+<div id="upload-result" class="stack" hidden></div>
+</div>
+</section>
 {% if warc_error.is_some() || warc_result.is_some() %}<div class="hr"></div>{% endif %}
 {% match warc_error %}
 {% when Some with (error) %}

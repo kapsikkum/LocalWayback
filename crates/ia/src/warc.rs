@@ -225,6 +225,30 @@ fn parse_http_head(content: &[u8]) -> (Option<i64>, Option<String>) {
 }
 
 /// Open a WARC, transparently decompressing gzip members.
+/// Check that `path` looks like a `.warc` or `.warc.gz` file.
+pub fn validate_file(path: &Path, filename: &str) -> std::result::Result<(), String> {
+    let lower = filename.to_ascii_lowercase();
+    let gz_name = lower.ends_with(".warc.gz");
+    let plain_name = lower.ends_with(".warc");
+    if !gz_name && !plain_name {
+        return Err(format!("{filename:?} is not a .warc or .warc.gz file"));
+    }
+    let mut file = File::open(path).map_err(|err| format!("could not read the file: {err}"))?;
+    let mut magic = [0u8; 8];
+    let read = file
+        .read(&mut magic)
+        .map_err(|err| format!("could not read the file: {err}"))?;
+    let head = &magic[..read];
+    let gzip = head.starts_with(&[0x1f, 0x8b]);
+    if gz_name && !gzip {
+        return Err("the filename ends in .warc.gz but the file is not gzip-compressed".to_string());
+    }
+    if !gzip && !head.starts_with(b"WARC/") {
+        return Err("the file does not start with a WARC/ record header".to_string());
+    }
+    Ok(())
+}
+
 pub fn open_reader(path: &Path) -> Result<Box<dyn BufRead + Send>> {
     let mut file = File::open(path)?;
     let mut magic = [0u8; 2];

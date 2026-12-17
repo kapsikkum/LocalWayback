@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use localwayback_core::domain::Origin;
 use localwayback_core::ids::now_ms;
-use localwayback_core::repos::{collections, items, quarantine};
+use localwayback_core::repos::{collections, items, quarantine, tags};
 use localwayback_ingest::{IngestRequest, IngestService};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -764,6 +764,67 @@ impl IaService {
                 }
             };
 
+        let (records, responses) =
+            self.index_warc_records(path, filename, &item_id, &blob_hash).await?;
+
+        repo::warc_import_upsert(
+            &self.pool,
+            filename,
+            &digests.sha256,
+            &blob_hash,
+            &item_id,
+            records as i64,
+            responses as i64,
+        )
+        .await?;
+
+        Ok(WarcReport {
+            filename: filename.to_string(),
+            item_id,
+            records,
+            responses,
+        })
+    }
+
+    /// Index a WARC whose bytes were already stored as an item's primary blob
+    /// (for example through the chunked upload API).
+    pub async fn index_warc_for_item(
+        &self,
+        path: &Path,
+        filename: &str,
+        item_id: &str,
+        blob_hash: &str,
+    ) -> Result<WarcReport> {
+        let digests = checksums::digest_file(path).await?;
+        tags::tag_item(&self.pool, item_id, "source:warc").await?;
+        let (records, responses) = self
+            .index_warc_records(path, filename, item_id, blob_hash)
+            .await?;
+        repo::warc_import_upsert(
+            &self.pool,
+            filename,
+            &digests.sha256,
+            blob_hash,
+            item_id,
+            records as i64,
+            responses as i64,
+        )
+        .await?;
+        Ok(WarcReport {
+            filename: filename.to_string(),
+            item_id: item_id.to_string(),
+            records,
+            responses,
+        })
+    }
+
+    async fn index_warc_records(
+        &self,
+        path: &Path,
+        filename: &str,
+        item_id: &str,
+        blob_hash: &str,
+    ) -> Result<(usize, usize)> {
         let mut records = 0usize;
         let mut responses = 0usize;
         let mut reader = warc::WarcReader::new(warc::open_reader(path)?);
@@ -789,8 +850,8 @@ impl IaService {
             capture.status = record.http_status;
             capture.mime = record.mime.clone();
             capture.digest = Some(digest);
-            capture.warc_item_id = Some(item_id.clone());
-            capture.warc_blob_hash = Some(blob_hash.clone());
+            capture.warc_item_id = Some(item_id.to_string());
+            capture.warc_blob_hash = Some(blob_hash.to_string());
             capture.warc_offset = Some(i64::try_from(record.offset).unwrap_or(i64::MAX));
             capture.warc_length = Some(i64::try_from(record.length).unwrap_or(i64::MAX));
             capture.record_type = Some(record.record_type.clone());
@@ -811,24 +872,7 @@ impl IaService {
             );
             repo::insert_capture(&self.pool, &capture).await?;
         }
-
-        repo::warc_import_upsert(
-            &self.pool,
-            filename,
-            &digests.sha256,
-            &blob_hash,
-            &item_id,
-            records as i64,
-            responses as i64,
-        )
-        .await?;
-
-        Ok(WarcReport {
-            filename: filename.to_string(),
-            item_id,
-            records,
-            responses,
-        })
+        Ok((records, responses))
     }
 }
 

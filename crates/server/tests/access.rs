@@ -658,3 +658,78 @@ async fn single_operator_mode_is_audited_as_the_explicit_operator() {
         StatusCode::OK
     );
 }
+
+fn warc_record(uri: &str, body: &str) -> String {
+    let content = format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n{body}");
+    format!(
+        "WARC/1.0\r\nWARC-Type: response\r\nWARC-Target-URI: {uri}\r\n\
+         WARC-Date: 1998-11-14T11:47:02Z\r\n\
+         Content-Type: application/http; msgtype=response\r\n\
+         Content-Length: {}\r\n\r\n{content}\r\n\r\n",
+        content.len()
+    )
+}
+
+#[tokio::test]
+async fn chunked_warc_upload_indexes_records() {
+    let fixture = fixture(|_| {}).await;
+    let app = &fixture.app;
+    let alice = user_token(&fixture.state, "alice", "uploader", "write").await;
+    let warc = format!(
+        "{}{}",
+        warc_record("http://example.org/one", "first"),
+        warc_record("http://example.org/two", "second")
+    );
+    let (status, created) = call(
+        app,
+        "POST",
+        "/api/v1/uploads",
+        Some(&alice),
+        Some(json!({
+            "filename": "chunked.warc",
+            "size_hint": warc.len(),
+            "chunk_size": warc.len(),
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let id = created["upload_id"].as_str().expect("id").to_string();
+    let path = format!("/api/v1/uploads/{id}");
+    let request = Request::builder()
+        .method("PATCH")
+        .uri(&path)
+        .header(header::AUTHORIZATION, format!("Bearer {alice}"))
+        .header(
+            header::CONTENT_RANGE,
+            format!("bytes 0-{}/{}", warc.len() - 1, warc.len()),
+        )
+        .body(Body::from(warc))
+        .expect("request");
+    let response = app.clone().oneshot(request).await.expect("response");
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let (status, done) = call(app, "POST", &format!("{path}/complete"), Some(&alice), None).await;
+    assert_eq!(status, StatusCode::OK, "{done}");
+    let item_id = done["item_id"].as_str().expect("item").to_string();
+
+    let (status, report) = call(
+        app,
+        "POST",
+        &format!("{path}/warc"),
+        Some(&alice),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{report}");
+    assert_eq!(report["item_id"], item_id);
+    assert_eq!(report["records"], 2);
+    assert_eq!(report["responses"], 2);
+
+    let captures: i64 = localwayback_core::db::query_scalar(
+        "SELECT COUNT(*) FROM web_captures WHERE source_type = 'local_warc' AND source_ref = 'chunked.warc'",
+    )
+    .fetch_one(&fixture.state.pool)
+    .await
+    .expect("count captures");
+    assert_eq!(captures, 2);
+}

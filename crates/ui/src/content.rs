@@ -36,7 +36,6 @@ use localwayback_git::{
 use localwayback_ingest::IngestRequest;
 use localwayback_torrent::{MAX_TORRENT_BYTES, SourceSpec, TorrentService};
 use rust_embed::RustEmbed;
-use tokio::io::AsyncReadExt;
 use tokio_util::io::ReaderStream;
 use tower_http::set_header::SetResponseHeaderLayer;
 
@@ -4069,7 +4068,6 @@ struct IaFileView {
 struct IaPanel {
     identifier: String,
     title: String,
-    collection: String,
     files: Vec<IaFileView>,
     file_count: usize,
     total_bytes: String,
@@ -4211,7 +4209,6 @@ async fn ingest(
             let files = query.files.clone().unwrap_or_default();
             let mut view = IaPanel {
                 identifier: item.to_string(),
-                collection: collection.clone(),
                 enqueued: query.enqueued.clone(),
                 error: query.error.clone(),
                 ..IaPanel::default()
@@ -4374,14 +4371,6 @@ async fn render_warc_source(
     render_ingest(page, status)
 }
 
-async fn read_head(path: &FsPath, bytes: usize) -> std::io::Result<Vec<u8>> {
-    let mut file = tokio::fs::File::open(path).await?;
-    let mut buffer = vec![0u8; bytes];
-    let read = file.read(&mut buffer).await?;
-    buffer.truncate(read);
-    Ok(buffer)
-}
-
 async fn import_staged_warc(
     app: &AppState,
     path: &FsPath,
@@ -4389,35 +4378,9 @@ async fn import_staged_warc(
     collection: &str,
     tags: &[String],
 ) -> Result<localwayback_ia::WarcReport, crate::upload::UploadFailure> {
-    let lower = filename.to_ascii_lowercase();
-    let gz_name = lower.ends_with(".warc.gz");
-    let plain_name = lower.ends_with(".warc");
-    if !gz_name && !plain_name {
-        return Err(crate::upload::UploadFailure::new(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            format!("{filename:?} is not a .warc or .warc.gz file"),
-        ));
-    }
-    let head = read_head(path, 8).await.map_err(|err| {
-        tracing::error!(error = %err, "could not read the staged WARC head");
-        crate::upload::UploadFailure::new(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "could not read the uploaded WARC",
-        )
+    localwayback_ia::validate_warc_file(path, filename).map_err(|message| {
+        crate::upload::UploadFailure::new(StatusCode::UNPROCESSABLE_ENTITY, message)
     })?;
-    let gzip = head.starts_with(&[0x1f, 0x8b]);
-    if gz_name && !gzip {
-        return Err(crate::upload::UploadFailure::new(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "the filename ends in .warc.gz but the file is not gzip-compressed",
-        ));
-    }
-    if !gzip && !head.starts_with(b"WARC/") {
-        return Err(crate::upload::UploadFailure::new(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "the file does not start with a WARC/ record header",
-        ));
-    }
     let service = IaService::from_ingest(app.ingest.clone()).map_err(|err| {
         tracing::error!(error = %err, "could not build the IA service for WARC import");
         crate::upload::UploadFailure::new(

@@ -23,6 +23,7 @@ localwayback-auth = { path = "../auth" }
 localwayback-git = { path = "../git" }
 localwayback-export = { path = "../export" }
 localwayback-ingest = { path = "../ingest" }
+localwayback-ia = { path = "../ia" }
 localwayback-preview = { path = "../preview" }
 localwayback-storage = { path = "../storage" }
 localwayback-torrent = { path = "../torrent" }
