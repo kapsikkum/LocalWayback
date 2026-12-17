@@ -39,6 +39,8 @@ pub struct ItemView {
     pub verified_label: String,
     pub source_ref: Option<String>,
     pub pinned: bool,
+    /// Cached listing thumbnail URL; templates fall back to `media_icon`.
+    pub thumb: Option<String>,
 }
 
 impl ItemView {
@@ -71,6 +73,7 @@ impl ItemView {
             verified_label,
             source_ref: item.source_ref.clone(),
             pinned: *item.pinned,
+            thumb: None,
         }
     }
 }

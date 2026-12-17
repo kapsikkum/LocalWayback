@@ -43,6 +43,7 @@ url.workspace = true
 blake3.workspace = true
 hex.workspace = true
 http-body-util = "0.1"
+image = { version = "0.25", default-features = false, features = ["png"] }
 localwayback-testing = { path = "../testing" }
 sha2.workspace = true
 sqlx.workspace = true

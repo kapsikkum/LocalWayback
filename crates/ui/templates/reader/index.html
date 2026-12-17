@@ -55,7 +55,7 @@
   <div class="grid-cards">
     {% for item in recent %}
     <a class="card-item o-{{ item.origin }}" href="/items/{{ item.id }}">
-      <div class="thumb-box md"><svg class="thumb"><use href="#{{ item.media_icon }}"/></svg></div>
+      <div class="thumb-box md">{% match item.thumb %}{% when Some with (thumb) %}<img class="thumb" src="{{ thumb }}" alt="" loading="lazy">{% when None %}<svg class="thumb" aria-hidden="true"><use href="#{{ item.media_icon }}"/></svg>{% endmatch %}</div>
       <div><h3>{{ item.title }}</h3><div class="meta">{{ item.media_label }} · {{ item.mime }} · {{ item.size }} · added {{ item.added }}</div></div>
       <div class="foot"><span class="origin o-{{ item.origin }}">{{ item.origin_label }}</span><span class="status s-{{ item.verified_css }}">{{ item.verified_label }}</span></div>
     </a>

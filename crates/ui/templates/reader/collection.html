@@ -65,7 +65,7 @@
       {% else %}
       {% for item in detail.items %}
       <article class="result o-{{ item.origin }} tabbed">
-        <span class="thumb-box sm"><svg class="thumb" aria-hidden="true"><use href="#{{ item.media_icon }}"/></svg></span>
+        <span class="thumb-box sm">{% match item.thumb %}{% when Some with (thumb) %}<img class="thumb" src="{{ thumb }}" alt="" loading="lazy">{% when None %}<svg class="thumb" aria-hidden="true"><use href="#{{ item.media_icon }}"/></svg>{% endmatch %}</span>
         <div>
           <h3><a href="/items/{{ item.id }}">{{ item.title }}</a></h3>
           {% match item.source_ref %}{% when Some with (source) %}<div class="where">{{ source }}</div>{% when None %}{% endmatch %}
