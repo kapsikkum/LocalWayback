@@ -240,9 +240,38 @@ pub async fn pause_kind(state: &AdminState, kind: &str) -> Result<JobKindAction>
     set_kind_concurrency(state, kind, 0).await
 }
 
-/// Resume a kind by setting concurrency back to one.
+/// Resume a kind by restoring the concurrency it had before it was paused.
+/// The previous value is read from the latest `job.pause_kind` audit row and
+/// falls back to one when no earlier value is recorded.
 pub async fn resume_kind(state: &AdminState, kind: &str) -> Result<JobKindAction> {
-    set_kind_concurrency(state, kind, 1).await
+    state.ensure_enabled()?;
+    let current = queries::job_kind_state(&state.pool, kind).await?;
+    let target = match current.as_ref().map(|value| value.concurrency) {
+        Some(concurrency) if concurrency > 0 => concurrency,
+        _ => {
+            let mut restored = 1;
+            for entry in audit::for_target(&state.pool, "job_kind", kind).await? {
+                if entry.action != "job.pause_kind" {
+                    continue;
+                }
+                let Some(detail) = entry
+                    .detail_json
+                    .as_deref()
+                    .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
+                else {
+                    continue;
+                };
+                if let Some(from) = detail.get("from").and_then(serde_json::Value::as_i64)
+                    && from > 0
+                {
+                    restored = from;
+                    break;
+                }
+            }
+            restored
+        }
+    };
+    set_kind_concurrency(state, kind, target).await
 }
 
 /// Enqueue a scrub. `sample_pct` is clamped to 0..=100.

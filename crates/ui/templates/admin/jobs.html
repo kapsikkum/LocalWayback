@@ -39,7 +39,7 @@
 </section>
 
 <section class="panel" aria-labelledby="h-kinds">
-<div class="panel-h"><h2 id="h-kinds"><svg class="i"><use href="#i-pause"/></svg>Kind controls</h2><span class="t-xs t-3">pause sets concurrency to zero; resume sets it to one</span></div>
+<div class="panel-h"><h2 id="h-kinds"><svg class="i"><use href="#i-pause"/></svg>Kind controls</h2><span class="t-xs t-3">pause sets concurrency to zero; resume restores the previous concurrency</span></div>
 <div class="panel-b stack-sm">
 {% for k in kinds %}
 <div class="spread list-row"><span class="mono">{{ k }}</span><span class="row"><form method="post" action="/admin/jobs/kinds/{{ k }}/pause"><input type="hidden" name="next" value="/jobs"><button class="btn btn-sm" type="submit">Pause</button></form><form method="post" action="/admin/jobs/kinds/{{ k }}/resume"><input type="hidden" name="next" value="/jobs"><button class="btn btn-sm" type="submit">Resume</button></form></span></div>
