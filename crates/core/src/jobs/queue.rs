@@ -14,7 +14,7 @@ use crate::jobs::JobRecord;
 
 const JOB_COLUMNS: &str = "id, kind, payload_json, status, priority, attempts,
      max_attempts, run_after, in_flight_until, locked_by, locked_at, progress_json,
-     last_error, parent_job_id, created_at, updated_at";
+     last_error, parent_job_id, dedupe_key, created_at, updated_at";
 
 /// Queue handle. `owner` identifies this process/worker in `locked_by`.
 pub struct JobQueue {
@@ -59,6 +59,44 @@ impl JobQueue {
         max_attempts: i64,
         parent_job_id: Option<&str>,
     ) -> Result<String> {
+        Ok(self
+            .enqueue_inner(
+                kind,
+                payload,
+                priority,
+                run_after,
+                max_attempts,
+                parent_job_id,
+                None,
+            )
+            .await?
+            .0)
+    }
+
+    /// Enqueue with an exact dedupe key. If an active (`queued`/`running`) job
+    /// already owns the key, returns that job id with `false`.
+    pub async fn enqueue_deduped(
+        &self,
+        kind: &str,
+        payload: &Value,
+        priority: i64,
+        dedupe_key: &str,
+    ) -> Result<(String, bool)> {
+        self.enqueue_inner(kind, payload, priority, now_ms(), 5, None, Some(dedupe_key))
+            .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn enqueue_inner(
+        &self,
+        kind: &str,
+        payload: &Value,
+        priority: i64,
+        run_after: i64,
+        max_attempts: i64,
+        parent_job_id: Option<&str>,
+        dedupe_key: Option<&str>,
+    ) -> Result<(String, bool)> {
         if kind.trim().is_empty() {
             return Err(CoreError::InvalidInput(
                 "job kind must not be empty".to_string(),
@@ -72,11 +110,12 @@ impl JobQueue {
         let payload_json = serde_json::to_string(payload)?;
         let id = new_id();
         let now = now_ms();
-        crate::db::query(
+        let result = crate::db::query(
             "INSERT INTO jobs
                  (id, kind, payload_json, status, priority, attempts, max_attempts,
-                  run_after, progress_json, last_error, parent_job_id, created_at, updated_at)
-             VALUES (?, ?, ?, 'queued', ?, 0, ?, ?, NULL, NULL, ?, ?, ?)",
+                  run_after, progress_json, last_error, parent_job_id, dedupe_key,
+                  created_at, updated_at)
+             VALUES (?, ?, ?, 'queued', ?, 0, ?, ?, NULL, NULL, ?, ?, ?, ?)",
         )
         .bind(&id)
         .bind(kind)
@@ -85,11 +124,29 @@ impl JobQueue {
         .bind(max_attempts)
         .bind(run_after)
         .bind(parent_job_id)
+        .bind(dedupe_key)
         .bind(now)
         .bind(now)
         .execute(&self.pool)
-        .await?;
-        Ok(id)
+        .await;
+        match result {
+            Ok(_) => Ok((id, true)),
+            Err(err) => {
+                if let Some(key) = dedupe_key
+                    && let Some(existing) = crate::db::query_scalar::<String>(
+                        "SELECT id FROM jobs
+                         WHERE dedupe_key = ? AND status IN ('queued', 'running')
+                         LIMIT 1",
+                    )
+                    .bind(key)
+                    .fetch_optional(&self.pool)
+                    .await?
+                {
+                    return Ok((existing, false));
+                }
+                Err(err.into())
+            }
+        }
     }
 
     pub async fn get(&self, id: &str) -> Result<Option<JobRecord>> {
@@ -459,6 +516,19 @@ impl JobEnqueuer for JobQueue {
     async fn enqueue_job(&self, kind: &str, payload: &Value, priority: i64) -> Result<String> {
         self.enqueue(kind, payload, priority).await
     }
+
+    async fn enqueue_job_deduped(
+        &self,
+        kind: &str,
+        payload: &Value,
+        priority: i64,
+        dedupe_key: &str,
+    ) -> Result<String> {
+        Ok(self
+            .enqueue_deduped(kind, payload, priority, dedupe_key)
+            .await?
+            .0)
+    }
 }
 
 #[cfg(test)]
@@ -507,6 +577,33 @@ mod tests {
         queue.succeed(&id).await.expect("succeed");
         let status = queue.get(&id).await.expect("get").expect("row");
         assert_eq!(status.status, "succeeded");
+    }
+
+    #[tokio::test]
+    async fn dedupe_key_collapses_active_jobs_and_frees_on_success() {
+        let (_dir, queue) = queue().await;
+        let (first, inserted) = queue
+            .enqueue_deduped("demo", &serde_json::json!({"n": 1}), 0, "listing:one")
+            .await
+            .expect("enqueue");
+        assert!(inserted);
+        let (duplicate, inserted_again) = queue
+            .enqueue_deduped("demo", &serde_json::json!({"n": 2}), 0, "listing:one")
+            .await
+            .expect("duplicate");
+        assert_eq!(duplicate, first);
+        assert!(!inserted_again);
+        assert_eq!(queue.list(10).await.expect("list").len(), 1);
+
+        let job = queue.claim("demo", 1).await.expect("claim").expect("job");
+        assert_eq!(job.id, first);
+        queue.succeed(&first).await.expect("succeed");
+        let (next, inserted_after_success) = queue
+            .enqueue_deduped("demo", &serde_json::json!({"n": 3}), 0, "listing:one")
+            .await
+            .expect("next");
+        assert_ne!(next, first);
+        assert!(inserted_after_success);
     }
 
     #[tokio::test]

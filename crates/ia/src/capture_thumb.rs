@@ -7,6 +7,7 @@
 //! `web_captures.thumb_blob_hash`.
 
 use std::collections::HashSet;
+use std::time::Duration;
 
 use localwayback_core::jobs::JobEnqueuer;
 use localwayback_preview::{BlobReader, Kind, PreviewError, PreviewRequest, PreviewService};
@@ -23,6 +24,10 @@ use crate::repo::{self, CaptureRecord};
 
 /// Upper bound for reading one HTML or image payload into memory for a thumb.
 const MAX_CAPTURE_THUMB_BYTES: u64 = 16 * 1024 * 1024;
+/// Only the head of an HTML document is scanned for title/image hints.
+const MAX_HINT_BYTES: usize = 256 * 1024;
+/// Wall-clock budget for the blocking HTML hint parser.
+const PARSE_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// Parsed HTML hints used to choose a thumbnail resource.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -41,6 +46,14 @@ pub struct ThumbOutcome {
     pub thumb_blob_hash: Option<String>,
     #[serde(skip)]
     pub updated: bool,
+}
+
+/// One backfill page result.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct BackfillReport {
+    pub scanned: usize,
+    pub updated: usize,
+    pub last_cursor: Option<String>,
 }
 
 /// Public URL of a capture's cached thumbnail, when it has one.
@@ -76,6 +89,19 @@ pub fn is_html_mime(mime: Option<&str>) -> bool {
     matches!(essence.as_str(), "text/html" | "application/xhtml+xml")
 }
 
+/// True when a MIME type is an image format the thumbnail previewer accepts.
+pub fn is_image_mime(mime: Option<&str>) -> bool {
+    let Some(mime) = mime else {
+        return false;
+    };
+    mime.split(';')
+        .next()
+        .unwrap_or(mime)
+        .trim()
+        .to_ascii_lowercase()
+        .starts_with("image/")
+}
+
 /// True when a capture looks like an HTML document by MIME or URL suffix.
 pub fn looks_like_html(mime: Option<&str>, url: &str) -> bool {
     if is_html_mime(mime) {
@@ -91,19 +117,26 @@ pub fn looks_like_html(mime: Option<&str>, url: &str) -> bool {
 }
 
 /// Enqueue a capture thumbnail job after an HTML capture payload is stored.
+/// Does nothing when previews are disabled or another active job owns the
+/// capture's dedupe key.
 pub async fn maybe_enqueue_capture_thumb(
     enqueuer: Option<&dyn JobEnqueuer>,
     capture_id: &str,
     mime: Option<&str>,
+    previews_enabled: bool,
 ) {
-    if !is_html_mime(mime) {
+    if !previews_enabled || !is_html_mime(mime) {
         return;
     }
     let Some(enqueuer) = enqueuer else {
         return;
     };
     let payload = serde_json::json!({ "capture_id": capture_id });
-    if let Err(err) = enqueuer.enqueue_job(CAPTURE_THUMB, &payload, 15).await {
+    let dedupe_key = format!("capture_thumb:{capture_id}");
+    if let Err(err) = enqueuer
+        .enqueue_job_deduped(CAPTURE_THUMB, &payload, 15, &dedupe_key)
+        .await
+    {
         warn!(
             capture = %capture_id,
             error = %err,
@@ -112,16 +145,143 @@ pub async fn maybe_enqueue_capture_thumb(
     }
 }
 
+/// Re-try pages from one WARC or crawl run after its image resources are all
+/// indexed.
+pub async fn requeue_html_captures_for_source_ref(
+    pool: &AnyPool,
+    enqueuer: Option<&dyn JobEnqueuer>,
+    source_ref: &str,
+    previews_enabled: bool,
+    limit: i64,
+) -> Result<usize> {
+    if !previews_enabled {
+        return Ok(0);
+    }
+    let Some(enqueuer) = enqueuer else {
+        return Ok(0);
+    };
+    let rows = repo::html_captures_missing_thumb_by_source_ref(pool, source_ref, limit).await?;
+    let mut enqueued = 0usize;
+    for row in rows {
+        repo::clear_capture_thumb_checked(pool, &row.id).await?;
+        maybe_enqueue_capture_thumb(
+            Some(enqueuer),
+            &row.id,
+            row.mime.as_deref().or(Some("text/html")),
+            true,
+        )
+        .await;
+        enqueued += 1;
+    }
+    Ok(enqueued)
+}
+
+/// Re-try HTML pages on the same host when an image capture is indexed.
+pub async fn requeue_html_captures_for_host(
+    pool: &AnyPool,
+    enqueuer: Option<&dyn JobEnqueuer>,
+    url: &str,
+    previews_enabled: bool,
+    limit: i64,
+) -> Result<usize> {
+    if !previews_enabled {
+        return Ok(0);
+    }
+    let Some(enqueuer) = enqueuer else {
+        return Ok(0);
+    };
+    let Some(prefix) = host_url_key_prefix(url) else {
+        return Ok(0);
+    };
+    let rows = repo::html_captures_missing_thumb_by_url_prefix(pool, &prefix, limit).await?;
+    let mut enqueued = 0usize;
+    for row in rows {
+        repo::clear_capture_thumb_checked(pool, &row.id).await?;
+        maybe_enqueue_capture_thumb(
+            Some(enqueuer),
+            &row.id,
+            row.mime.as_deref().or(Some("text/html")),
+            true,
+        )
+        .await;
+        enqueued += 1;
+    }
+    Ok(enqueued)
+}
+
+fn host_url_key_prefix(url: &str) -> Option<String> {
+    let key = crate::canonical::url_key(url)?;
+    let end = key.find(')')?;
+    Some(key[..=end].to_string())
+}
+
+fn truncate_utf8(input: &str, max_bytes: usize) -> &str {
+    if input.len() <= max_bytes {
+        return input;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !input.is_char_boundary(end) {
+        end -= 1;
+    }
+    &input[..end]
+}
+
+fn charset_from_content_type(content_type: &str) -> Option<String> {
+    let lower = content_type.to_ascii_lowercase();
+    let idx = lower.find("charset=")?;
+    let rest = content_type[idx + "charset=".len()..].trim_start_matches([' ', '\t', '"', '\'']);
+    let label: String = rest
+        .chars()
+        .take_while(|ch| !ch.is_ascii_whitespace() && !matches!(*ch, ';' | '"' | '\'' | '>'))
+        .collect();
+    (!label.is_empty()).then_some(label)
+}
+
+fn charset_label(content_type: Option<&str>, bytes: &[u8]) -> Option<String> {
+    if let Some(label) = content_type.and_then(charset_from_content_type) {
+        return Some(label);
+    }
+    let head = String::from_utf8_lossy(&bytes[..bytes.len().min(4096)]);
+    let lower = head.to_ascii_lowercase();
+    let idx = lower.find("charset")?;
+    let rest = head[idx + "charset".len()..].trim_start_matches([' ', '\t']);
+    let rest = rest.strip_prefix('=')?;
+    let rest = rest.trim_start_matches([' ', '\t', '"', '\'']);
+    let label: String = rest
+        .chars()
+        .take_while(|ch| !ch.is_ascii_whitespace() && !matches!(*ch, ';' | '"' | '\'' | '>' | '/'))
+        .collect();
+    (!label.is_empty()).then_some(label)
+}
+
+/// Decode the first 256 KiB of an HTML body using its declared charset, with
+/// UTF-8 lossy as the fallback.
+fn decode_html_prefix(bytes: &[u8], content_type: Option<&str>) -> String {
+    let slice = &bytes[..bytes.len().min(MAX_HINT_BYTES)];
+    if let Some(label) = charset_label(content_type, slice)
+        && let Some(encoding) = encoding_rs::Encoding::for_label(label.as_bytes())
+    {
+        return encoding.decode_without_bom_handling(slice).0.into_owned();
+    }
+    String::from_utf8_lossy(slice).into_owned()
+}
+
 /// Parse `<title>`, Open Graph/Twitter image metadata, the first reasonably
 /// large `<img>` and a favicon `<link>` from an HTML document.
 ///
-/// The parser is deliberately small: it scans tags and quoted attributes only,
-/// so malformed pages do not fail the job and no external parser is needed.
+/// Only the first 256 KiB are inspected, tag/entity scanning is linear, and
+/// malformed pages do not fail the job.
 pub fn parse_html_hints(html: &str) -> HtmlHints {
+    let html = truncate_utf8(html, MAX_HINT_BYTES);
     let lower = html.to_ascii_lowercase();
     let mut hints = HtmlHints::default();
     let bytes = lower.as_bytes();
     let mut index = 0usize;
+    // Compute the first closing title tag once; repeated `<title>` tags must
+    // not re-scan the rest of the document.
+    let title_close = lower
+        .find("</title")
+        .and_then(|pos| lower[pos..].find('>').map(|gt| (pos, pos + gt + 1)));
 
     while index < bytes.len() {
         let Some(rel) = lower[index..].find('<') else {
@@ -153,13 +313,12 @@ pub fn parse_html_hints(html: &str) -> HtmlHints {
         }
         if name == "title" {
             if hints.title.is_none()
-                && let Some(close_rel) = lower[index..].find("</title")
+                && let Some((close, close_end)) = title_close
+                && close >= index
             {
-                let raw = &html[index..index + close_rel];
+                let raw = &html[index..close];
                 hints.title = clean_text(&decode_entities(raw));
-                if let Some(gt) = lower[index + close_rel..].find('>') {
-                    index = index + close_rel + gt + 1;
-                }
+                index = close_end;
             }
             continue;
         }
@@ -384,12 +543,61 @@ fn is_httpish_resource(raw: &str) -> bool {
 }
 
 fn clean_text(raw: &str) -> Option<String> {
-    let collapsed: String = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    let cleaned: String = raw.chars().filter(|ch| !ch.is_control()).collect();
+    let collapsed: String = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
     let trimmed = collapsed.trim();
     if trimmed.is_empty() {
         return None;
     }
     Some(trimmed.chars().take(512).collect())
+}
+
+/// Decode an HTML character reference. The outer `None` means unrecognised
+/// (keep the literal `&`); `Some(None)` means a NUL reference that contributes
+/// nothing.
+fn decode_entity(entity: &str) -> Option<Option<char>> {
+    match entity {
+        "amp" => Some(Some('&')),
+        "lt" => Some(Some('<')),
+        "gt" => Some(Some('>')),
+        "quot" => Some(Some('"')),
+        "apos" => Some(Some('\'')),
+        "nbsp" => Some(Some(' ')),
+        _ => {
+            if let Some(hex) = entity
+                .strip_prefix("#x")
+                .or_else(|| entity.strip_prefix("#X"))
+            {
+                if hex.is_empty()
+                    || hex.len() > 8
+                    || !hex.bytes().all(|byte| byte.is_ascii_hexdigit())
+                {
+                    return None;
+                }
+                let value = u32::from_str_radix(hex, 16).ok()?;
+                if value == 0 {
+                    return Some(None);
+                }
+                let ch = char::from_u32(value)?;
+                return Some(Some(ch));
+            }
+            if let Some(dec) = entity.strip_prefix('#') {
+                if dec.is_empty()
+                    || dec.len() > 10
+                    || !dec.bytes().all(|byte| byte.is_ascii_digit())
+                {
+                    return None;
+                }
+                let value = dec.parse::<u32>().ok()?;
+                if value == 0 {
+                    return Some(None);
+                }
+                let ch = char::from_u32(value)?;
+                return Some(Some(ch));
+            }
+            None
+        }
+    }
 }
 
 fn decode_entities(raw: &str) -> String {
@@ -398,32 +606,31 @@ fn decode_entities(raw: &str) -> String {
     while let Some(idx) = rest.find('&') {
         out.push_str(&rest[..idx]);
         let tail = &rest[idx..];
-        let Some(end) = tail.find(';').filter(|end| *end <= 10) else {
+        let bytes = tail.as_bytes();
+        // Search for ';' only within the next 12 bytes (bounded entity length).
+        let scan_end = bytes.len().min(13);
+        let semi = bytes[1..scan_end]
+            .iter()
+            .position(|byte| *byte == b';')
+            .map(|pos| pos + 1);
+        let Some(end) = semi else {
             out.push('&');
             rest = &tail[1..];
             continue;
         };
         let entity = &tail[1..end];
-        let decoded = match entity {
-            "amp" => Some('&'),
-            "lt" => Some('<'),
-            "gt" => Some('>'),
-            "quot" => Some('"'),
-            "apos" => Some('\''),
-            "nbsp" => Some(' '),
-            _ => entity
-                .strip_prefix("#x")
-                .or_else(|| entity.strip_prefix("#X"))
-                .and_then(|hex| u32::from_str_radix(hex, 16).ok())
-                .or_else(|| entity.strip_prefix('#').and_then(|dec| dec.parse().ok()))
-                .and_then(char::from_u32),
-        };
-        if let Some(ch) = decoded {
-            out.push(ch);
-            rest = &tail[end + 1..];
-        } else {
-            out.push('&');
-            rest = &tail[1..];
+        match decode_entity(entity) {
+            Some(Some(ch)) => {
+                out.push(ch);
+                rest = &tail[end + 1..];
+            }
+            Some(None) => {
+                rest = &tail[end + 1..];
+            }
+            None => {
+                out.push('&');
+                rest = &tail[1..];
+            }
         }
     }
     out.push_str(rest);
@@ -450,6 +657,7 @@ pub async fn process_capture_thumb(
         });
     }
     if !*capture.payload_present && capture.warc_blob_hash.is_none() {
+        repo::mark_capture_thumb_checked(pool, capture_id).await?;
         return Ok(ThumbOutcome::default());
     }
 
@@ -457,9 +665,11 @@ pub async fn process_capture_thumb(
         .config()
         .max_input_bytes
         .min(MAX_CAPTURE_THUMB_BYTES);
-    let html_payload = match replay::load_payload(router, pool, &capture, max_bytes).await {
+    let mut loader = replay::PayloadLoader::new(router, pool, max_bytes);
+    let html_payload = match loader.load(&capture).await {
         Ok(payload) => payload,
         Err(IaError::NoPayload(_) | IaError::PayloadTooLarge(_)) => {
+            repo::mark_capture_thumb_checked(pool, capture_id).await?;
             return Ok(ThumbOutcome::default());
         }
         Err(err) => return Err(err),
@@ -469,11 +679,31 @@ pub async fn process_capture_thumb(
         .clone()
         .or_else(|| capture.mime.clone());
     if !looks_like_html(content_type.as_deref(), &capture.original_url) {
+        repo::mark_capture_thumb_checked(pool, capture_id).await?;
         return Ok(ThumbOutcome::default());
     }
 
-    let html = String::from_utf8_lossy(&html_payload.body);
-    let hints = parse_html_hints(&html);
+    let body = html_payload.body;
+    let hint_content_type = content_type.clone();
+    let hints = match tokio::time::timeout(
+        PARSE_TIMEOUT,
+        tokio::task::spawn_blocking(move || {
+            let html = decode_html_prefix(&body, hint_content_type.as_deref());
+            parse_html_hints(&html)
+        }),
+    )
+    .await
+    {
+        Ok(Ok(hints)) => hints,
+        Ok(Err(err)) => {
+            warn!(capture = %capture_id, error = %err, "capture hint parser panicked");
+            HtmlHints::default()
+        }
+        Err(_) => {
+            warn!(capture = %capture_id, "capture hint parser timed out");
+            HtmlHints::default()
+        }
+    };
     let title = hints.title.clone();
     if let Some(title) = title.as_deref() {
         repo::set_capture_thumbnail(pool, capture_id, Some(title), None).await?;
@@ -488,7 +718,7 @@ pub async fn process_capture_thumb(
         if !*resource.payload_present && resource.warc_blob_hash.is_none() {
             continue;
         }
-        let image_payload = match replay::load_payload(router, pool, &resource, max_bytes).await {
+        let image_payload = match loader.load(&resource).await {
             Ok(payload) => payload,
             Err(_) => continue,
         };
@@ -538,6 +768,7 @@ pub async fn process_capture_thumb(
             continue;
         }
         repo::set_capture_thumbnail(pool, capture_id, title.as_deref(), Some(&hash)).await?;
+        repo::mark_capture_thumb_checked(pool, capture_id).await?;
         return Ok(ThumbOutcome {
             title,
             thumb_blob_hash: Some(hash),
@@ -548,6 +779,7 @@ pub async fn process_capture_thumb(
     if let Some(title) = title.as_deref() {
         repo::set_capture_thumbnail(pool, capture_id, Some(title), None).await?;
     }
+    repo::mark_capture_thumb_checked(pool, capture_id).await?;
     Ok(ThumbOutcome {
         title,
         thumb_blob_hash: None,
@@ -555,14 +787,18 @@ pub async fn process_capture_thumb(
     })
 }
 
-/// Backfill helper for existing HTML captures that still lack a thumbnail.
-pub async fn backfill_capture_thumbs(
+/// Backfill one page of untried HTML captures, ordered by capture id.
+pub async fn backfill_capture_thumbs_page(
     previews: &PreviewService,
     router: &StorageRouter,
     pool: &AnyPool,
+    after: Option<&str>,
     limit: i64,
-) -> Result<usize> {
-    let rows = repo::list_thumb_candidates(pool, limit).await?;
+) -> Result<BackfillReport> {
+    let limit = limit.clamp(1, 500);
+    let rows = repo::list_thumb_candidates(pool, after, limit).await?;
+    let scanned = rows.len();
+    let last_cursor = rows.last().map(|row| row.id.clone());
     let mut updated = 0usize;
     for row in rows {
         match process_capture_thumb(previews, router, pool, &row.id).await {
@@ -573,7 +809,25 @@ pub async fn backfill_capture_thumbs(
             }
         }
     }
-    Ok(updated)
+    Ok(BackfillReport {
+        scanned,
+        updated,
+        last_cursor,
+    })
+}
+
+/// Backfill helper for existing HTML captures that still lack a thumbnail.
+pub async fn backfill_capture_thumbs(
+    previews: &PreviewService,
+    router: &StorageRouter,
+    pool: &AnyPool,
+    limit: i64,
+) -> Result<usize> {
+    Ok(
+        backfill_capture_thumbs_page(previews, router, pool, None, limit)
+            .await?
+            .updated,
+    )
 }
 
 async fn find_resource_capture(
@@ -689,6 +943,7 @@ fn url_filename(url: &str, extension: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Instant;
 
     #[test]
     fn parses_title_and_candidate_priority() {
@@ -757,5 +1012,63 @@ mod tests {
             normalize_image_mime("image/jpeg; charset=binary"),
             Some(("image/jpeg", "jpg"))
         );
+    }
+
+    #[test]
+    fn repeated_title_tags_stay_linear() {
+        let mut html = "<title>".repeat(20_000);
+        html.push_str("body");
+        let started = Instant::now();
+        let hints = parse_html_hints(&html);
+        assert!(hints.title.is_none());
+        assert!(
+            started.elapsed() < Duration::from_millis(500),
+            "pathological repeated <title> took {:?}",
+            started.elapsed()
+        );
+    }
+
+    #[test]
+    fn entity_flood_and_nul_entity() {
+        let mut html = String::from("<title>");
+        html.push_str(&"&".repeat(50_000));
+        html.push_str("</title>");
+        let started = Instant::now();
+        let hints = parse_html_hints(&html);
+        assert!(
+            started.elapsed() < Duration::from_millis(500),
+            "ampersand flood took {:?}",
+            started.elapsed()
+        );
+        assert!(hints.title.is_some());
+
+        assert!(parse_html_hints("<title>&#0;</title>").title.is_none());
+        assert_eq!(
+            parse_html_hints("<title>a\u{0}b&#1;c</title>")
+                .title
+                .as_deref(),
+            Some("abc")
+        );
+    }
+
+    #[test]
+    fn only_first_256k_is_scanned() {
+        let mut html = String::from("<html><head>");
+        html.push_str(&" ".repeat(MAX_HINT_BYTES + 1024));
+        html.push_str("<title>too late</title><meta property=\"og:image\" content=\"/x.png\">");
+        let hints = parse_html_hints(&html);
+        assert!(hints.title.is_none());
+        assert!(hints.og_image.is_none());
+    }
+
+    #[test]
+    fn decodes_title_using_page_charset() {
+        let mut bytes = b"<html><head><meta charset=\"windows-1252\"><title>Caf".to_vec();
+        bytes.push(0xE9);
+        bytes.extend_from_slice(b"</title></head></html>");
+        let html = decode_html_prefix(&bytes, Some("text/html; charset=windows-1252"));
+        assert_eq!(parse_html_hints(&html).title.as_deref(), Some("Café"));
+        let html = decode_html_prefix(&bytes, None);
+        assert_eq!(parse_html_hints(&html).title.as_deref(), Some("Café"));
     }
 }

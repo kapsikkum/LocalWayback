@@ -248,11 +248,13 @@ min_level = "warn"
 timeout_ms = 5000
 max_attempts = 3
 [retention]
-# Bounded cleanup of completed jobs and audit history. Failed and dead jobs are
-# retained until an operator retries or cancels them. The worker role runs it
-# on the node holding the scheduler lock.
+# Bounded cleanup of completed jobs and audit history. Completed jobs use
+# job_days; failed and dead jobs use the longer failed_job_days so operators
+# can inspect or retry them. The worker role runs it on the node holding the
+# scheduler lock.
 enabled = true
 job_days = 30
+failed_job_days = 90
 audit_days = 180
 batch_size = 5000
 sweep_interval_hours = 6

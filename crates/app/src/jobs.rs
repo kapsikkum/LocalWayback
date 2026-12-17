@@ -196,10 +196,24 @@ impl JobHandler for PreviewRenderHandler {
                 error: err.to_string(),
                 after: None,
             },
-            Err(err) => JobOutcome::Fail {
-                error: err.to_string(),
-            },
+            Err(err) => {
+                mark_failed_kinds(
+                    &self.previews,
+                    &blob_hash,
+                    &candidates(payload.kind.as_deref()),
+                )
+                .await;
+                JobOutcome::Fail {
+                    error: err.to_string(),
+                }
+            }
         }
+    }
+}
+
+async fn mark_failed_kinds(previews: &PreviewService, blob_hash: &str, kinds: &[Kind]) {
+    for kind in kinds {
+        previews.mark_failed(blob_hash, *kind).await;
     }
 }
 

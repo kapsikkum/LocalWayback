@@ -25,7 +25,7 @@ use localwayback_core::db::DbBool;
 
 const JOB_COLUMNS: &str = "id, kind, payload_json, status, priority, attempts,
      max_attempts, run_after, in_flight_until, locked_by, locked_at, progress_json,
-     last_error, parent_job_id, created_at, updated_at";
+     last_error, parent_job_id, dedupe_key, created_at, updated_at";
 
 // ------------------------------------------------------------------ cursors
 

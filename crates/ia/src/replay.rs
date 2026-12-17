@@ -10,12 +10,13 @@
 //!
 //! All three converge on [`parse_http_response`].
 
+use std::collections::HashMap;
 use std::io::Read;
 
 use bytes::Bytes;
 use futures::{Stream, StreamExt};
 use localwayback_core::repos::blobs;
-use localwayback_storage::StorageRouter;
+use localwayback_storage::{ByteRange, StorageRouter};
 use percent_encoding::{AsciiSet, CONTROLS, utf8_percent_encode};
 use tokio::io::AsyncReadExt;
 use url::Url;
@@ -426,6 +427,106 @@ pub async fn load_payload(
         return Err(IaError::PayloadTooLarge(capture.id.clone()));
     }
     Ok(payload)
+}
+
+/// Multi-capture payload loader that caches whole WARC containers per blob
+/// hash and ranges plain WARC records directly where the offset allows. One
+/// thumbnail job may inspect an HTML page and several image candidates in the
+/// same WARC; this avoids re-reading the container for each candidate.
+pub struct PayloadLoader<'a> {
+    router: &'a StorageRouter,
+    pool: &'a sqlx::AnyPool,
+    max_bytes: u64,
+    containers: HashMap<String, Vec<u8>>,
+}
+
+impl<'a> PayloadLoader<'a> {
+    pub fn new(router: &'a StorageRouter, pool: &'a sqlx::AnyPool, max_bytes: u64) -> Self {
+        Self {
+            router,
+            pool,
+            max_bytes,
+            containers: HashMap::new(),
+        }
+    }
+
+    pub async fn load(&mut self, capture: &CaptureRecord) -> Result<ReplayPayload> {
+        if let (Some(blob_hash), Some(offset), Some(length)) = (
+            capture.warc_blob_hash.as_deref(),
+            capture.warc_offset,
+            capture.warc_length,
+        ) {
+            let blob = blobs::get(self.pool, blob_hash)
+                .await?
+                .ok_or_else(|| IaError::NoPayload(capture.id.clone()))?;
+            let size = u64::try_from(blob.size_bytes).unwrap_or(u64::MAX);
+            if size > MAX_WARC_CONTAINER_BYTES {
+                return Err(IaError::PayloadTooLarge(capture.id.clone()));
+            }
+            let length_u64 = u64::try_from(length).unwrap_or(u64::MAX);
+            if offset >= 0 {
+                let start = offset as u64;
+                let end = start
+                    .saturating_add(length_u64)
+                    .saturating_add(MAX_WARC_HEADER_BYTES as u64)
+                    .min(size);
+                if let Ok(range) = ByteRange::new(start, end)
+                    && let Ok(mut reader) = self.router.get(blob_hash, Some(range)).await
+                {
+                    let mut window = Vec::new();
+                    if reader.read_to_end(&mut window).await.is_ok()
+                        && (window.starts_with(b"WARC/") || window.starts_with(b"HTTP/"))
+                        && let Ok(record) = extract_warc_record(&window, 0, length_u64)
+                    {
+                        let mut payload = parse_http_response(&record);
+                        payload.from_warc = true;
+                        if payload.body.len() as u64 > self.max_bytes {
+                            return Err(IaError::PayloadTooLarge(capture.id.clone()));
+                        }
+                        return Ok(payload);
+                    }
+                }
+            }
+            if !self.containers.contains_key(blob_hash) {
+                let mut reader = self.router.get(blob_hash, None).await?;
+                let mut container = Vec::new();
+                reader.read_to_end(&mut container).await?;
+                self.containers.insert(blob_hash.to_string(), container);
+            }
+            let container = self
+                .containers
+                .get(blob_hash)
+                .ok_or_else(|| IaError::NoPayload(capture.id.clone()))?;
+            let record = extract_warc_record(container, offset as u64, length_u64)?;
+            let mut payload = parse_http_response(&record);
+            payload.from_warc = true;
+            if payload.body.len() as u64 > self.max_bytes {
+                return Err(IaError::PayloadTooLarge(capture.id.clone()));
+            }
+            return Ok(payload);
+        }
+
+        let Some(blob_hash) = capture.payload_blob_hash.as_deref() else {
+            return Err(IaError::NoPayload(capture.id.clone()));
+        };
+        let blob = blobs::get(self.pool, blob_hash)
+            .await?
+            .ok_or_else(|| IaError::NoPayload(capture.id.clone()))?;
+        if u64::try_from(blob.size_bytes).unwrap_or(u64::MAX) > self.max_bytes {
+            return Err(IaError::PayloadTooLarge(capture.id.clone()));
+        }
+        let mut reader = self.router.get(blob_hash, None).await?;
+        let mut bytes = Vec::new();
+        reader.read_to_end(&mut bytes).await?;
+        if bytes.len() as u64 > self.max_bytes {
+            return Err(IaError::PayloadTooLarge(capture.id.clone()));
+        }
+        let payload = parse_http_response(&bytes);
+        if payload.body.len() as u64 > self.max_bytes {
+            return Err(IaError::PayloadTooLarge(capture.id.clone()));
+        }
+        Ok(payload)
+    }
 }
 
 /// Read the HTTP block of a WARC record. `offset` points at the `WARC/1.1`

@@ -213,6 +213,10 @@ enum IaCommand {
     },
     /// Backfill titles and thumbnails for existing HTML captures.
     Thumbs {
+        /// Resume after this capture id cursor.
+        #[arg(long)]
+        after: Option<String>,
+        /// Page size, 1..=500.
         #[arg(long, default_value_t = 500)]
         limit: i64,
     },
@@ -674,7 +678,9 @@ async fn run() -> Result<()> {
                 )
                 .await
             }
-            IaCommand::Thumbs { limit } => ia_thumbs_cmd(cli.config.as_deref(), limit).await,
+            IaCommand::Thumbs { after, limit } => {
+                ia_thumbs_cmd(cli.config.as_deref(), after, limit).await
+            }
             IaCommand::Cdx {
                 pattern,
                 from,
@@ -975,6 +981,7 @@ async fn serve(
     ));
     register_git_jobs(&mut registry, git);
     let ia = IaService::from_ingest(ingest.clone()).map_err(|err| anyhow!("{err}"))?;
+    ia.set_previews_enabled(previews.is_some());
     register_ia_jobs(&mut registry, ia);
     let crawl = localwayback_crawl::CrawlService::new(
         pool.clone(),
@@ -2805,7 +2812,14 @@ async fn ia_item_cmd(
     Ok(())
 }
 
-async fn ia_thumbs_cmd(config_path: Option<&Path>, limit: i64) -> Result<()> {
+async fn ia_thumbs_cmd(
+    config_path: Option<&Path>,
+    after: Option<String>,
+    limit: i64,
+) -> Result<()> {
+    if !(1..=500).contains(&limit) {
+        bail!("--limit must be between 1 and 500");
+    }
     let config = load_config(config_path)?;
     prepare_dirs(&config)?;
     let pool = open_pool(&config).await?;
@@ -2815,10 +2829,23 @@ async fn ia_thumbs_cmd(config_path: Option<&Path>, limit: i64) -> Result<()> {
         .ok_or_else(|| {
             anyhow!("preview engine is disabled; enable [preview] to render thumbnails")
         })?;
-    let updated = localwayback_ia::backfill_capture_thumbs(&previews, &router, &pool, limit)
-        .await
-        .map_err(|err| anyhow!("{err}"))?;
-    println!("captures thumbnailed: {updated}");
+    let report = localwayback_ia::backfill_capture_thumbs_page(
+        &previews,
+        &router,
+        &pool,
+        after.as_deref(),
+        limit,
+    )
+    .await
+    .map_err(|err| anyhow!("{err}"))?;
+    println!(
+        "captures thumbnailed: {} (scanned {})",
+        report.updated, report.scanned
+    );
+    println!(
+        "last_cursor: {}",
+        report.last_cursor.as_deref().unwrap_or("-")
+    );
     Ok(())
 }
 

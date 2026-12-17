@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use async_trait::async_trait;
 use parking_lot::Mutex;
@@ -134,6 +135,7 @@ pub struct PreviewService {
     previewers: Vec<Arc<dyn Previewer>>,
     semaphore: Arc<Semaphore>,
     cache: Arc<Mutex<CacheState>>,
+    over_budget_warned: AtomicBool,
 }
 
 impl std::fmt::Debug for PreviewService {
@@ -170,6 +172,7 @@ impl PreviewService {
             config,
             previewers,
             cache,
+            over_budget_warned: AtomicBool::new(false),
         })
     }
 
@@ -209,6 +212,8 @@ impl PreviewService {
             .try_cached_all(&owned.blob_hash, previewer.kinds())
             .await?
         {
+            self.clear_failed_kinds(&owned.blob_hash, previewer.kinds())
+                .await;
             return Ok(records);
         }
 
@@ -219,6 +224,8 @@ impl PreviewService {
             .try_cached_all(&owned.blob_hash, previewer.kinds())
             .await?
         {
+            self.clear_failed_kinds(&owned.blob_hash, previewer.kinds())
+                .await;
             drop(permit);
             return Ok(records);
         }
@@ -234,6 +241,8 @@ impl PreviewService {
             Ok(Ok(records)) => {
                 if records.is_empty() {
                     self.drop_cached(&owned.blob_hash, previewer.kinds()).await;
+                    self.mark_failed_kinds(&owned.blob_hash, previewer.kinds())
+                        .await;
                     drop(permit);
                     return Err(PreviewError::Internal(format!(
                         "previewer `{id}` produced no records"
@@ -251,11 +260,17 @@ impl PreviewService {
                     .await
                 {
                     Ok(records) => {
+                        self.clear_failed_kinds(&owned.blob_hash, previewer.kinds())
+                            .await;
                         drop(permit);
                         Ok(records)
                     }
                     Err(err) => {
                         self.drop_cached(&owned.blob_hash, previewer.kinds()).await;
+                        if negative_cache_error(&err) {
+                            self.mark_failed_kinds(&owned.blob_hash, previewer.kinds())
+                                .await;
+                        }
                         drop(permit);
                         Err(err)
                     }
@@ -263,6 +278,10 @@ impl PreviewService {
             }
             Ok(Err(err)) => {
                 self.drop_cached(&owned.blob_hash, previewer.kinds()).await;
+                if negative_cache_error(&err) {
+                    self.mark_failed_kinds(&owned.blob_hash, previewer.kinds())
+                        .await;
+                }
                 drop(permit);
                 Err(err)
             }
@@ -275,6 +294,57 @@ impl PreviewService {
                 })
             }
         }
+    }
+
+    /// Whether a terminal render failure marker exists for this blob/kind.
+    /// Listing surfaces use this to avoid re-enqueueing a render every load.
+    pub async fn failed(&self, blob_hash: &str, kind: Kind) -> bool {
+        let Ok(hash) = normalize_hash(blob_hash) else {
+            return false;
+        };
+        tokio::fs::try_exists(self.failure_path(&hash, kind))
+            .await
+            .unwrap_or(false)
+    }
+
+    /// Record a terminal render failure for a blob/kind.
+    pub async fn mark_failed(&self, blob_hash: &str, kind: Kind) {
+        let Ok(hash) = normalize_hash(blob_hash) else {
+            return;
+        };
+        let path = self.failure_path(&hash, kind);
+        if let Some(parent) = path.parent() {
+            let _ = tokio::fs::create_dir_all(parent).await;
+        }
+        let _ = tokio::fs::write(path, b"failed").await;
+    }
+
+    /// Clear a failure marker, for example after an explicit retry succeeds.
+    pub async fn clear_failed(&self, blob_hash: &str, kind: Kind) {
+        let Ok(hash) = normalize_hash(blob_hash) else {
+            return;
+        };
+        let _ = tokio::fs::remove_file(self.failure_path(&hash, kind)).await;
+    }
+
+    async fn mark_failed_kinds(&self, hash: &str, kinds: &[Kind]) {
+        for kind in kinds {
+            self.mark_failed(hash, *kind).await;
+        }
+    }
+
+    async fn clear_failed_kinds(&self, hash: &str, kinds: &[Kind]) {
+        for kind in kinds {
+            self.clear_failed(hash, *kind).await;
+        }
+    }
+
+    fn failure_path(&self, hash: &str, kind: Kind) -> PathBuf {
+        self.config
+            .derived_dir
+            .join("failures")
+            .join(kind.as_str())
+            .join(hash)
     }
 
     /// Look up one cached derivative. Returns `None` when absent or invalid.
@@ -295,10 +365,13 @@ impl PreviewService {
         }))
     }
 
-    /// Remove every derivative for a blob hash.
+    /// Remove every derivative and failure marker for a blob hash.
     pub async fn purge_blob(&self, blob_hash: &str) -> Result<()> {
         let hash = normalize_hash(blob_hash)?;
         self.drop_cached(&hash, &Kind::ALL).await;
+        for kind in Kind::ALL {
+            let _ = tokio::fs::remove_file(self.failure_path(&hash, kind)).await;
+        }
         Ok(())
     }
 
@@ -586,18 +659,43 @@ impl PreviewService {
     }
 
     /// Evict least-recently-used entries until the cache fits, protecting the
-    /// records produced by the current render.
+    /// records produced by the current render. Pinned thumbnail kinds may use
+    /// at most half the cache; beyond that their oldest entry is evicted too.
     fn evict(&self, protected: &[(String, Kind)]) -> Vec<(PathBuf, PathBuf)> {
         let mut state = self.cache.lock();
         let mut evicted = Vec::new();
         let mut freed = 0u64;
-        while state.total_bytes > self.config.cache_bytes {
-            let victim = state
+        let pinned_cap = self.config.cache_bytes / 2;
+        let pinned_bytes = |state: &CacheState| -> u64 {
+            state
                 .entries
                 .iter()
-                .filter(|(key, _)| !protected.contains(key) && !key.1.eviction_pinned())
-                .min_by_key(|(_, entry)| entry.last_used)
-                .map(|(key, entry)| (key.clone(), entry.clone()));
+                .filter(|(key, _)| key.1.eviction_pinned())
+                .map(|(_, entry)| entry.bytes)
+                .sum()
+        };
+        loop {
+            let pinned_now = pinned_bytes(&state);
+            let over_total = state.total_bytes > self.config.cache_bytes;
+            let over_pinned = pinned_now > pinned_cap;
+            if !over_total && !over_pinned {
+                break;
+            }
+            let victim = if over_pinned {
+                state
+                    .entries
+                    .iter()
+                    .filter(|(key, _)| !protected.contains(key) && key.1.eviction_pinned())
+                    .min_by_key(|(_, entry)| entry.last_used)
+                    .map(|(key, entry)| (key.clone(), entry.clone()))
+            } else {
+                state
+                    .entries
+                    .iter()
+                    .filter(|(key, _)| !protected.contains(key) && !key.1.eviction_pinned())
+                    .min_by_key(|(_, entry)| entry.last_used)
+                    .map(|(key, entry)| (key.clone(), entry.clone()))
+            };
             let Some((victim_key, entry)) = victim else {
                 break;
             };
@@ -615,20 +713,34 @@ impl PreviewService {
                 "preview cache evicted least-recently-used entries"
             );
         }
-        if state.total_bytes > self.config.cache_bytes {
-            tracing::warn!(
-                total_bytes = state.total_bytes,
-                cache_bytes = self.config.cache_bytes,
-                pinned_entries = state
-                    .entries
-                    .iter()
-                    .filter(|(key, _)| key.1.eviction_pinned())
-                    .count(),
-                "preview cache is over budget; only pinned and in-flight entries remain"
-            );
+        let pinned_now = pinned_bytes(&state);
+        if state.total_bytes > self.config.cache_bytes || pinned_now > pinned_cap {
+            if !self.over_budget_warned.swap(true, Ordering::Relaxed) {
+                tracing::warn!(
+                    total_bytes = state.total_bytes,
+                    cache_bytes = self.config.cache_bytes,
+                    pinned_bytes = pinned_now,
+                    pinned_cap,
+                    pinned_entries = state
+                        .entries
+                        .iter()
+                        .filter(|(key, _)| key.1.eviction_pinned())
+                        .count(),
+                    "preview cache is over budget; only protected entries and capped thumbnails remain"
+                );
+            }
+        } else {
+            self.over_budget_warned.store(false, Ordering::Relaxed);
         }
         evicted
     }
+}
+
+fn negative_cache_error(err: &PreviewError) -> bool {
+    !matches!(
+        err,
+        PreviewError::Busy(_) | PreviewError::Timeout { .. } | PreviewError::Io(_)
+    )
 }
 
 fn scan_cache(config: &PreviewConfig) -> Result<CacheState> {
@@ -802,7 +914,7 @@ mod tests {
                 CacheEntry {
                     derivative: dir.path().join("thumb.png"),
                     meta_path: dir.path().join("thumb.meta.json"),
-                    bytes: 60,
+                    bytes: 40,
                     last_used: 1,
                 },
             );
@@ -812,11 +924,11 @@ mod tests {
                 CacheEntry {
                     derivative: dir.path().join("peek.txt"),
                     meta_path: dir.path().join("peek.meta.json"),
-                    bytes: 60,
+                    bytes: 70,
                     last_used: 2,
                 },
             );
-            state.total_bytes = 120;
+            state.total_bytes = 110;
         }
         let evicted = service.evict(&[]);
         assert_eq!(evicted.len(), 1);
@@ -832,6 +944,68 @@ mod tests {
                 .entries
                 .contains_key(&("b".repeat(64), Kind::FallbackPeek))
         );
+    }
+
+    #[test]
+    fn pinned_entries_are_capped_at_half_the_cache_budget() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut cfg = PreviewConfig::new(dir.path().join("derived"));
+        cfg.cache_bytes = 200;
+        let service = PreviewService::new(cfg).expect("service");
+        {
+            let mut state = service.cache.lock();
+            state.tick += 1;
+            state.entries.insert(
+                ("a".repeat(64), Kind::ImageThumb256),
+                CacheEntry {
+                    derivative: dir.path().join("old.png"),
+                    meta_path: dir.path().join("old.meta.json"),
+                    bytes: 60,
+                    last_used: 1,
+                },
+            );
+            state.tick += 1;
+            state.entries.insert(
+                ("b".repeat(64), Kind::VideoPoster),
+                CacheEntry {
+                    derivative: dir.path().join("new.jpg"),
+                    meta_path: dir.path().join("new.meta.json"),
+                    bytes: 60,
+                    last_used: 2,
+                },
+            );
+            state.total_bytes = 120;
+        }
+        let evicted = service.evict(&[]);
+        assert_eq!(evicted.len(), 1);
+        assert!(evicted[0].0.ends_with("old.png"));
+        let state = service.cache.lock();
+        assert!(
+            !state
+                .entries
+                .contains_key(&("a".repeat(64), Kind::ImageThumb256))
+        );
+        assert!(
+            state
+                .entries
+                .contains_key(&("b".repeat(64), Kind::VideoPoster))
+        );
+    }
+
+    #[tokio::test]
+    async fn failure_markers_round_trip_and_clear_on_purge() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let service =
+            PreviewService::new(PreviewConfig::new(dir.path().join("derived"))).expect("service");
+        let hash = "c".repeat(64);
+        assert!(!service.failed(&hash, Kind::ImageThumb256).await);
+        service.mark_failed(&hash, Kind::ImageThumb256).await;
+        assert!(service.failed(&hash, Kind::ImageThumb256).await);
+        service.clear_failed(&hash, Kind::ImageThumb256).await;
+        assert!(!service.failed(&hash, Kind::ImageThumb256).await);
+        service.mark_failed(&hash, Kind::ImageThumb256).await;
+        service.purge_blob(&hash).await.expect("purge");
+        assert!(!service.failed(&hash, Kind::ImageThumb256).await);
     }
 
     #[test]

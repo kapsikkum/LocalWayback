@@ -1,6 +1,5 @@
 //! Cached thumbnails for archived web captures.
 
-use std::io::Read;
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -18,6 +17,7 @@ use crate::AppState;
 use crate::api::{ApiError, ApiResult};
 
 const IMMUTABLE_CACHE: &str = "public, max-age=86400";
+const PRIVATE_CACHE: &str = "private, no-store";
 
 /// `GET /api/v1/captures/{id}/thumb`: the 256px thumbnail rendered from a
 /// capture's chosen archived image resource. Returns 404 until one exists.
@@ -58,20 +58,12 @@ pub async fn thumb(
         }
     };
 
-    let etag = match file_etag(&record.path).await {
-        Ok(etag) => etag,
-        Err(err) => {
-            tracing::error!(path = %record.path.display(), error = %err, "could not hash capture thumbnail");
-            return Err(ApiError::new(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Capture",
-                "could not read the thumbnail",
-            ));
-        }
-    };
+    // The ETag is the content key of the thumbnail, not a file-stat hash.
+    let etag = format!("\"{hash}\"");
+    let cacheable = state.config.server.public_read;
     if if_none_match(&headers, &etag) {
         let mut response = StatusCode::NOT_MODIFIED.into_response();
-        set_headers(response.headers_mut(), &etag);
+        set_headers(response.headers_mut(), &etag, cacheable);
         return Ok(response);
     }
     let file = match tokio::fs::File::open(&record.path).await {
@@ -97,7 +89,7 @@ pub async fn thumb(
             )
         })?;
     let head = response.headers_mut();
-    set_headers(head, &etag);
+    set_headers(head, &etag, cacheable);
     if let Ok(value) = HeaderValue::from_str(record.mime) {
         head.insert(CONTENT_TYPE, value);
     }
@@ -105,8 +97,15 @@ pub async fn thumb(
     Ok(response)
 }
 
-fn set_headers(headers: &mut HeaderMap, etag: &str) {
-    headers.insert(CACHE_CONTROL, HeaderValue::from_static(IMMUTABLE_CACHE));
+fn set_headers(headers: &mut HeaderMap, etag: &str, cacheable: bool) {
+    headers.insert(
+        CACHE_CONTROL,
+        HeaderValue::from_static(if cacheable {
+            IMMUTABLE_CACHE
+        } else {
+            PRIVATE_CACHE
+        }),
+    );
     headers.insert(ETAG, header_value(etag));
     headers.insert(X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
 }
@@ -126,23 +125,4 @@ fn if_none_match(headers: &HeaderMap, etag: &str) -> bool {
                 .any(|candidate| candidate == etag || candidate == "*")
         })
         .unwrap_or(false)
-}
-
-async fn file_etag(path: &std::path::Path) -> std::io::Result<String> {
-    let path = path.to_path_buf();
-    tokio::task::spawn_blocking(move || -> std::io::Result<String> {
-        let mut file = std::fs::File::open(path)?;
-        let mut hasher = blake3::Hasher::new();
-        let mut buffer = [0u8; 64 * 1024];
-        loop {
-            let read = file.read(&mut buffer)?;
-            if read == 0 {
-                break;
-            }
-            hasher.update(&buffer[..read]);
-        }
-        Ok(format!("\"{}\"", hasher.finalize().to_hex()))
-    })
-    .await
-    .map_err(|err| std::io::Error::other(err.to_string()))?
 }

@@ -179,6 +179,10 @@ async fn index(
             .map(|repos| repos.len() as i64)
             .unwrap_or(0);
         let mut recent = items::list(&state.pool, &Default::default(), None, 64, access).await?;
+        // Crawl runs and manifests are real archived blobs, but they are
+        // plumbing; the user-facing crawl surface is /web. Keep the home
+        // "Recently added" strip for uploaded and imported content.
+        recent.items.retain(|item| item.origin != "crawl");
         recent.items.truncate(8);
         let recent_captures = localwayback_ia::repo::list_newest(&state.pool, 8)
             .await
@@ -855,62 +859,59 @@ fn listing_thumb_kind(
     }
 }
 
-async fn item_thumb(
+/// At most this many new preview jobs a single listing render may enqueue.
+const LISTING_THUMB_ENQUEUE_CAP: usize = 8;
+
+async fn cached_listing_thumb(
     state: &AppState,
     record: &localwayback_core::repos::items::ItemRecord,
 ) -> Option<String> {
     let previews = state.previews.as_ref()?;
     let blob_hash = record.primary_blob_hash.as_deref()?;
     let (api_kind, kind) = listing_thumb_kind(record)?;
-    if cached_kind(previews, blob_hash, kind).await.is_some() {
-        return Some(format!("/api/v1/items/{}/preview/{api_kind}", record.id));
-    }
-    enqueue_listing_thumb(state, record, blob_hash, api_kind).await;
-    None
+    cached_kind(previews, blob_hash, kind)
+        .await
+        .map(|_| format!("/api/v1/items/{}/preview/{api_kind}", record.id))
 }
 
-async fn enqueue_listing_thumb(
+async fn maybe_enqueue_listing_thumb(
     state: &AppState,
     record: &localwayback_core::repos::items::ItemRecord,
-    blob_hash: &str,
-    kind: &str,
+    budget: &mut usize,
 ) {
+    if *budget == 0 {
+        return;
+    }
+    let Some(previews) = state.previews.as_ref() else {
+        return;
+    };
+    let Some(blob_hash) = record.primary_blob_hash.as_deref() else {
+        return;
+    };
+    let Some((api_kind, kind)) = listing_thumb_kind(record) else {
+        return;
+    };
+    if previews.failed(blob_hash, kind).await {
+        return;
+    }
     let Some(queue) = state.jobs.as_ref() else {
         return;
     };
-    let needle = format!("%\"item_id\":\"{}\"%", record.id);
-    let pending: i64 = match localwayback_core::db::query_scalar(
-        "SELECT COUNT(*) FROM jobs
-         WHERE kind = 'preview_render' AND status IN ('queued', 'running')
-           AND payload_json LIKE ?",
-    )
-    .bind(&needle)
-    .fetch_one(&state.pool)
-    .await
-    {
-        Ok(count) => count,
-        Err(err) => {
-            tracing::warn!(item = %record.id, error = %err, "listing preview dedupe lookup failed");
-            0
-        }
-    };
-    if pending > 0 {
-        return;
-    }
+    let dedupe_key = format!("listing_thumb:{}:{}", record.id, api_kind);
     let payload = serde_json::json!({
         "item_id": record.id,
         "blob_hash": blob_hash,
-        "kind": kind,
+        "kind": api_kind,
     });
-    if let Err(err) = localwayback_core::jobs::JobEnqueuer::enqueue_job(
-        queue.as_ref(),
-        "preview_render",
-        &payload,
-        20,
-    )
-    .await
+    match queue
+        .enqueue_deduped("preview_render", &payload, 20, &dedupe_key)
+        .await
     {
-        tracing::warn!(item = %record.id, error = %err, "could not enqueue listing preview_render");
+        Ok((_id, true)) => *budget -= 1,
+        Ok((_id, false)) => {}
+        Err(err) => {
+            tracing::warn!(item = %record.id, error = %err, "could not enqueue listing preview_render");
+        }
     }
 }
 
@@ -918,10 +919,20 @@ async fn item_views(
     state: &AppState,
     records: &[localwayback_core::repos::items::ItemRecord],
 ) -> Vec<ItemView> {
+    let cached = futures::future::join_all(
+        records
+            .iter()
+            .map(|record| cached_listing_thumb(state, record)),
+    )
+    .await;
     let mut views = Vec::with_capacity(records.len());
-    for record in records {
+    let mut budget = LISTING_THUMB_ENQUEUE_CAP;
+    for (record, thumb) in records.iter().zip(cached) {
         let mut view = ItemView::from_record(record);
-        view.thumb = item_thumb(state, record).await;
+        if thumb.is_none() {
+            maybe_enqueue_listing_thumb(state, record, &mut budget).await;
+        }
+        view.thumb = thumb;
         views.push(view);
     }
     views

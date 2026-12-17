@@ -13,7 +13,7 @@ use localwayback_core::repos::{collections, tags};
 use localwayback_ia::NewCapture;
 use localwayback_ia::repo as ia_repo;
 use localwayback_ingest::{IngestRequest, IngestService};
-use localwayback_preview::{BlobReader, PreviewConfig, PreviewRequest, PreviewService};
+use localwayback_preview::{BlobReader, Kind, PreviewConfig, PreviewRequest, PreviewService};
 use localwayback_storage::StorageRouter;
 use tempfile::TempDir;
 use tower::ServiceExt;
@@ -237,6 +237,7 @@ async fn home_shows_recent_captures_newest_first_with_thumbnails() {
     );
     older.status = Some(200);
     older.mime = Some("text/html".to_string());
+    older.payload_present = localwayback_core::db::DbBool(true);
     let (older_id, _) = ia_repo::insert_capture(&env.state.pool, &older)
         .await
         .expect("older");
@@ -252,6 +253,7 @@ async fn home_shows_recent_captures_newest_first_with_thumbnails() {
     );
     newer.status = Some(200);
     newer.mime = Some("text/html".to_string());
+    newer.payload_present = localwayback_core::db::DbBool(true);
     let (newer_id, _) = ia_repo::insert_capture(&env.state.pool, &newer)
         .await
         .expect("newer");
@@ -281,4 +283,24 @@ async fn home_shows_recent_captures_newest_first_with_thumbnails() {
     let newer_pos = home.find("Newest capture").expect("newer");
     let older_pos = home.find("Older capture").expect("older");
     assert!(newer_pos < older_pos, "captures must be newest first");
+}
+
+#[tokio::test]
+async fn failed_preview_is_not_reenqueued_on_reload() {
+    let env = env().await;
+    let bytes = png_bytes(180, 120);
+    let (item_id, hash) = ingest_item(&env, "bad.png", "Bad image", &bytes).await;
+    env.previews.mark_failed(&hash, Kind::ImageThumb256).await;
+
+    let (status, _) = get(&env, "/").await;
+    assert_eq!(status, StatusCode::OK);
+    let jobs = env.queue.list(50).await.expect("jobs");
+    let queued = jobs.iter().any(|job| {
+        if job.kind != "preview_render" {
+            return false;
+        }
+        let payload: serde_json::Value = serde_json::from_str(&job.payload_json).expect("payload");
+        payload["item_id"].as_str() == Some(item_id.as_str())
+    });
+    assert!(!queued, "negative-cached failure must not re-enqueue");
 }

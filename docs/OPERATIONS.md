@@ -93,11 +93,12 @@ rebuilds the full-text index from canonical rows.
 
 ## Retention
 
-`[retention]` deletes completed jobs and old audit rows in bounded batches.
-Failed and dead jobs keep their payload and error in `/jobs` until an operator
-retries or cancels them. The worker node holding the PostgreSQL scheduler
-advisory lock runs the sweep every `retention.sweep_interval_hours`. Set
-`enabled = false` to keep history forever.
+`[retention]` deletes completed jobs (`job_days`) and failed/dead jobs
+(`failed_job_days`, 90 by default) plus old audit rows in bounded batches.
+Failed jobs keep their payload and error in `/jobs` until retried, cancelled or
+swept. The worker node holding the PostgreSQL scheduler advisory lock runs the
+sweep every `retention.sweep_interval_hours`. Set `enabled = false` to keep
+history forever.
 
 ## Takedowns
 

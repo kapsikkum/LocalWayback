@@ -147,7 +147,7 @@ async fn get(
 #[tokio::test]
 async fn capture_thumb_serves_cached_image_and_honours_etag() {
     let env = env(false, true).await;
-    let (id, _) = capture_with_thumb(&env).await;
+    let (id, thumb_hash) = capture_with_thumb(&env).await;
     let uri = format!("/api/v1/captures/{id}/thumb");
     let (status, headers, bytes) = get(&env, &uri, &[]).await;
     assert_eq!(status, StatusCode::OK);
@@ -156,6 +156,12 @@ async fn capture_thumb_serves_cached_image_and_honours_etag() {
     assert_eq!(
         headers.get(header::CACHE_CONTROL).unwrap(),
         "public, max-age=86400"
+    );
+    assert_eq!(
+        headers
+            .get(header::ETAG)
+            .and_then(|value| value.to_str().ok()),
+        Some(format!("\"{thumb_hash}\"").as_str())
     );
     let etag = headers
         .get(header::ETAG)
@@ -194,4 +200,16 @@ async fn capture_thumb_respects_public_read() {
     let (id, _) = capture_with_thumb(&public).await;
     let (status, _, _) = get(&public, &format!("/api/v1/captures/{id}/thumb"), &[]).await;
     assert_eq!(status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn capture_thumb_is_not_shared_cacheable_when_public_read_is_off() {
+    let env = env(false, false).await;
+    let (id, _) = capture_with_thumb(&env).await;
+    let (status, headers, _) = get(&env, &format!("/api/v1/captures/{id}/thumb"), &[]).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        headers.get(header::CACHE_CONTROL).unwrap(),
+        "private, no-store"
+    );
 }

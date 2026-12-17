@@ -1,8 +1,8 @@
-//! Bounded cleanup of completed jobs and audit history.
+//! Bounded cleanup of terminal jobs and audit history.
 //!
-//! Failed and dead-lettered jobs are never swept automatically: they keep
-//! their payload and error in the admin jobs screen until an operator retries
-//! or cancels them. The sweep is deliberately batched so a multi-million-row
+//! Completed jobs and failed/dead-lettered jobs have separate cutoffs
+//! (`job_days`, `failed_job_days`) so an operator has time to inspect and
+//! retry failures. The sweep is deliberately batched so a multi-million-row
 //! purge never holds a SQLite writer lock or a PostgreSQL table lock for long.
 //! Every statement is idempotent and safe to run from more than one worker;
 //! the worker role only schedules it on the node that holds the scheduler
@@ -21,18 +21,18 @@ pub struct SweepReport {
     pub audit: u64,
 }
 
-/// Delete completed jobs and audit rows older than the configured cutoffs.
-/// Failed and dead jobs are retained until an operator retries or cancels them.
+/// Delete completed and failed jobs and audit rows older than their cutoffs.
 pub async fn sweep(pool: &AnyPool, config: &RetentionConfig, now: i64) -> Result<SweepReport> {
     if !config.enabled {
         return Ok(SweepReport::default());
     }
 
     let job_cutoff = now.saturating_sub(days_ms(config.job_days));
+    let failed_cutoff = now.saturating_sub(days_ms(config.failed_job_days));
     let audit_cutoff = now.saturating_sub(days_ms(config.audit_days));
     let batch = i64::from(config.batch_size);
 
-    let jobs = delete_batches(
+    let completed = delete_batches(
         pool,
         "DELETE FROM jobs WHERE id IN (
              SELECT id FROM jobs
@@ -42,6 +42,20 @@ pub async fn sweep(pool: &AnyPool, config: &RetentionConfig, now: i64) -> Result
              LIMIT ?
          )",
         job_cutoff,
+        batch,
+    )
+    .await?;
+
+    let failed = delete_batches(
+        pool,
+        "DELETE FROM jobs WHERE id IN (
+             SELECT id FROM jobs
+             WHERE status IN ('failed', 'dead')
+               AND updated_at < ?
+             ORDER BY updated_at ASC
+             LIMIT ?
+         )",
+        failed_cutoff,
         batch,
     )
     .await?;
@@ -59,7 +73,10 @@ pub async fn sweep(pool: &AnyPool, config: &RetentionConfig, now: i64) -> Result
     )
     .await?;
 
-    Ok(SweepReport { jobs, audit })
+    Ok(SweepReport {
+        jobs: completed.saturating_add(failed),
+        audit,
+    })
 }
 
 async fn delete_batches(pool: &AnyPool, sql: &str, cutoff: i64, batch: i64) -> Result<u64> {
@@ -109,6 +126,8 @@ mod tests {
             ("old-running", "running", now - days_ms(60)),
             ("old-failed", "failed", now - days_ms(60)),
             ("old-dead", "dead", now - days_ms(60)),
+            ("ancient-failed", "failed", now - days_ms(120)),
+            ("ancient-dead", "dead", now - days_ms(120)),
         ] {
             db::query(
                 "INSERT INTO jobs
@@ -137,7 +156,7 @@ mod tests {
         }
 
         let report = sweep(&pool, &config.retention, now).await.expect("sweep");
-        assert_eq!(report.jobs, 1);
+        assert_eq!(report.jobs, 3);
         assert_eq!(report.audit, 1);
 
         let old: Option<String> = db::query_scalar("SELECT id FROM jobs WHERE id = 'old-ok'")
@@ -151,7 +170,19 @@ mod tests {
                 .fetch_optional(&pool)
                 .await
                 .expect("query");
-            assert_eq!(row.as_deref(), Some(kept), "{kept} must stay visible");
+            assert_eq!(
+                row.as_deref(),
+                Some(kept),
+                "{kept} must stay within failed_job_days"
+            );
+        }
+        for gone in ["ancient-failed", "ancient-dead"] {
+            let row: Option<String> = db::query_scalar("SELECT id FROM jobs WHERE id = ?")
+                .bind(gone)
+                .fetch_optional(&pool)
+                .await
+                .expect("query");
+            assert!(row.is_none(), "{gone} must be swept after failed_job_days");
         }
         let running: Option<DbBool> =
             db::query_scalar("SELECT 1 FROM jobs WHERE id = 'old-running'")

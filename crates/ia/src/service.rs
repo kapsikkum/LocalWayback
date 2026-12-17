@@ -3,6 +3,7 @@
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use localwayback_core::domain::Origin;
 use localwayback_core::ids::now_ms;
@@ -98,6 +99,7 @@ pub struct IaService {
     ingest: Arc<IngestService>,
     pool: AnyPool,
     download_dir: PathBuf,
+    previews_enabled: AtomicBool,
 }
 
 impl IaService {
@@ -113,7 +115,43 @@ impl IaService {
             ingest,
             pool,
             download_dir,
+            previews_enabled: AtomicBool::new(false),
         }))
+    }
+
+    /// Whether the process has the preview engine (and capture_thumb handler)
+    /// enabled. Capture ingest only queues thumbnail jobs when this is true.
+    pub fn set_previews_enabled(&self, enabled: bool) {
+        self.previews_enabled.store(enabled, Ordering::Relaxed);
+    }
+
+    fn previews_enabled(&self) -> bool {
+        self.previews_enabled.load(Ordering::Relaxed)
+    }
+
+    async fn queue_capture_thumb(&self, capture_id: &str, mime: Option<&str>) {
+        crate::capture_thumb::maybe_enqueue_capture_thumb(
+            self.ingest.router().enqueuer().map(|e| e.as_ref()),
+            capture_id,
+            mime,
+            self.previews_enabled(),
+        )
+        .await;
+    }
+
+    async fn requeue_host_pages(&self, url: &str) {
+        let enqueuer = self.ingest.router().enqueuer().map(|e| e.as_ref());
+        if let Err(err) = crate::capture_thumb::requeue_html_captures_for_host(
+            &self.pool,
+            enqueuer,
+            url,
+            self.previews_enabled(),
+            16,
+        )
+        .await
+        {
+            warn!(url, error = %err, "could not requeue capture thumbnails for host");
+        }
     }
 
     /// Build a service against the live Internet Archive using the ingest
@@ -695,12 +733,11 @@ impl IaService {
                     row.mimetype.as_str().into(),
                 )
                 .await?;
-                crate::capture_thumb::maybe_enqueue_capture_thumb(
-                    self.ingest.router().enqueuer().map(|e| e.as_ref()),
-                    &id,
-                    Some(row.mimetype.as_str()),
-                )
-                .await;
+                self.queue_capture_thumb(&id, Some(row.mimetype.as_str()))
+                    .await;
+                if crate::capture_thumb::is_image_mime(Some(row.mimetype.as_str())) {
+                    self.requeue_host_pages(&row.original).await;
+                }
                 let _ = tokio::fs::remove_file(&dest).await;
                 Ok(CdxOutcome {
                     inserted,
@@ -817,13 +854,24 @@ impl IaService {
             );
             let (capture_id, inserted) = repo::insert_capture(&self.pool, &capture).await?;
             if inserted {
-                crate::capture_thumb::maybe_enqueue_capture_thumb(
-                    self.ingest.router().enqueuer().map(|e| e.as_ref()),
-                    &capture_id,
-                    capture.mime.as_deref(),
-                )
-                .await;
+                self.queue_capture_thumb(&capture_id, capture.mime.as_deref())
+                    .await;
             }
+        }
+
+        // Retry HTML pages in this WARC now that all its image resources are
+        // indexed, in case a page's first thumbnail pass ran before its image.
+        let enqueuer = self.ingest.router().enqueuer().map(|e| e.as_ref());
+        if let Err(err) = crate::capture_thumb::requeue_html_captures_for_source_ref(
+            &self.pool,
+            enqueuer,
+            filename,
+            self.previews_enabled(),
+            500,
+        )
+        .await
+        {
+            warn!(filename, error = %err, "could not requeue WARC capture thumbnails");
         }
 
         repo::warc_import_upsert(

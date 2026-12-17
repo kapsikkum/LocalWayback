@@ -34,6 +34,7 @@ pub struct CaptureRecord {
     pub provenance_json: Option<String>,
     pub thumb_blob_hash: Option<String>,
     pub title: Option<String>,
+    pub thumb_checked_at: Option<i64>,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -41,7 +42,7 @@ pub struct CaptureRecord {
 const CAPTURE_COLUMNS: &str = "id, original_url, url_key, timestamp_14, captured_at, status, mime,
      digest, warc_item_id, warc_blob_hash, warc_offset, warc_length, record_type, source_type,
      origin, payload_present, payload_blob_hash, payload_size, source_ref, provenance_json,
-     thumb_blob_hash, title, created_at, updated_at";
+     thumb_blob_hash, title, thumb_checked_at, created_at, updated_at";
 
 #[derive(Debug, Clone)]
 pub struct NewCapture {
@@ -361,11 +362,12 @@ pub async fn list_recent(pool: &AnyPool, limit: i64) -> Result<Vec<CaptureRecord
         .await?)
 }
 
-/// Newest captures by capture timestamp, for the home "Recent captures" strip.
+/// Newest captures with a stored payload, for the home "Recent captures" strip.
 pub async fn list_newest(pool: &AnyPool, limit: i64) -> Result<Vec<CaptureRecord>> {
     let sql = format!(
         "SELECT {CAPTURE_COLUMNS} FROM web_captures
-         ORDER BY timestamp_14 DESC, created_at DESC LIMIT ?"
+         WHERE payload_present = 1
+         ORDER BY timestamp_14 DESC LIMIT ?"
     );
     Ok(localwayback_core::db::query_as::<CaptureRecord>(&sql)
         .bind(limit.max(1))
@@ -396,17 +398,112 @@ pub async fn set_capture_thumbnail(
     Ok(())
 }
 
-/// HTML captures with a stored payload that still need a title/thumbnail pass.
-pub async fn list_thumb_candidates(pool: &AnyPool, limit: i64) -> Result<Vec<CaptureRecord>> {
+/// Mark a capture as tried by a thumbnail pass, even when no image matched.
+pub async fn mark_capture_thumb_checked(pool: &AnyPool, id: &str) -> Result<()> {
+    let now = now_ms();
+    localwayback_core::db::query(
+        "UPDATE web_captures SET thumb_checked_at = ?, updated_at = ? WHERE id = ?",
+    )
+    .bind(now)
+    .bind(now)
+    .bind(id)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Clear the tried marker so a later retry pass visits this capture again.
+pub async fn clear_capture_thumb_checked(pool: &AnyPool, id: &str) -> Result<()> {
+    localwayback_core::db::query(
+        "UPDATE web_captures SET thumb_checked_at = NULL, updated_at = ? WHERE id = ?",
+    )
+    .bind(now_ms())
+    .bind(id)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// HTML captures with a stored payload that have never been tried, ordered by
+/// id for stable cursor paging.
+pub async fn list_thumb_candidates(
+    pool: &AnyPool,
+    after: Option<&str>,
+    limit: i64,
+) -> Result<Vec<CaptureRecord>> {
+    let limit = limit.clamp(1, 500);
+    let rows = if let Some(after) = after.filter(|value| !value.is_empty()) {
+        let sql = format!(
+            "SELECT {CAPTURE_COLUMNS} FROM web_captures
+             WHERE thumb_checked_at IS NULL
+               AND thumb_blob_hash IS NULL
+               AND (payload_present = 1 OR warc_blob_hash IS NOT NULL)
+               AND (LOWER(mime) LIKE 'text/html%' OR LOWER(mime) LIKE 'application/xhtml%')
+               AND id > ?
+             ORDER BY id ASC LIMIT ?"
+        );
+        localwayback_core::db::query_as::<CaptureRecord>(&sql)
+            .bind(after)
+            .bind(limit)
+            .fetch_all(pool)
+            .await?
+    } else {
+        let sql = format!(
+            "SELECT {CAPTURE_COLUMNS} FROM web_captures
+             WHERE thumb_checked_at IS NULL
+               AND thumb_blob_hash IS NULL
+               AND (payload_present = 1 OR warc_blob_hash IS NOT NULL)
+               AND (LOWER(mime) LIKE 'text/html%' OR LOWER(mime) LIKE 'application/xhtml%')
+             ORDER BY id ASC LIMIT ?"
+        );
+        localwayback_core::db::query_as::<CaptureRecord>(&sql)
+            .bind(limit)
+            .fetch_all(pool)
+            .await?
+    };
+    Ok(rows)
+}
+
+/// HTML captures without a thumbnail whose source_ref belongs to one WARC or
+/// crawl run, for post-import retries after image resources are indexed.
+pub async fn html_captures_missing_thumb_by_source_ref(
+    pool: &AnyPool,
+    source_ref: &str,
+    limit: i64,
+) -> Result<Vec<CaptureRecord>> {
     let sql = format!(
         "SELECT {CAPTURE_COLUMNS} FROM web_captures
-         WHERE thumb_blob_hash IS NULL
+         WHERE source_ref = ?
+           AND thumb_blob_hash IS NULL
            AND (payload_present = 1 OR warc_blob_hash IS NOT NULL)
            AND (LOWER(mime) LIKE 'text/html%' OR LOWER(mime) LIKE 'application/xhtml%')
-         ORDER BY timestamp_14 ASC LIMIT ?"
+         ORDER BY timestamp_14 ASC, id ASC LIMIT ?"
     );
     Ok(localwayback_core::db::query_as::<CaptureRecord>(&sql)
-        .bind(limit.max(1))
+        .bind(source_ref)
+        .bind(limit.clamp(1, 1000))
+        .fetch_all(pool)
+        .await?)
+}
+
+/// HTML captures without a thumbnail whose url_key starts with a host prefix,
+/// used when an image resource is indexed for that host.
+pub async fn html_captures_missing_thumb_by_url_prefix(
+    pool: &AnyPool,
+    url_key_prefix: &str,
+    limit: i64,
+) -> Result<Vec<CaptureRecord>> {
+    let sql = format!(
+        "SELECT {CAPTURE_COLUMNS} FROM web_captures
+         WHERE url_key LIKE ?
+           AND thumb_blob_hash IS NULL
+           AND (payload_present = 1 OR warc_blob_hash IS NOT NULL)
+           AND (LOWER(mime) LIKE 'text/html%' OR LOWER(mime) LIKE 'application/xhtml%')
+         ORDER BY timestamp_14 DESC, id DESC LIMIT ?"
+    );
+    Ok(localwayback_core::db::query_as::<CaptureRecord>(&sql)
+        .bind(format!("{url_key_prefix}%"))
+        .bind(limit.clamp(1, 1000))
         .fetch_all(pool)
         .await?)
 }

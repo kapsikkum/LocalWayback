@@ -19,8 +19,10 @@ pub mod warc;
 
 pub use canonical::{url_key, url_key_variants};
 pub use capture_thumb::{
-    HtmlHints, ThumbOutcome, backfill_capture_thumbs, capture_display_title, capture_thumb_url,
-    is_html_mime, parse_html_hints, process_capture_thumb, resolve_image_candidates,
+    BackfillReport, HtmlHints, ThumbOutcome, backfill_capture_thumbs, backfill_capture_thumbs_page,
+    capture_display_title, capture_thumb_url, is_html_mime, is_image_mime, parse_html_hints,
+    process_capture_thumb, requeue_html_captures_for_host, requeue_html_captures_for_source_ref,
+    resolve_image_candidates,
 };
 pub use client::{CdxQuery, CdxRow, IaClient, IaClientConfig, ensure_public_url};
 pub use error::{IaError, Result};

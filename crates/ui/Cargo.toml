@@ -13,6 +13,7 @@ ammonia = "4"
 askama.workspace = true
 axum.workspace = true
 bytes.workspace = true
+futures.workspace = true
 localwayback-app = { path = "../app" }
 localwayback-admin = { path = "../admin" }
 localwayback-auth = { path = "../auth" }

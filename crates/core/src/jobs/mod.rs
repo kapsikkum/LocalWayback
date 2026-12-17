@@ -35,6 +35,7 @@ pub struct JobRecord {
     pub progress_json: Option<String>,
     pub last_error: Option<String>,
     pub parent_job_id: Option<String>,
+    pub dedupe_key: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -51,6 +52,19 @@ impl JobRecord {
 #[async_trait]
 pub trait JobEnqueuer: Send + Sync {
     async fn enqueue_job(&self, kind: &str, payload: &Value, priority: i64) -> Result<String>;
+
+    /// Enqueue with an exact active-queue dedupe key. Implementations backed by
+    /// the durable queue return the existing active job id instead of inserting
+    /// a duplicate.
+    async fn enqueue_job_deduped(
+        &self,
+        kind: &str,
+        payload: &Value,
+        priority: i64,
+        _dedupe_key: &str,
+    ) -> Result<String> {
+        self.enqueue_job(kind, payload, priority).await
+    }
 }
 
 /// Cooperative cancellation plus throttled progress reporting.
