@@ -185,7 +185,10 @@ fn build(app: Option<Arc<AppState>>) -> Router {
         .route("/web/timemap/{*url}", get(timemap))
         .route("/ingest", get(ingest))
         .route("/ingest/ia", get(ingest_ia_redirect).post(ingest_enqueue))
-        .route("/ingest/warc", get(ingest_warc_redirect).post(ingest_warc_upload))
+        .route(
+            "/ingest/warc",
+            get(ingest_warc_redirect).post(ingest_warc_upload),
+        )
         .route("/ingest/files", get(ingest_files_redirect))
         .route("/ingest/folder", get(ingest_folder_redirect))
         .route(
@@ -4202,8 +4205,7 @@ async fn ingest(
     if active == "ia" {
         let collection = query.collection.clone().unwrap_or_default();
         page.ia_collection = collection.clone();
-        let wants_panel =
-            query.item.is_some() || query.error.is_some() || query.enqueued.is_some();
+        let wants_panel = query.item.is_some() || query.error.is_some() || query.enqueued.is_some();
         if let (Some(app), true) = (app_ref, wants_panel) {
             let item = query.item.as_deref().unwrap_or_default().trim();
             let files = query.files.clone().unwrap_or_default();
@@ -4296,7 +4298,8 @@ async fn ingest_enqueue(
             .into_response();
     };
     let Some(queue) = &app.jobs else {
-        return Redirect::to("/ingest?source=ia&error=The+job+queue+is+not+running").into_response();
+        return Redirect::to("/ingest?source=ia&error=The+job+queue+is+not+running")
+            .into_response();
     };
     let request = ItemRequest {
         identifier: identifier.clone(),

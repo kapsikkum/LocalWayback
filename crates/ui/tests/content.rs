@@ -276,12 +276,15 @@ async fn ingest_page_has_source_tabs_and_one_form() {
         !html.contains("/ingest/torrent") && !html.contains("source=torrent"),
         "a disabled torrent tab must not be advertised"
     );
-    assert!(html.contains("action=\"/upload\""), "files tab embeds upload form");
+    assert!(
+        html.contains("action=\"/upload\""),
+        "files tab embeds upload form"
+    );
     assert!(html.contains("enctype=\"multipart/form-data\""));
     assert!(html.contains("localwayback import dir &lt;path&gt;"));
     assert!(!html.contains("Folder on disk</a>"));
 
-    let (status, html, _) = get("/ingest?source=torrent").await;
+    let (status, _, _) = get("/ingest?source=torrent").await;
     assert_eq!(status, StatusCode::SEE_OTHER);
 }
 
@@ -423,7 +426,9 @@ async fn ingest_forms_offer_collection_dropdowns() {
         let body = res.into_body().collect().await.unwrap().to_bytes();
         let html = String::from_utf8(body.to_vec()).unwrap();
         assert!(
-            html.contains(&format!("<select class=\"select\" id=\"{id}\" name=\"collection\">")),
+            html.contains(&format!(
+                "<select class=\"select\" id=\"{id}\" name=\"collection\">"
+            )),
             "{path}: missing collection select"
         );
         assert!(html.contains("<option value=\"zines\">Zines ("), "{path}");

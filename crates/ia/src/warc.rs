@@ -241,7 +241,9 @@ pub fn validate_file(path: &Path, filename: &str) -> std::result::Result<(), Str
     let head = &magic[..read];
     let gzip = head.starts_with(&[0x1f, 0x8b]);
     if gz_name && !gzip {
-        return Err("the filename ends in .warc.gz but the file is not gzip-compressed".to_string());
+        return Err(
+            "the filename ends in .warc.gz but the file is not gzip-compressed".to_string(),
+        );
     }
     if !gzip && !head.starts_with(b"WARC/") {
         return Err("the file does not start with a WARC/ record header".to_string());

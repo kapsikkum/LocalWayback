@@ -764,8 +764,9 @@ impl IaService {
                 }
             };
 
-        let (records, responses) =
-            self.index_warc_records(path, filename, &item_id, &blob_hash).await?;
+        let (records, responses) = self
+            .index_warc_records(path, filename, &item_id, &blob_hash)
+            .await?;
 
         repo::warc_import_upsert(
             &self.pool,

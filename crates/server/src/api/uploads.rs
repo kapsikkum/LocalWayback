@@ -168,10 +168,7 @@ pub async fn warc_import(
     Path(id): Path<String>,
 ) -> ApiResult<Json<serde_json::Value>> {
     let actor = upload_actor(&principal);
-    let completed = state
-        .ingest
-        .complete_upload_for(&id, &actor)
-        .await?;
+    let completed = state.ingest.complete_upload_for(&id, &actor).await?;
     let upload = state.ingest.upload_for(&id, &actor).await?;
     let filename = upload.filename.clone();
     let lower = filename.to_ascii_lowercase();

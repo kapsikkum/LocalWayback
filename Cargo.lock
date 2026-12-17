@@ -2023,6 +2023,7 @@ dependencies = [
  "localwayback-core",
  "localwayback-export",
  "localwayback-git",
+ "localwayback-ia",
  "localwayback-ingest",
  "localwayback-preview",
  "localwayback-storage",
