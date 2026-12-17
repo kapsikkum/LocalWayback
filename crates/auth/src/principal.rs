@@ -59,6 +59,9 @@ pub struct AuthPrincipal {
     pub via: AuthVia,
     #[serde(skip_serializing)]
     pub csrf: Option<String>,
+    /// The cookie session row this principal came from, if any.
+    #[serde(skip_serializing)]
+    pub session_id: Option<String>,
 }
 
 impl fmt::Debug for AuthPrincipal {
@@ -90,6 +93,7 @@ impl AuthPrincipal {
             scopes: None,
             via: AuthVia::Anonymous,
             csrf: None,
+            session_id: None,
         }
     }
 
@@ -169,6 +173,7 @@ mod tests {
             scopes: scopes.map(|values| values.into_iter().map(str::to_string).collect()),
             via: AuthVia::Bearer,
             csrf: None,
+            session_id: None,
         }
     }
 

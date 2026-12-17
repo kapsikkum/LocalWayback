@@ -1,0 +1,183 @@
+{% extends "base.html" %}
+{% import "partials/ui.html" as ui %}
+{% block title %}Account · LocalWayback{% endblock %}
+{% block content %}
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/">Browse</a><span class="sep-dot"></span><span>Account</span></nav>
+<div class="page-head">
+<div>
+<h1 class="t-title">Account</h1>
+<p class="lede">Appearance is stored in the <span class="mono">lw_theme</span> cookie by the server. When authentication is enabled this page also changes your password, manages your API tokens and lists your sessions.</p>
+</div>
+<div class="row"><a class="btn" href="/">Back to browse</a></div>
+</div>
+{% if let Some(message) = message %}
+<div class="alert s-ok-box"><svg class="i"><use href="#i-check"/></svg>
+<div class="grow">{{ message }}</div>
+</div>
+{% endif %}
+{% if let Some(error) = error %}
+<div class="alert s-bad-box"><svg class="i"><use href="#i-alert"/></svg>
+<div class="grow">{{ error }}</div>
+</div>
+{% endif %}
+{% if let Some(t) = new_token %}
+<div class="alert s-ok-box"><svg class="i"><use href="#i-lock"/></svg>
+<div><b>Token <code class="mono">{{ t.name }}</code> created.</b>
+<p class="mono t-sm">{{ t.token }}</p>
+<p class="t-sm t-2">Scopes: {{ t.scopes }}. Copy this value now: it is shown once and only its hash is stored.</p></div>
+</div>
+{% endif %}
+<div class="cols-aside">
+<div class="stack-lg">
+<section class="panel" id="appearance">
+<div class="panel-h"><h2><svg class="i"><use href="#i-eye"/></svg>Appearance</h2></div>
+<div class="panel-b stack">
+<form method="post" action="/account/theme">
+<fieldset>
+<legend class="label-t mb-4">Theme</legend>
+<div class="grid-3">
+<label class="check choice"><input type="radio" name="theme" value="light"{% if choice == "light" %} checked{% endif %}><span class="name"><b>Light</b><span class="hint">Warm paper, the default for dense tables read in daylight.</span></span></label>
+<label class="check choice"><input type="radio" name="theme" value="dark"{% if choice == "dark" %} checked{% endif %}><span class="name"><b>Dark</b><span class="hint">Reading room at night. Archived pages keep their own colours.</span></span></label>
+<label class="check choice"><input type="radio" name="theme" value="system"{% if choice == "system" %} checked{% endif %}><span class="name"><b>System</b><span class="hint">Follow the operating system and change with it.</span></span></label>
+</div>
+<p class="hint mt-3">Saving writes <span class="mono">lw_theme</span> with a one-year lifetime. The sun and moon button also updates it when JavaScript is enabled.</p>
+</fieldset>
+<hr class="hr">
+<div class="row"><button class="btn btn-primary" type="submit">Save theme</button></div>
+</form>
+</div>
+</section>
+
+{% if auth_enabled %}
+<section class="panel" id="profile">
+<div class="panel-h"><h2><svg class="i"><use href="#i-user"/></svg>Profile</h2></div>
+<div class="panel-b stack">
+<dl class="kv">
+<dt>Username</dt><dd>{{ username }}</dd>
+<dt>Role</dt><dd>{{ role }}</dd>
+</dl>
+<hr class="hr">
+<form class="stack" method="post" action="/account/password">
+<label class="field"><span class="label-t">Current password</span><input class="input" name="current_password" type="password" required autocomplete="current-password"></label>
+<div class="grid-2">
+<label class="field"><span class="label-t">New password (at least 12 characters)</span><input class="input" name="new_password" type="password" required minlength="12" autocomplete="new-password"></label>
+<label class="field"><span class="label-t">Confirm new password</span><input class="input" name="confirm_password" type="password" required minlength="12" autocomplete="new-password"></label>
+</div>
+<div class="row"><button class="btn btn-primary" type="submit">Change password</button></div>
+<p class="hint">Passwords are hashed with Argon2id. Changing the password requires your current one; the raw password is never stored, logged or audited.</p>
+</form>
+</div>
+</section>
+
+<section class="panel" id="tokens">
+<div class="panel-h"><h2><svg class="i"><use href="#i-lock"/></svg>API tokens</h2><span class="t-xs t-3">{{ tokens.len() }} token(s)</span></div>
+<div class="panel-b stack">
+<form class="stack" method="post" action="/account/tokens">
+<div class="grid-2">
+<label class="field"><span class="label-t">Token name</span><input class="input" name="name" required maxlength="128" placeholder="backup script"></label>
+<label class="field"><span class="label-t">Expires</span>
+<select class="input" name="expires">
+<option value="never">Never</option>
+<option value="30d">30 days</option>
+<option value="90d">90 days</option>
+<option value="1y">1 year</option>
+</select>
+</label>
+</div>
+<fieldset>
+<legend class="label-t mb-4">Scopes</legend>
+<div class="row-wrap">
+<label class="check"><input type="checkbox" name="scope_read" value="1" checked> read</label>
+<label class="check"><input type="checkbox" name="scope_write" value="1"> write</label>
+</div>
+<p class="hint mt-3">Self-service tokens can request read and write scopes. Admin-scoped tokens are issued from <a href="/admin/users">Admin → Users</a>. The secret is returned once in this response; only its SHA-256 hash is stored.</p>
+</fieldset>
+<div class="row"><button class="btn btn-primary" type="submit"><svg class="i"><use href="#i-lock"/></svg>Create token</button></div>
+</form>
+{% if tokens.is_empty() %}
+<p class="t-sm t-2">No API tokens for this account.</p>
+{% else %}
+<div class="tbl-wrap">
+<table class="tbl">
+<thead><tr><th>Name</th><th>Scopes</th><th>Created</th><th>Last used</th><th>Expires</th><th></th></tr></thead>
+<tbody>
+{% for t in tokens %}
+<tr>
+<td>{{ t.name }}</td>
+<td>{{ t.scopes }}</td>
+<td>{{ t.created }}</td>
+<td>{{ t.last_used }}</td>
+<td>{{ t.expires }}</td>
+<td>
+<form method="post" action="/account/tokens/{{ t.id }}/delete">
+<button class="btn btn-sm btn-danger" type="submit">Revoke</button>
+</form>
+</td>
+</tr>
+{% endfor %}
+</tbody>
+</table>
+</div>
+{% endif %}
+</div>
+</section>
+
+<section class="panel" id="sessions">
+<div class="panel-h"><h2><svg class="i"><use href="#i-shield"/></svg>Sessions</h2><span class="t-xs t-3">{{ sessions.len() }} active</span></div>
+<div class="panel-b stack">
+{% if sessions.is_empty() %}
+<p class="t-sm t-2">No cookie sessions are active for this account.</p>
+{% else %}
+<div class="tbl-wrap">
+<table class="tbl">
+<thead><tr><th>Session</th><th>IP</th><th>Client</th><th>Created</th><th>Last seen</th><th>Expires</th></tr></thead>
+<tbody>
+{% for s in sessions %}
+<tr>
+<td>{% if s.current %}<span class="status s-ok">This session</span>{% else %}<span class="t-3">Other</span>{% endif %}</td>
+<td class="mono t-xs">{{ s.ip }}</td>
+<td class="t-xs">{{ s.user_agent }}</td>
+<td>{{ s.created }}</td>
+<td>{{ s.last_seen }}</td>
+<td>{{ s.expires }}</td>
+</tr>
+{% endfor %}
+</tbody>
+</table>
+</div>
+{% endif %}
+{% if can_logout_others %}
+<form method="post" action="/account/sessions/logout-others">
+<button class="btn" type="submit">Log out other sessions</button>
+</form>
+{% endif %}
+</div>
+</section>
+{% else %}
+<section class="panel">
+<div class="panel-h"><h2><svg class="i"><use href="#i-info"/></svg>Authentication is disabled</h2></div>
+<div class="panel-b stack">
+<p class="t-2">This deployment runs in single-operator mode: every caller is the local operator, so there is no password, API token or session list to manage here. Appearance still applies to this browser. Sign-in controls appear when <span class="mono">auth.enabled = true</span>.</p>
+<p class="t-2">Accounts are managed with <span class="mono">localwayback user add</span> or <a href="/admin/users">Admin → Users</a>.</p>
+</div>
+</section>
+{% endif %}
+</div>
+<aside class="stack">
+<section class="panel">
+<div class="panel-h"><h2><svg class="i"><use href="#i-folder"/></svg>Other preferences</h2></div>
+<div class="panel-b stack">
+<p class="t-2">Saved searches are created and managed on the <a href="/search">search page</a>. Appearance is the only stored preference; there are no density, default-collection or results-per-page settings.</p>
+</div>
+</section>
+{% if role == "admin" %}
+<section class="panel">
+<div class="panel-h"><h2><svg class="i"><use href="#i-shield"/></svg>Administration</h2></div>
+<div class="panel-b stack">
+<p class="t-2">Admin actions are audited under the signed-in account. Open the <a href="/admin">admin console</a> for users, tokens, backups and configuration.</p>
+</div>
+</section>
+{% endif %}
+</aside>
+</div>
+{% endblock %}

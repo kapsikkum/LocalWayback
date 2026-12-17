@@ -52,6 +52,18 @@ impl std::fmt::Debug for CreatedSession {
     }
 }
 
+/// A stored session for an account's session list. Never includes the token
+/// hash or CSRF secret.
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct SessionSummary {
+    pub id: String,
+    pub user_agent: Option<String>,
+    pub ip: Option<String>,
+    pub created_at: i64,
+    pub last_seen_at: i64,
+    pub expires_at: i64,
+}
+
 /// A session resolved to its user.
 #[derive(Debug, Clone)]
 pub struct SessionUser {
@@ -199,6 +211,43 @@ pub async fn delete_sessions_for_user(pool: &AnyPool, user_id: &str) -> Result<(
         .execute(pool)
         .await?;
     Ok(())
+}
+
+/// List live sessions for one account, newest activity first.
+pub async fn list_sessions(
+    pool: &AnyPool,
+    user_id: &str,
+    now: i64,
+    idle: Duration,
+) -> Result<Vec<SessionSummary>, AuthError> {
+    let idle_ms = i64::try_from(idle.as_millis()).unwrap_or(i64::MAX);
+    let rows = localwayback_core::db::query_as::<SessionSummary>(
+        "SELECT id, user_agent, ip, created_at, last_seen_at, expires_at
+         FROM sessions
+         WHERE user_id = ? AND expires_at > ? AND last_seen_at + ? > ?
+         ORDER BY last_seen_at DESC, created_at DESC",
+    )
+    .bind(user_id)
+    .bind(now)
+    .bind(idle_ms)
+    .bind(now)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows)
+}
+
+/// Delete every session for one account except the current one.
+pub async fn delete_other_sessions(
+    pool: &AnyPool,
+    user_id: &str,
+    keep_session_id: &str,
+) -> Result<u64, AuthError> {
+    let result = localwayback_core::db::query("DELETE FROM sessions WHERE user_id = ? AND id <> ?")
+        .bind(user_id)
+        .bind(keep_session_id)
+        .execute(pool)
+        .await?;
+    Ok(result.rows_affected())
 }
 
 #[cfg(test)]

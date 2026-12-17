@@ -223,6 +223,8 @@ localwayback ia item <identifier> --collection ia
 localwayback ia cdx 'example.com/*' --from 2024 --max-captures 500
 ```
 
+Signed-in accounts open **Account** from the username menu in the header to change appearance, update their password, mint or revoke API tokens (`read` / `write`) and log out other sessions.
+
 ## Replay and archive guarantees
 
 - Web captures are stored in **WARC 1.1** and indexed in the metadata database. Replay serves stored bytes only; missing payloads follow the configured policy and do not silently hit the live web.
