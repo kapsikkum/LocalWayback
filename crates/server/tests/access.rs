@@ -688,7 +688,6 @@ async fn chunked_warc_upload_indexes_records() {
         Some(json!({
             "filename": "chunked.warc",
             "size_hint": warc.len(),
-            "chunk_size": warc.len(),
         })),
     )
     .await;
