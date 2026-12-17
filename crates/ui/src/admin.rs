@@ -2249,6 +2249,11 @@ async fn crawl_add_seed(
     if url.is_empty() {
         return error_response(AdminError::Invalid("A seed URL is required.".to_string()));
     }
+    if url.chars().count() > 2048 {
+        return error_response(AdminError::Invalid(
+            "Seed URL is longer than 2048 characters.".to_string(),
+        ));
+    }
     let kind = match form.kind.trim() {
         "" => localwayback_crawl::SeedKind::Url,
         value => match value.parse::<localwayback_crawl::SeedKind>() {
@@ -2264,7 +2269,9 @@ async fn crawl_add_seed(
         localwayback_crawl::SeedKind::IaCdx => entry.query = Some(url.clone()),
         localwayback_crawl::SeedKind::Warc => entry.warc_item_id = Some(url.clone()),
         localwayback_crawl::SeedKind::Manifest | localwayback_crawl::SeedKind::LocalList => {
-            entry.file = Some(url.clone())
+            return error_response(AdminError::Invalid(
+                "Manifest and local-list seeds are only available from the CLI.".to_string(),
+            ));
         }
     }
     let host = crawl_seed_host(&url);
@@ -2278,16 +2285,28 @@ async fn crawl_add_seed(
     if let Some(max_depth) = form.max_depth {
         scope.max_depth = max_depth;
     }
-    let name = if form.name.trim().is_empty() {
-        if host.is_empty() { url.clone() } else { host }
+    let submitted_name = form.name.trim();
+    if submitted_name.chars().count() > 120 {
+        return error_response(AdminError::Invalid(
+            "Seed name is longer than 120 characters.".to_string(),
+        ));
+    }
+    let name = if submitted_name.is_empty() {
+        let candidate = if host.is_empty() { url.clone() } else { host };
+        candidate.chars().take(120).collect()
     } else {
-        form.name.trim().to_string()
+        submitted_name.to_string()
     };
     let schedule = if form.schedule.trim().is_empty() {
         None
     } else {
         Some(form.schedule.trim().to_string())
     };
+    if let Some(cron) = &schedule
+        && let Err(err) = localwayback_crawl::Schedule::parse(cron)
+    {
+        return error_response(AdminError::Invalid(err.to_string()));
+    }
     let new = localwayback_crawl::NewSeed {
         name,
         kind,

@@ -249,26 +249,19 @@ pub async fn resume_kind(state: &AdminState, kind: &str) -> Result<JobKindAction
     let target = match current.as_ref().map(|value| value.concurrency) {
         Some(concurrency) if concurrency > 0 => concurrency,
         _ => {
-            let mut restored = 1;
-            for entry in audit::for_target(&state.pool, "job_kind", kind).await? {
-                if entry.action != "job.pause_kind" {
-                    continue;
-                }
-                let Some(detail) = entry
-                    .detail_json
-                    .as_deref()
-                    .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
-                else {
-                    continue;
-                };
-                if let Some(from) = detail.get("from").and_then(serde_json::Value::as_i64)
-                    && from > 0
-                {
-                    restored = from;
-                    break;
-                }
-            }
-            restored
+            let latest =
+                audit::latest_for_target_action(&state.pool, "job_kind", kind, "job.pause_kind")
+                    .await?;
+            latest
+                .and_then(|entry| entry.detail_json)
+                .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+                .and_then(|detail| {
+                    detail
+                        .get("from")
+                        .and_then(serde_json::Value::as_i64)
+                        .filter(|from| *from > 0)
+                })
+                .unwrap_or(1)
         }
     };
     set_kind_concurrency(state, kind, target).await

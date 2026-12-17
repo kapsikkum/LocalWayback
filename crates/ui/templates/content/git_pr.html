@@ -8,7 +8,7 @@
 <h1 class="t-title">{{ pull.title }} {% call ui::status(pull.state_kind, pull.state_label) %}</h1>
 <p class="lede"><span class="mono">{{ pull.owner }}/{{ pull.repo }}</span> · #{{ pull.number }} opened by <b>{{ pull.author }}</b> on {{ pull.opened }} · merged {{ pull.merged }} into <span class="mono">{{ pull.branch }}</span> · snapshot {{ pull.snapshot_date }}</p>
 </div>
-<div class="row"><a class="btn" href="/git/{{ pull.source }}/{{ pull.owner }}/{{ pull.repo }}"><svg class="i"><use href="#i-git-branch"/></svg>Repository at snapshot</a><a class="btn" href="{{ pull.upstream }}" rel="noopener noreferrer"><svg class="i"><use href="#i-external"/></svg>Original on GitHub</a></div>
+<div class="row"><a class="btn" href="/git/{{ pull.source }}/{{ pull.owner }}/{{ pull.repo }}"><svg class="i"><use href="#i-git-branch"/></svg>Repository at snapshot</a>{% if !pull.upstream.is_empty() %}<a class="btn" href="{{ pull.upstream }}" rel="noopener noreferrer"><svg class="i"><use href="#i-external"/></svg>{{ pull.upstream_label }}</a>{% endif %}</div>
 </div>
 <div class="cols-aside">
 <div class="stack">

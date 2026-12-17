@@ -14,7 +14,7 @@
 <section class="panel">
   <div class="panel-h"><h2><svg class="i"><use href="#i-git-commit"/></svg>Commit</h2></div>
   <div class="panel-b stack">
-    <div class="markdown-body">{{ commit.body }}</div>
+    {% if !commit.body.is_empty() %}<pre class="code">{{ commit.body }}</pre>{% endif %}
     {% if !commit.stat.is_empty() %}<pre class="code">{{ commit.stat }}</pre>{% endif %}
   </div>
 </section>

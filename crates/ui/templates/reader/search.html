@@ -86,7 +86,12 @@
           </div>
           <div class="row">
             <a class="btn btn-sm" href="{{ saved.run_href }}">Run</a>
+            {% if saved.has_feed %}
+            <form method="post" action="/search/saved/{{ saved.id }}/feed" data-confirm="Rotate this feed link? Existing subscribers will stop receiving updates."><button class="btn btn-ghost btn-sm" type="submit"><svg class="i"><use href="#i-activity"/></svg>Rotate feed</button></form>
+            <form method="post" action="/search/saved/{{ saved.id }}/feed/revoke" data-confirm="Revoke this feed link? Existing subscribers will stop receiving updates."><button class="btn btn-ghost btn-sm" type="submit">Revoke</button></form>
+            {% else %}
             <form method="post" action="/search/saved/{{ saved.id }}/feed"><button class="btn btn-ghost btn-sm" type="submit"><svg class="i"><use href="#i-activity"/></svg>Feed</button></form>
+            {% endif %}
             <form method="post" action="/search/saved/{{ saved.id }}/delete"><button class="btn btn-ghost btn-sm" type="submit">Delete</button></form>
           </div>
         </div>

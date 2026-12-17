@@ -230,6 +230,7 @@ pub struct Pull {
     pub refs: Vec<PullRef>,
     pub raw_href: &'static str,
     pub upstream: &'static str,
+    pub upstream_label: &'static str,
 }
 
 #[derive(Serialize)]
@@ -1166,6 +1167,7 @@ fn pull_request() -> Pull {
         ],
         raw_href: "",
         upstream: "https://github.com/mrk-dev/zinepress/pull/77",
+        upstream_label: "Original on GitHub",
     }
 }
 

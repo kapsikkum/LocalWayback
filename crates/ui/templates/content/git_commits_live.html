@@ -12,7 +12,7 @@
 </div>
 
 <section class="panel">
-  <div class="panel-h"><h2><svg class="i"><use href="#i-git-commit"/></svg>Recent commits</h2><span class="t-xs t-3">{{ commits.commits.len() }}</span></div>
+  <div class="panel-h"><h2><svg class="i"><use href="#i-git-commit"/></svg>Recent commits</h2><span class="t-xs t-3">{{ commits.total }} total</span></div>
   {% if commits.commits.is_empty() %}
   <div class="panel-b"><p class="t-sm t-2">No commits are recorded for this repository yet.</p></div>
   {% else %}
@@ -27,6 +27,15 @@
     </div>
     {% endfor %}
   </div>
+  {% endif %}
+  {% if commits.pages > 1 %}
+  <nav class="pager" aria-label="Commit pagination">
+    <span>Page {{ commits.page }} of {{ commits.pages }}</span>
+    <div class="row">
+      {% if commits.page > 1 %}<a class="btn btn-sm" href="{{ commits.previous_href }}">Previous</a>{% else %}<span class="btn btn-sm" aria-disabled="true">Previous</span>{% endif %}
+      {% if commits.page < commits.pages %}<a class="btn btn-sm" href="{{ commits.next_href }}">Next</a>{% else %}<span class="btn btn-sm" aria-disabled="true">Next</span>{% endif %}
+    </div>
+  </nav>
   {% endif %}
 </section>
 {% endblock %}

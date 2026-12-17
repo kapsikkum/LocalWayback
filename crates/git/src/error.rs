@@ -9,6 +9,9 @@ pub enum GitError {
     #[error("invalid repository reference {0:?}")]
     InvalidReference(String),
 
+    #[error("not found: {0}")]
+    NotFound(String),
+
     #[error("repository location refused: {0}")]
     ProtocolNotAllowed(String),
 
