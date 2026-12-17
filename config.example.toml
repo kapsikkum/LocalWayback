@@ -202,7 +202,8 @@ passthrough_hosts = []
 # different site. Replay host must not equal, parent/sibling-share, or share
 # the registrable site (conservatively last two labels) with server.base_url;
 # IPs and localhost count as distinct hosts. A non-loopback replay_bind
-# requires auth.enabled = true. Example: UI localhost:8420, replay 127.0.0.1:8421.
+# requires auth.enabled = true. Reverse proxies must preserve the Host header.
+# Example: UI localhost:8420, replay 127.0.0.1:8421.
 replay_bind = ""
 replay_base_url = ""
 
