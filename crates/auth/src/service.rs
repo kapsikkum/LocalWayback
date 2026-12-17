@@ -202,6 +202,7 @@ impl AuthService {
             scopes: None,
             via: AuthVia::Session,
             csrf: Some(created.csrf.clone()),
+            session_id: Some(created.session_id.clone()),
         };
         Ok(CreatedLogin {
             principal,
@@ -227,6 +228,7 @@ impl AuthService {
             scopes: None,
             via: AuthVia::Session,
             csrf: Some(user.csrf),
+            session_id: Some(user.session_id),
         }))
     }
 
@@ -246,6 +248,7 @@ impl AuthService {
             scopes: Some(user.scopes),
             via: AuthVia::Bearer,
             csrf: None,
+            session_id: None,
         }))
     }
 

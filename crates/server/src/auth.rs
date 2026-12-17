@@ -289,6 +289,15 @@ fn need_for(path: &str, method: &Method) -> Need {
     if path.starts_with("/api/v1/auth/") {
         return Need::Auth;
     }
+    // Self-service account pages and the old preferences URL need a signed-in
+    // user; the theme cookie is still settable from /account/theme.
+    if path == "/account"
+        || path.starts_with("/account/")
+        || path == "/preferences"
+        || path.starts_with("/preferences/")
+    {
+        return Need::Auth;
+    }
     // Metrics can reveal storage topology and job counts; require an admin
     // session/token instead of leaving them world-readable on a public bind.
     if path == "/metrics"
@@ -309,10 +318,6 @@ fn need_for(path: &str, method: &Method) -> Need {
     }
     if is_mutation(method) && needs_curator(path, method) {
         return Need::Curate;
-    }
-    // The theme form only sets a cookie; readers and viewers must be able to use it.
-    if path == "/preferences" && is_mutation(method) {
-        return Need::Public;
     }
     // Saved searches are per-user data: any signed-in account may manage its
     // own rows, including read-only bearer tokens. Feeds authenticate with the
@@ -532,7 +537,10 @@ pub async fn chrome(State(state): State<Arc<AppState>>, request: Request, next: 
     };
 
     html = html.replace("<!--torrent-nav-->", torrent_nav);
-    html = html.replace("<!--auth-head-->", &auth_head_fragment(&principal));
+    html = html.replace(
+        "<!--auth-head-->",
+        &auth_head_fragment(&principal, state.auth.enabled()),
+    );
     html = html.replace(
         "<!--auth-admin-nav-->",
         &admin_nav_fragment(&principal, &path),
@@ -551,16 +559,22 @@ pub async fn chrome(State(state): State<Arc<AppState>>, request: Request, next: 
     Response::from_parts(parts, Body::from(html))
 }
 
-fn auth_head_fragment(principal: &AuthPrincipal) -> String {
+fn auth_head_fragment(principal: &AuthPrincipal, auth_enabled: bool) -> String {
     if principal.authenticated {
         let name = escape_html(&principal.name);
         let role = escape_html(principal.role.as_str());
+        let admin = if principal.is_admin() {
+            "<a href=\"/admin\"><svg class=\"i\"><use href=\"#i-dash\"/></svg>Admin</a>"
+        } else {
+            ""
+        };
         format!(
-            "<span class=\"head-user\" title=\"{role}\"><svg class=\"i\"><use href=\"#i-user\"/></svg><span class=\"who\">{name}</span></span>\
-             <form method=\"post\" action=\"/logout\" class=\"head-user\"><button class=\"btn btn-ghost btn-sm\" type=\"submit\">Log out</button></form>"
+            "<details class=\"menu menu-user\"><summary class=\"head-user\" title=\"{role}\"><svg class=\"i\"><use href=\"#i-user\"/></svg><span class=\"who\">{name}</span><svg class=\"i\"><use href=\"#i-chev-d\"/></svg></summary><div class=\"menu-list\"><a href=\"/account\"><svg class=\"i\"><use href=\"#i-user\"/></svg>Account</a>{admin}<div class=\"sep\"></div><form method=\"post\" action=\"/logout\"><button type=\"submit\"><svg class=\"i\"><use href=\"#i-lock\"/></svg>Log out</button></form></div></details>"
         )
-    } else {
+    } else if auth_enabled {
         "<a class=\"head-user\" href=\"/login\"><svg class=\"i\"><use href=\"#i-lock\"/></svg><span class=\"who\">Log in</span></a>".to_string()
+    } else {
+        "<a class=\"head-user\" href=\"/account\"><svg class=\"i\"><use href=\"#i-user\"/></svg><span class=\"who\">Account</span></a>".to_string()
     }
 }
 
@@ -718,9 +732,19 @@ mod tests {
     }
 
     #[test]
-    fn preferences_form_needs_no_write_role() {
-        assert_eq!(need_for("/preferences", &Method::POST), Need::Public);
-        assert_eq!(need_for("/preferences", &Method::GET), Need::Read);
+    fn account_and_preferences_need_an_authenticated_user() {
+        for path in [
+            "/account",
+            "/account/theme",
+            "/account/password",
+            "/account/tokens",
+            "/account/tokens/t1/delete",
+            "/account/sessions/logout-others",
+            "/preferences",
+        ] {
+            assert_eq!(need_for(path, &Method::GET), Need::Auth, "{path} GET");
+            assert_eq!(need_for(path, &Method::POST), Need::Auth, "{path} POST");
+        }
         assert_eq!(need_for("/jobs", &Method::GET), Need::Admin);
         assert_eq!(need_for("/ingest", &Method::GET), Need::Write);
         for path in [
@@ -733,6 +757,41 @@ mod tests {
             assert_eq!(need_for(path, &Method::GET), Need::Write, "{path} GET");
             assert_eq!(need_for(path, &Method::POST), Need::Write, "{path} POST");
         }
+    }
+
+    #[test]
+    fn header_shows_an_account_menu_or_login_link() {
+        use localwayback_auth::AuthVia;
+        use localwayback_core::domain::UserRole;
+
+        let signed_in = |role| AuthPrincipal {
+            authenticated: true,
+            user_id: Some("u1".to_string()),
+            name: "alice".to_string(),
+            role,
+            scopes: None,
+            via: AuthVia::Session,
+            csrf: Some("csrf".to_string()),
+            session_id: Some("s1".to_string()),
+        };
+        let admin = auth_head_fragment(&signed_in(UserRole::Admin), true);
+        assert!(admin.contains("class=\"menu menu-user\""), "{admin}");
+        assert!(admin.contains("href=\"/account\""), "{admin}");
+        assert!(admin.contains("href=\"/admin\""), "{admin}");
+        assert!(admin.contains("action=\"/logout\""), "{admin}");
+        assert!(!admin.contains("Preferences"), "{admin}");
+
+        let viewer = auth_head_fragment(&signed_in(UserRole::Viewer), true);
+        assert!(viewer.contains("href=\"/account\""), "{viewer}");
+        assert!(!viewer.contains("href=\"/admin\""), "{viewer}");
+
+        let disabled = auth_head_fragment(&AuthPrincipal::anonymous(true), false);
+        assert!(disabled.contains("href=\"/account\""), "{disabled}");
+        assert!(!disabled.contains("href=\"/login\""), "{disabled}");
+        assert!(!disabled.contains("Log in"), "{disabled}");
+
+        let anonymous = auth_head_fragment(&AuthPrincipal::anonymous(false), true);
+        assert!(anonymous.contains("href=\"/login\""), "{anonymous}");
     }
 
     #[test]

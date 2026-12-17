@@ -279,6 +279,10 @@ html[data-theme="dark"] .theme-toggle .icon-moon { display: none; }
 .menu-list a, .menu-list button { display: flex; align-items: center; gap: var(--s2); width: 100%; height: 32px; padding: 0 var(--s2); border: 0; background: transparent; border-radius: var(--r-ctl); color: var(--ink); text-align: left; text-decoration: none; cursor: pointer; font-size: 13px; }
 .menu-list a:hover, .menu-list button:hover { background: var(--paper-2); }
 .menu-list .sep { height: 1px; background: var(--line-soft); margin: var(--s1) 0; }
+.menu-user > summary { height: 32px; padding: 0 var(--s2); border-radius: var(--r-ctl); transition: background-color 150ms var(--ease); }
+.menu-user > summary:hover { background: var(--paper-2); color: var(--ink); }
+.menu-user .menu-list { min-width: 180px; }
+.menu-user .menu-list form { margin: 0; }
 
 /* ---------- 7. Origin and status marks ---------- */
 /* Origin pill: text first, colour second. Sets --o-* so cards can reuse the tab. */

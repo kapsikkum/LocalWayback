@@ -425,3 +425,239 @@ async fn password_hashes_stay_out_of_debug_output() {
     assert!(!debug.contains("$argon2"), "{debug}");
     assert!(debug.contains("<redacted>"), "{debug}");
 }
+
+async fn form_post(
+    app: &Router,
+    path: &str,
+    cookie: &str,
+    csrf: &str,
+    fields: &str,
+) -> axum::response::Response {
+    let body = if fields.is_empty() {
+        format!("csrf_token={csrf}")
+    } else {
+        format!("csrf_token={csrf}&{fields}")
+    };
+    request(
+        app,
+        "POST",
+        path,
+        Some(Body::from(body)),
+        &[
+            (header::COOKIE.as_str(), cookie.to_string()),
+            (
+                header::CONTENT_TYPE.as_str(),
+                "application/x-www-form-urlencoded".to_string(),
+            ),
+        ],
+    )
+    .await
+}
+
+async fn response_text(response: axum::response::Response) -> String {
+    let bytes = axum::body::to_bytes(response.into_body(), 1024 * 1024)
+        .await
+        .expect("body");
+    String::from_utf8(bytes.to_vec()).expect("utf8")
+}
+
+#[tokio::test]
+async fn account_page_requires_login_and_renders_header_menu() {
+    let fixture = fixture().await;
+    add_user(&fixture.state, "alice", "uploader").await;
+    add_user(&fixture.state, "root", "admin").await;
+
+    let response = request(&fixture.app, "GET", "/account", None, &[]).await;
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+
+    let (_, _, cookie) = login(&fixture.app, "alice").await;
+    let response = request(
+        &fixture.app,
+        "GET",
+        "/account",
+        None,
+        &[(header::COOKIE.as_str(), cookie.clone())],
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let html = response_text(response).await;
+    assert!(html.contains("class=\"menu menu-user\""), "{html}");
+    assert!(html.contains("name=\"current_password\""), "{html}");
+    assert!(html.contains("name=\"scope_read\""), "{html}");
+    assert!(html.contains("name=\"scope_write\""), "{html}");
+    assert!(!html.contains("Preferences"), "{html}");
+    assert!(!html.contains("href=\"/admin\""), "{html}");
+
+    let response = request(
+        &fixture.app,
+        "GET",
+        "/preferences",
+        None,
+        &[(header::COOKIE.as_str(), cookie)],
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        response
+            .headers()
+            .get(header::LOCATION)
+            .and_then(|value| value.to_str().ok()),
+        Some("/account")
+    );
+
+    let (_, _, admin_cookie) = login(&fixture.app, "root").await;
+    let response = request(
+        &fixture.app,
+        "GET",
+        "/account",
+        None,
+        &[(header::COOKIE.as_str(), admin_cookie)],
+    )
+    .await;
+    let admin_html = response_text(response).await;
+    assert!(admin_html.contains("href=\"/admin\""), "{admin_html}");
+}
+
+#[tokio::test]
+async fn account_password_tokens_and_sessions() {
+    let fixture = fixture().await;
+    add_user(&fixture.state, "alice", "uploader").await;
+
+    let (_, first_body, first_cookie) = login(&fixture.app, "alice").await;
+    let first_csrf = first_body["csrf_token"].as_str().expect("csrf").to_string();
+    let (_, second_body, second_cookie) = login(&fixture.app, "alice").await;
+    let second_csrf = second_body["csrf_token"]
+        .as_str()
+        .expect("csrf")
+        .to_string();
+    assert_ne!(first_cookie, second_cookie);
+
+    let response = request(
+        &fixture.app,
+        "GET",
+        "/account",
+        None,
+        &[(header::COOKIE.as_str(), first_cookie.clone())],
+    )
+    .await;
+    let html = response_text(response).await;
+    assert!(html.contains("2 active"), "{html}");
+    assert!(html.contains("Log out other sessions"), "{html}");
+
+    let response = form_post(
+        &fixture.app,
+        "/account/sessions/logout-others",
+        &first_cookie,
+        &first_csrf,
+        "",
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    let response = request(
+        &fixture.app,
+        "GET",
+        "/api/v1/auth/me",
+        None,
+        &[(header::COOKIE.as_str(), second_cookie)],
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    let response = request(
+        &fixture.app,
+        "GET",
+        "/api/v1/auth/me",
+        None,
+        &[(header::COOKIE.as_str(), first_cookie.clone())],
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    // Wrong current password is rejected; the correct one changes the hash.
+    let response = form_post(
+        &fixture.app,
+        "/account/password",
+        &first_cookie,
+        &first_csrf,
+        "current_password=wrong+horse+battery&new_password=new+correct+horse+battery&confirm_password=new+correct+horse+battery",
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert!(
+        response_text(response)
+            .await
+            .contains("Current password is incorrect.")
+    );
+    let response = form_post(
+        &fixture.app,
+        "/account/password",
+        &first_cookie,
+        &first_csrf,
+        "current_password=correct+horse+battery&new_password=new+correct+horse+battery&confirm_password=new+correct+horse+battery",
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    let body = json!({"username": "alice", "password": "new correct horse battery"}).to_string();
+    let response = request(
+        &fixture.app,
+        "POST",
+        "/api/v1/auth/login",
+        Some(Body::from(body)),
+        &[(
+            header::CONTENT_TYPE.as_str(),
+            "application/json".to_string(),
+        )],
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    // Minting a token shows the secret once; it works as a bearer token and
+    // revoking it from the account page invalidates it.
+    let response = form_post(
+        &fixture.app,
+        "/account/tokens",
+        &first_cookie,
+        &first_csrf,
+        "name=backup&scope_read=1&scope_write=1",
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let html = response_text(response).await;
+    let start = html.find("lwb_").expect("raw token is shown once");
+    let token: String = html[start..].chars().take(68).collect();
+    assert_eq!(token.len(), 68, "{html}");
+    let response = request(
+        &fixture.app,
+        "GET",
+        "/api/v1/auth/me",
+        None,
+        &[(header::AUTHORIZATION.as_str(), format!("Bearer {token}"))],
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let token_id: String =
+        localwayback_core::db::query_scalar("SELECT id FROM api_tokens WHERE name = ?")
+            .bind("backup")
+            .fetch_one(&fixture.state.pool)
+            .await
+            .expect("token row");
+    let response = form_post(
+        &fixture.app,
+        &format!("/account/tokens/{token_id}/delete"),
+        &first_cookie,
+        &first_csrf,
+        "",
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    let response = request(
+        &fixture.app,
+        "GET",
+        "/api/v1/auth/me",
+        None,
+        &[(header::AUTHORIZATION.as_str(), format!("Bearer {token}"))],
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    let _ = second_csrf;
+}
