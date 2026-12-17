@@ -19,6 +19,20 @@ pub struct DirNode {
 }
 use crate::policy::GitPolicy;
 
+/// A `git` command that runs inside `repo`.
+///
+/// Mirrors belong to LocalWayback, but the directory owner can differ from the
+/// service user after a restore, a volume move or a uid change. Git then refuses
+/// to touch the repository ("detected dubious ownership"), so each command
+/// trusts exactly the repository it runs in.
+pub(crate) fn git_in(binary: &Path, repo: &Path) -> Command {
+    let mut safe = std::ffi::OsString::from("safe.directory=");
+    safe.push(repo);
+    let mut command = Command::new(binary);
+    command.arg("-c").arg(safe).arg("-C").arg(repo);
+    command
+}
+
 #[derive(Debug, Clone)]
 pub struct Mirror {
     binary: PathBuf,
@@ -54,10 +68,10 @@ impl Mirror {
     }
 
     async fn command(&self, args: &[&str], cwd: Option<&Path>) -> Result<String> {
-        let mut command = Command::new(&self.binary);
-        if let Some(cwd) = cwd {
-            command.arg("-C").arg(cwd);
-        }
+        let mut command = match cwd {
+            Some(cwd) => git_in(&self.binary, cwd),
+            None => Command::new(&self.binary),
+        };
         command
             .args(args)
             .env("GIT_TERMINAL_PROMPT", "0")
@@ -86,10 +100,10 @@ impl Mirror {
     }
 
     async fn command_optional(&self, args: &[&str], cwd: Option<&Path>) -> Result<Option<String>> {
-        let mut command = Command::new(&self.binary);
-        if let Some(cwd) = cwd {
-            command.arg("-C").arg(cwd);
-        }
+        let mut command = match cwd {
+            Some(cwd) => git_in(&self.binary, cwd),
+            None => Command::new(&self.binary),
+        };
         command
             .args(args)
             .env("GIT_TERMINAL_PROMPT", "0")
@@ -179,10 +193,8 @@ impl Mirror {
 
     /// Is `ancestor` reachable from `descendant`? Used to flag force-pushes.
     pub async fn is_ancestor(&self, bare: &Path, ancestor: &str, descendant: &str) -> Result<bool> {
-        let mut command = Command::new(&self.binary);
+        let mut command = git_in(&self.binary, bare);
         command
-            .arg("-C")
-            .arg(bare)
             .args(["merge-base", "--is-ancestor", ancestor, descendant])
             .env("GIT_TERMINAL_PROMPT", "0")
             .stdin(Stdio::null())

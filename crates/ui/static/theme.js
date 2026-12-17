@@ -83,5 +83,23 @@
         });
       });
     }
+
+    var menus = document.querySelectorAll('details.menu');
+    if (menus.length) {
+      document.addEventListener('keydown', function (e) {
+        if (e.key !== 'Escape') return;
+        menus.forEach(function (m) {
+          if (!m.open) return;
+          m.open = false;
+          var s = m.querySelector('summary');
+          if (s) s.focus();
+        });
+      });
+      document.addEventListener('click', function (e) {
+        menus.forEach(function (m) {
+          if (m.open && !m.contains(e.target)) m.open = false;
+        });
+      });
+    }
   });
 })();
