@@ -1176,6 +1176,11 @@ async fn doctor(config_path: Option<&Path>, fix: bool) -> Result<()> {
     let config = load_config(config_path)?;
     println!("config: ok");
     println!("  bind: {}", config.server.bind);
+    if let Some(replay_addr) = config.wayback.replay_bind_addr()
+        && let Some(base) = config.wayback.replay_base_url_trimmed()
+    {
+        println!("  replay: {replay_addr} ({base})");
+    }
     println!("  database: {}", config.database.url);
     println!("  data_dir: {}", config.storage.data_dir.display());
     for tier in &config.storage.tiers {

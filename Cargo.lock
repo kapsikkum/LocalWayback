@@ -1750,11 +1750,13 @@ name = "localwayback-app"
 version = "0.4.0"
 dependencies = [
  "async-trait",
+ "hex",
  "localwayback-auth",
  "localwayback-core",
  "localwayback-ingest",
  "localwayback-preview",
  "localwayback-storage",
+ "rand 0.9.5",
  "serde",
  "serde_json",
  "sqlx",
@@ -1828,6 +1830,7 @@ dependencies = [
  "toml",
  "tracing",
  "ulid",
+ "url",
 ]
 
 [[package]]
@@ -1913,6 +1916,7 @@ dependencies = [
  "blake3",
  "bytes",
  "crc32fast",
+ "encoding_rs",
  "flate2",
  "futures",
  "hex",
