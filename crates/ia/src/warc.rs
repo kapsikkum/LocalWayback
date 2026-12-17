@@ -224,7 +224,6 @@ fn parse_http_head(content: &[u8]) -> (Option<i64>, Option<String>) {
     (status, mime)
 }
 
-/// Open a WARC, transparently decompressing gzip members.
 /// Check that `path` looks like a `.warc` or `.warc.gz` file.
 pub fn validate_file(path: &Path, filename: &str) -> std::result::Result<(), String> {
     let lower = filename.to_ascii_lowercase();
@@ -251,6 +250,7 @@ pub fn validate_file(path: &Path, filename: &str) -> std::result::Result<(), Str
     Ok(())
 }
 
+/// Open a WARC, transparently decompressing gzip members.
 pub fn open_reader(path: &Path) -> Result<Box<dyn BufRead + Send>> {
     let mut file = File::open(path)?;
     let mut magic = [0u8; 2];

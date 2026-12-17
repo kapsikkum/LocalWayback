@@ -163,6 +163,33 @@
     return json(response);
   }
 
+  async function warcStatus(id) {
+    const response = await fetch("/api/v1/uploads/" + encodeURIComponent(id) + "/warc");
+    return json(response);
+  }
+
+  function wait(ms) {
+    return new Promise(function (resolve) { setTimeout(resolve, ms); });
+  }
+
+  async function waitForWarc(id) {
+    for (;;) {
+      const status = await warcStatus(id);
+      if (status.status === "succeeded") return status;
+      if (
+        status.status === "failed" ||
+        status.status === "dead" ||
+        status.status === "cancelled"
+      ) {
+        throw new Error(status.error || "WARC indexing failed");
+      }
+      if (status.progress && typeof status.progress.records === "number") {
+        detail.textContent = "Indexed " + status.progress.records + " records so far…";
+      }
+      await wait(500);
+    }
+  }
+
   form.addEventListener("submit", async function (event) {
     const file = fileInput.files && fileInput.files[0];
     if (!file) return;
@@ -172,6 +199,7 @@
     result.hidden = true;
     submit.disabled = true;
     detail.textContent = "Hashing and storing on the server…";
+    let stage = "upload";
 
     try {
       let upload = null;
@@ -199,13 +227,16 @@
         setProgress(received, file.size);
       }
 
-      const done = await complete(id);
+      const done = mode === "warc" ? null : await complete(id);
       forget();
       setProgress(file.size, file.size);
       let link;
       if (mode === "warc") {
+        stage = "index";
+        detail.textContent = "Queueing WARC indexing…";
+        await indexWarc(id);
         detail.textContent = "Indexing WARC records…";
-        const report = await indexWarc(id);
+        const report = await waitForWarc(id);
         detail.textContent =
           "Indexed " + report.records + " records (" + report.responses + " responses).";
         show("WARC imported.", "ok");
@@ -225,7 +256,7 @@
       }
       result.appendChild(link);
     } catch (error) {
-      detail.textContent = "Upload stopped.";
+      detail.textContent = stage === "index" ? "Indexing failed." : "Upload stopped.";
       show(error && error.message ? error.message : String(error), "bad");
     } finally {
       submit.disabled = false;

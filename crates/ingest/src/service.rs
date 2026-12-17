@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use bytes::Bytes;
 use futures::StreamExt;
@@ -112,6 +113,12 @@ pub struct CompletedUpload {
     pub blob_hash: String,
     pub size_bytes: u64,
     pub deduplicated: bool,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum UploadKind {
+    Upload,
+    Warc,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -618,6 +625,109 @@ impl IngestService {
         id: &str,
         actor: &UploadActor,
     ) -> Result<CompletedUpload> {
+        self.complete_upload_mode(id, actor, UploadKind::Upload)
+            .await
+    }
+
+    /// Complete a resumable upload as a WARC import item.
+    pub async fn complete_warc_upload_for(
+        &self,
+        id: &str,
+        actor: &UploadActor,
+    ) -> Result<CompletedUpload> {
+        self.complete_upload_mode(id, actor, UploadKind::Warc).await
+    }
+
+    /// Finish a duplicate upload by pointing it at the already-imported item
+    /// and discarding its temporary bytes.
+    pub async fn complete_upload_into_item_for(
+        &self,
+        id: &str,
+        actor: &UploadActor,
+        item_id: &str,
+    ) -> Result<CompletedUpload> {
+        let lock = self.lock_for(id);
+        let _guard = lock.lock().await;
+
+        let upload = self.load_upload_for(id, actor).await?;
+        match upload.state.as_str() {
+            "complete" => return self.completed_from(&upload).await,
+            "aborted" | "expired" => return Err(IngestError::UploadGone(id.to_string())),
+            "completing" => return self.wait_for_completion(id).await,
+            "open" => {}
+            other => {
+                return Err(IngestError::Internal(format!(
+                    "upload {id} is in unexpected state {other}"
+                )));
+            }
+        }
+
+        if let Some(user_id) = actor.capped_user() {
+            let pending = u64::try_from(upload.received_bytes).unwrap_or(0);
+            self.check_quota(user_id, pending, Some(id)).await?;
+        }
+
+        let path = self.checked_temp_path(&upload)?;
+        let metadata = tokio::fs::metadata(&path).await?;
+        let file_len = metadata.len();
+        let received = u64::try_from(upload.received_bytes).unwrap_or(0);
+        if file_len < received {
+            return Err(IngestError::InvalidUpload(format!(
+                "only {file_len} bytes are stored but {received} were acknowledged"
+            )));
+        }
+        if let Some(hint) = upload.size_hint {
+            let hint = u64::try_from(hint).unwrap_or(0);
+            if received != hint || file_len != hint {
+                return Err(IngestError::InvalidUpload(format!(
+                    "upload is incomplete: received {received} of {hint} bytes"
+                )));
+            }
+        }
+        if received > self.uploads.max_upload_bytes {
+            return Err(IngestError::TooLarge);
+        }
+
+        if !uploads::transition(&self.pool, id, "open", "completing").await? {
+            return self.wait_for_completion(id).await;
+        }
+        let item = items::get(&self.pool, item_id)
+            .await?
+            .ok_or_else(|| IngestError::Internal(format!("reused item {item_id} is missing")))?;
+        if let Err(err) = uploads::mark_complete(&self.pool, id, item_id).await {
+            let _ = uploads::release_completing(&self.pool, id, &err.to_string()).await;
+            return Err(err.into());
+        }
+        let _ = tokio::fs::remove_file(&path).await;
+        let _ = audit::append(
+            &self.pool,
+            &actor.name,
+            "upload.complete",
+            Some("item"),
+            Some(item_id),
+            Some(&format!("{{\"upload_id\":\"{id}\",\"reused_item\":true}}")),
+            None,
+        )
+        .await;
+        self.forget_lock(id);
+        Ok(CompletedUpload {
+            upload_id: id.to_string(),
+            item_id: item_id.to_string(),
+            blob_hash: item.primary_blob_hash.unwrap_or_default(),
+            size_bytes: item
+                .size_bytes
+                .and_then(|v| u64::try_from(v).ok())
+                .unwrap_or(0),
+            deduplicated: true,
+        })
+    }
+
+    async fn complete_upload_mode(
+        &self,
+        id: &str,
+        actor: &UploadActor,
+        kind: UploadKind,
+    ) -> Result<CompletedUpload> {
         let lock = self.lock_for(id);
         let _guard = lock.lock().await;
 
@@ -643,7 +753,7 @@ impl IngestService {
             return self.wait_for_completion(id).await;
         }
 
-        match self.finish_upload(id, &actor.name).await {
+        match self.finish_upload(id, &actor.name, kind).await {
             Ok(completed) => {
                 self.forget_lock(id);
                 Ok(completed)
@@ -695,7 +805,12 @@ impl IngestService {
         })
     }
 
-    async fn finish_upload(&self, id: &str, actor_name: &str) -> Result<CompletedUpload> {
+    async fn finish_upload(
+        &self,
+        id: &str,
+        actor_name: &str,
+        kind: UploadKind,
+    ) -> Result<CompletedUpload> {
         let upload = self.load_upload(id).await?;
         let path = self.checked_temp_path(&upload)?;
         let file = tokio::fs::File::open(&path).await?;
@@ -784,21 +899,13 @@ impl IngestService {
             .as_deref()
             .and_then(|json| serde_json::from_str(json).ok())
             .unwrap_or_default();
-        let request = IngestRequest {
-            filename: upload.filename.clone(),
-            claimed_mime: upload.claimed_mime.clone(),
-            title: None,
-            collection_id: upload.collection_id.clone(),
-            tags,
-            origin: Origin::Upload.as_str().to_string(),
-            source_type: "upload".to_string(),
-            source_ref: Some(format!("upload:{id}")),
-            source_path: None,
-            placement_key: None,
-            size_hint: Some(received),
-            pinned: false,
-            actor: actor_name.to_string(),
-            provenance_json: Some(
+        let (origin, source_type, source_ref, title, tags, provenance_json) = match kind {
+            UploadKind::Upload => (
+                Origin::Upload.as_str().to_string(),
+                "upload".to_string(),
+                Some(format!("upload:{id}")),
+                None,
+                tags,
                 json!({
                     "upload_id": id,
                     "received_bytes": received,
@@ -807,6 +914,41 @@ impl IngestService {
                 })
                 .to_string(),
             ),
+            UploadKind::Warc => {
+                let mut mapped = vec!["source:warc".to_string()];
+                mapped.extend(tags.into_iter().filter(|tag| tag != "source:warc"));
+                (
+                    Origin::WarcImport.as_str().to_string(),
+                    "warc_import".to_string(),
+                    Some(upload.filename.clone()),
+                    Some(format!("WARC import · {}", upload.filename)),
+                    mapped,
+                    json!({
+                        "upload_id": id,
+                        "received_bytes": received,
+                        "chunk_size": upload.chunk_size,
+                        "client_filename": upload.filename_raw,
+                        "warc": { "filename": upload.filename },
+                    })
+                    .to_string(),
+                )
+            }
+        };
+        let request = IngestRequest {
+            filename: upload.filename.clone(),
+            claimed_mime: upload.claimed_mime.clone(),
+            title,
+            collection_id: upload.collection_id.clone(),
+            tags,
+            origin,
+            source_type,
+            source_ref,
+            source_path: None,
+            placement_key: None,
+            size_hint: Some(received),
+            pinned: false,
+            actor: actor_name.to_string(),
+            provenance_json: Some(provenance_json),
         };
 
         let reader: BlobReader = Box::pin(file);
@@ -1191,7 +1333,58 @@ impl IngestService {
                 self.forget_lock(&upload.id);
             }
         }
+        match self.sweep_stale_warc_temps().await {
+            Ok(removed) => report.removed_files += removed,
+            Err(err) => {
+                warn!(error = %err, "could not sweep stale WARC temp files");
+                report.errors += 1;
+            }
+        }
         Ok(report)
+    }
+
+    /// Remove `tmp/warc/*.part` files left behind by interrupted uploads.
+    /// Both the multipart fallback and the chunked indexing job stage files
+    /// there; anything older than 24 hours is safe to discard.
+    pub async fn sweep_stale_warc_temps(&self) -> Result<u64> {
+        let Some(parent) = self.temp_dir.parent() else {
+            return Ok(0);
+        };
+        let directory = parent.join("warc");
+        let mut entries = match tokio::fs::read_dir(&directory).await {
+            Ok(entries) => entries,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(0),
+            Err(err) => return Err(err.into()),
+        };
+        let max_age = Duration::from_secs(24 * 60 * 60);
+        let mut removed = 0u64;
+        loop {
+            let entry = match entries.next_entry().await {
+                Ok(Some(entry)) => entry,
+                Ok(None) => break,
+                Err(err) => return Err(err.into()),
+            };
+            let path = entry.path();
+            if path.extension().and_then(|ext| ext.to_str()) != Some("part") {
+                continue;
+            }
+            let metadata = match entry.metadata().await {
+                Ok(metadata) => metadata,
+                Err(_) => continue,
+            };
+            if !metadata.is_file() {
+                continue;
+            }
+            let stale = metadata
+                .modified()
+                .ok()
+                .and_then(|modified| modified.elapsed().ok())
+                .is_some_and(|age| age >= max_age);
+            if stale && tokio::fs::remove_file(&path).await.is_ok() {
+                removed += 1;
+            }
+        }
+        Ok(removed)
     }
 
     async fn remove_temp(&self, upload: &UploadRecord) -> Result<()> {

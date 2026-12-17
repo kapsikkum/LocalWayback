@@ -711,6 +711,14 @@ mod tests {
             Need::Curate
         );
         assert_eq!(need_for("/api/v1/uploads/u1", &Method::PATCH), Need::Write);
+        assert_eq!(
+            need_for("/api/v1/uploads/u1/warc", &Method::POST),
+            Need::Write
+        );
+        assert_eq!(
+            need_for("/api/v1/uploads/u1/warc", &Method::GET),
+            Need::Write
+        );
     }
 
     #[test]

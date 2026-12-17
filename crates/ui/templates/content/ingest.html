@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% block title %}Ingest · LocalWayback{% endblock %}
-{% block head %}<script src="/static/upload.js?v=10" defer></script>{% endblock %}
+{% block head %}<script src="/static/upload.js?v=11" defer></script>{% endblock %}
 {% block content %}
 <nav class="crumbs" aria-label="Breadcrumb"><a href="/">Browse</a><span class="sep-dot"></span><span>Ingest</span>{% if active == "warc" %}<span class="sep-dot"></span><span>Web archive</span>{% endif %}{% if active == "ia" %}<span class="sep-dot"></span><span>Internet Archive</span>{% endif %}{% if active == "torrent" %}<span class="sep-dot"></span><span>Torrent</span>{% endif %}</nav>
 <div class="page-head">
@@ -110,7 +110,7 @@
 {% when None %}{% endmatch %}
 {% match panel.enqueued %}
 {% when Some with (job) %}
-<div class="alert s-ok-box"><svg class="i"><use href="#i-check"/></svg><div>Queued <span class="mono">ia_item_ingest</span> job {% if is_admin %}<a class="mono" href="/jobs?job={{ job }}">{{ job }}</a>{% else %}<span class="mono">{{ job }}</span>{% endif %}.</div></div>
+<div class="alert s-ok-box"><svg class="i"><use href="#i-check"/></svg><div>Queued <span class="mono">ia_item_ingest</span> job {% if is_admin %}<a class="mono" href="/admin/jobs?job={{ job }}">{{ job }}</a>{% else %}<span class="mono">{{ job }}</span>{% endif %}.</div></div>
 {% when None %}{% endmatch %}
 {% if panel.file_count > 0 %}
 <b>Dry run · {{ panel.title }}</b>

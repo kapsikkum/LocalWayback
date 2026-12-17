@@ -4176,7 +4176,7 @@ async fn ingest(
         _ => "files",
     };
     if active == "torrent" && !torrents_enabled(app_ref).await {
-        return Redirect::to("/setup/torrents").into_response();
+        return Redirect::to("/torrents/setup").into_response();
     }
     let mut page = base_ingest_tmpl(theme, active, app_ref, access, principal.is_admin()).await;
     if active == "ia" {
@@ -4587,10 +4587,10 @@ async fn render_torrent_source(
 
 async fn ingest_torrent_page(app: Option<Extension<Arc<AppState>>>) -> Response {
     let Some(Extension(app)) = app else {
-        return Redirect::to("/setup/torrents").into_response();
+        return Redirect::to("/torrents/setup").into_response();
     };
     if !torrents_enabled(Some(&app)).await {
-        return Redirect::to("/setup/torrents").into_response();
+        return Redirect::to("/torrents/setup").into_response();
     }
     source_redirect("torrent", None)
 }
@@ -4605,10 +4605,10 @@ async fn ingest_torrent_upload(
     let is_admin = principal.is_admin();
     let app = app.map(|Extension(app)| app);
     let Some(app) = app else {
-        return Redirect::to("/setup/torrents").into_response();
+        return Redirect::to("/torrents/setup").into_response();
     };
     if !torrents_enabled(Some(&app)).await {
-        return Redirect::to("/setup/torrents").into_response();
+        return Redirect::to("/torrents/setup").into_response();
     }
     let mut magnet = String::new();
     let mut identifier = String::new();

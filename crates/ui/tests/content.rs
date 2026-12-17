@@ -339,7 +339,7 @@ async fn torrent_tab_is_hidden_when_torrents_are_disabled() {
     assert_eq!(status, StatusCode::SEE_OTHER);
     assert_eq!(
         headers.get(header::LOCATION).unwrap(),
-        "/setup/torrents",
+        "/torrents/setup",
         "disabled torrents should send the operator to consent"
     );
 }
@@ -448,7 +448,7 @@ async fn ia_enqueued_job_links_the_jobs_page_only_for_admins() {
     let html = String::from_utf8(body.to_vec()).unwrap();
     assert!(html.contains("01JOBTEST"), "{html}");
     assert!(
-        !html.contains("/jobs?job=01JOBTEST"),
+        !html.contains("/admin/jobs?job=01JOBTEST"),
         "non-admins must not get a jobs link: {html}"
     );
 
@@ -462,7 +462,10 @@ async fn ia_enqueued_job_links_the_jobs_page_only_for_admins() {
         .unwrap();
     let body = res.into_body().collect().await.unwrap().to_bytes();
     let html = String::from_utf8(body.to_vec()).unwrap();
-    assert!(html.contains("href=\"/jobs?job=01JOBTEST\""), "{html}");
+    assert!(
+        html.contains("href=\"/admin/jobs?job=01JOBTEST\""),
+        "{html}"
+    );
 }
 
 #[tokio::test]

@@ -133,6 +133,8 @@ impl JobHandler for IaCdxHandler {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct WarcIndexPayload {
+    /// Filesystem path for CLI/fallback imports.
+    #[serde(default)]
     pub path: String,
     #[serde(default)]
     pub filename: Option<String>,
@@ -140,6 +142,13 @@ pub struct WarcIndexPayload {
     pub collection: Option<String>,
     #[serde(default)]
     pub tags: Vec<String>,
+    /// Chunked upload path: stored blob plus owning item.
+    #[serde(default)]
+    pub upload_id: Option<String>,
+    #[serde(default)]
+    pub item_id: Option<String>,
+    #[serde(default)]
+    pub blob_hash: Option<String>,
 }
 
 pub struct WarcIndexHandler {
@@ -170,6 +179,32 @@ impl JobHandler for WarcIndexHandler {
                 };
             }
         };
+        if let (Some(blob_hash), Some(item_id)) =
+            (payload.blob_hash.as_deref(), payload.item_id.as_deref())
+        {
+            let filename = payload
+                .filename
+                .clone()
+                .unwrap_or_else(|| "import.warc".to_string());
+            return match self
+                .service
+                .index_warc_blob(blob_hash, &filename, item_id)
+                .await
+            {
+                Ok(report) => {
+                    ctx.report_progress_unthrottled(&serde_json::json!({
+                        "upload_id": payload.upload_id,
+                        "item_id": report.item_id,
+                        "records": report.records,
+                        "responses": report.responses,
+                    }))
+                    .await
+                    .ok();
+                    JobOutcome::Success
+                }
+                Err(err) => retry_or_fail("WARC index", err),
+            };
+        }
         let path = std::path::PathBuf::from(&payload.path);
         let filename = payload
             .filename
