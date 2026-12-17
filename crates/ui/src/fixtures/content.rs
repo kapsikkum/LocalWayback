@@ -162,6 +162,7 @@ pub struct Issue {
     pub linked_number: &'static str,
     pub linked_sha: &'static str,
     pub event_count: u32,
+    pub raw_href: &'static str,
 }
 
 #[derive(Serialize)]
@@ -227,6 +228,8 @@ pub struct Pull {
     pub labels: Vec<Label>,
     pub people: Vec<Person>,
     pub refs: Vec<PullRef>,
+    pub raw_href: &'static str,
+    pub upstream: &'static str,
 }
 
 #[derive(Serialize)]
@@ -255,6 +258,7 @@ pub struct Release {
 
 #[derive(Serialize)]
 pub struct Releases {
+    pub source: &'static str,
     pub owner: &'static str,
     pub repo: &'static str,
     pub items: Vec<Release>,
@@ -276,6 +280,7 @@ pub struct WikiCommit {
 
 #[derive(Serialize)]
 pub struct Wiki {
+    pub source: &'static str,
     pub owner: &'static str,
     pub repo: &'static str,
     pub title: &'static str,
@@ -824,7 +829,7 @@ fn git_issue() -> Issue {
         snapshot_date: "2026-11-28",
         snapshot_time: "02:19",
         snapshot_sha: "a41f9c2",
-        upstream: "github.com/mrk-dev/zinepress/issues/42",
+        upstream: "https://github.com/mrk-dev/zinepress/issues/42",
         event_count: 10,
         attachments: vec![
             Attachment {
@@ -850,6 +855,7 @@ fn git_issue() -> Issue {
         milestone: "0.6.1",
         linked_number: "#47",
         linked_sha: "7be03d1",
+        raw_href: "",
         events: vec![
             IssueEvent {
                 kind: "comment",
@@ -1081,14 +1087,14 @@ fn pull_request() -> Pull {
                 kind: "ok",
                 label: "passed",
                 log: "archived log",
-                log_href: "#",
+                log_href: "",
             },
             Check {
                 name: "tests (40 dpi fixtures)",
                 kind: "ok",
                 label: "passed",
                 log: "archived log",
-                log_href: "#",
+                log_href: "",
             },
             Check {
                 name: "tests (300 dpi fixtures)",
@@ -1158,11 +1164,14 @@ fn pull_request() -> Pull {
                 text: "vendor license audit",
             },
         ],
+        raw_href: "",
+        upstream: "https://github.com/mrk-dev/zinepress/pull/77",
     }
 }
 
 fn releases() -> Releases {
     Releases {
+        source: "github",
         owner: "mrk-dev",
         repo: "zinepress",
         items: vec![
@@ -1234,6 +1243,7 @@ fn releases() -> Releases {
 
 fn wiki() -> Wiki {
     Wiki {
+        source: "github",
         owner: "mrk-dev",
         repo: "zinepress",
         title: "Installation",

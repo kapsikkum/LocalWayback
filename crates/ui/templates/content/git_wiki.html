@@ -2,13 +2,13 @@
 {% import "partials/ui.html" as ui %}
 {% block title %}Wiki · {{ wiki.title }} · LocalWayback{% endblock %}
 {% block content %}
-<nav class="crumbs" aria-label="Breadcrumb"><a href="/git/github/{{ wiki.owner }}/{{ wiki.repo }}">{{ wiki.owner }}/{{ wiki.repo }}</a><span class="sep-dot"></span><span>Wiki</span></nav>
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/git/{{ wiki.source }}/{{ wiki.owner }}/{{ wiki.repo }}">{{ wiki.owner }}/{{ wiki.repo }}</a><span class="sep-dot"></span><span>Wiki</span></nav>
 <div class="page-head">
 <div>
 <h1 class="t-title">{{ wiki.title }}</h1>
 <p class="lede"><span class="mono">{{ wiki.owner }}/{{ wiki.repo }}</span> {{ wiki.lead }}</p>
 </div>
-<div class="row"><a class="btn" href="/git/github/{{ wiki.owner }}/{{ wiki.repo }}"><svg class="i"><use href="#i-git-branch"/></svg>Repository</a><a class="btn" href="#"><svg class="i"><use href="#i-history"/></svg>View history</a></div>
+<div class="row"><a class="btn" href="/git/{{ wiki.source }}/{{ wiki.owner }}/{{ wiki.repo }}"><svg class="i"><use href="#i-git-branch"/></svg>Repository</a><a class="btn" href="#history"><svg class="i"><use href="#i-history"/></svg>View history</a></div>
 </div>
 <div class="cols-aside">
 <div class="stack">
@@ -27,7 +27,7 @@
 </div>
 <div class="panel-f">Last edited {{ wiki.last_edit }} · captured {{ wiki.captured }}</div>
 </section>
-<section class="panel">
+<section class="panel" id="history">
 <div class="panel-h">
 <h2><svg class="i"><use href="#i-history"/></svg>History</h2>
 </div>
@@ -62,7 +62,7 @@
 <div class="panel-h">
 <h2><svg class="i"><use href="#i-book"/></svg>Wiki pages</h2>
 </div>
-<div class="panel-b facets">{% for p in wiki.pages %}<a class="check{% if p.current %} is-on{% endif %}" href="{% if p.current %}/git/github/{{ wiki.owner }}/{{ wiki.repo }}/wiki/installation{% else %}#{% endif %}"><span class="name">{{ p.name }}</span></a>{% endfor %}</div>
+<div class="panel-b facets">{% for p in wiki.pages %}{% if p.current %}<a class="check is-on" href="/git/{{ wiki.source }}/{{ wiki.owner }}/{{ wiki.repo }}/wiki/installation"><span class="name">{{ p.name }}</span></a>{% else %}<span class="check"><span class="name">{{ p.name }}</span></span>{% endif %}{% endfor %}</div>
 <div class="panel-f">{{ wiki.page_count }} pages · 4 with content changed after the last release</div>
 </section>
 <section class="panel">

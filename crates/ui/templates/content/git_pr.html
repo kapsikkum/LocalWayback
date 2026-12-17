@@ -8,7 +8,7 @@
 <h1 class="t-title">{{ pull.title }} {% call ui::status(pull.state_kind, pull.state_label) %}</h1>
 <p class="lede"><span class="mono">{{ pull.owner }}/{{ pull.repo }}</span> · #{{ pull.number }} opened by <b>{{ pull.author }}</b> on {{ pull.opened }} · merged {{ pull.merged }} into <span class="mono">{{ pull.branch }}</span> · snapshot {{ pull.snapshot_date }}</p>
 </div>
-<div class="row"><a class="btn" href="/git/{{ pull.source }}/{{ pull.owner }}/{{ pull.repo }}"><svg class="i"><use href="#i-git-branch"/></svg>Repository at snapshot</a><a class="btn" href="#"><svg class="i"><use href="#i-external"/></svg>Original on GitHub</a></div>
+<div class="row"><a class="btn" href="/git/{{ pull.source }}/{{ pull.owner }}/{{ pull.repo }}"><svg class="i"><use href="#i-git-branch"/></svg>Repository at snapshot</a><a class="btn" href="{{ pull.upstream }}" rel="noopener noreferrer"><svg class="i"><use href="#i-external"/></svg>Original on GitHub</a></div>
 </div>
 <div class="cols-aside">
 <div class="stack">
@@ -130,7 +130,7 @@
 <dt>captured</dt>
 <dd>{{ pull.snapshot_date }} 02:14 UTC</dd>
 <dt>raw payload</dt>
-<dd><a href="#">api/pulls/{{ pull.number }}.json</a></dd>
+<dd>{% if !pull.raw_href.is_empty() %}<a href="{{ pull.raw_href }}">api/pulls/{{ pull.number }}.json</a>{% else %}stored verbatim in <span class="mono">git_threads.raw_json</span>{% endif %}</dd>
 </dl>
 </div>
 </section>

@@ -171,7 +171,15 @@ fn build(app: Option<Arc<AppState>>) -> Router {
             "/git/{source}/{owner}/{repo}/issues/{number}",
             get(git_issue),
         )
+        .route(
+            "/git/{source}/{owner}/{repo}/issues/{number}/raw",
+            get(git_issue_raw),
+        )
         .route("/git/{source}/{owner}/{repo}/pulls/{number}", get(git_pull))
+        .route(
+            "/git/{source}/{owner}/{repo}/pulls/{number}/raw",
+            get(git_pull_raw),
+        )
         .route("/git/{source}/{owner}/{repo}/releases", get(git_releases))
         .route(
             "/git/{source}/{owner}/{repo}/discussions",
@@ -482,6 +490,7 @@ struct LiveIssue {
     linked_number: String,
     linked_sha: String,
     event_count: u32,
+    raw_href: String,
 }
 
 #[derive(Serialize)]
@@ -547,6 +556,8 @@ struct LivePull {
     labels: Vec<LiveLabel>,
     people: Vec<LivePerson>,
     refs: Vec<LivePullRef>,
+    raw_href: String,
+    upstream: String,
 }
 
 #[derive(Serialize)]
@@ -1460,6 +1471,93 @@ async fn git_pulls(
     git_threads_page(&state, theme, &source, &owner, &repo, true).await
 }
 
+fn raw_json_response(raw: String) -> Response {
+    Response::builder()
+        .header(header::CONTENT_TYPE, "application/json; charset=utf-8")
+        .body(Body::from(raw))
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
+async fn git_issue_raw(
+    State(state): State<Arc<ContentState>>,
+    Extension(Theme(theme)): Extension<Theme>,
+    Path((source, owner, repo, number)): Path<(String, String, String, String)>,
+) -> Response {
+    let Some((app, record)) = find_repo(&state, &source, &owner, &repo).await else {
+        return not_found(
+            theme,
+            "Repository not archived",
+            "There is no snapshot for this repository in the archive.",
+        );
+    };
+    let Ok(number) = number.parse::<i64>() else {
+        return not_found(
+            theme,
+            "Issue not archived",
+            "That issue number is not valid.",
+        );
+    };
+    let Some(thread) = git_store::thread_by_number(&app.pool, &record.id, "issue", number)
+        .await
+        .ok()
+        .flatten()
+    else {
+        return not_found(
+            theme,
+            "Issue not archived",
+            "That issue number is not in this snapshot.",
+        );
+    };
+    match thread.raw_json {
+        Some(raw) if !raw.trim().is_empty() => raw_json_response(raw),
+        _ => not_found(
+            theme,
+            "Raw payload not stored",
+            "No raw provider JSON is stored for this issue.",
+        ),
+    }
+}
+
+async fn git_pull_raw(
+    State(state): State<Arc<ContentState>>,
+    Extension(Theme(theme)): Extension<Theme>,
+    Path((source, owner, repo, number)): Path<(String, String, String, String)>,
+) -> Response {
+    let Some((app, record)) = find_repo(&state, &source, &owner, &repo).await else {
+        return not_found(
+            theme,
+            "Repository not archived",
+            "There is no snapshot for this repository in the archive.",
+        );
+    };
+    let Ok(number) = number.parse::<i64>() else {
+        return not_found(
+            theme,
+            "Pull request not archived",
+            "That pull request number is not valid.",
+        );
+    };
+    let Some(thread) = git_store::thread_by_number(&app.pool, &record.id, "pull_request", number)
+        .await
+        .ok()
+        .flatten()
+    else {
+        return not_found(
+            theme,
+            "Pull request not archived",
+            "That pull request number is not in this snapshot.",
+        );
+    };
+    match thread.raw_json {
+        Some(raw) if !raw.trim().is_empty() => raw_json_response(raw),
+        _ => not_found(
+            theme,
+            "Raw payload not stored",
+            "No raw provider JSON is stored for this pull request.",
+        ),
+    }
+}
+
 async fn git_sync_now(
     app: Option<Extension<Arc<AppState>>>,
     Path((source, owner, name)): Path<(String, String, String)>,
@@ -2108,6 +2206,17 @@ async fn git_issue_live(
         linked_number: String::new(),
         linked_sha: String::new(),
         event_count: u32::try_from(events.len()).unwrap_or(0),
+        raw_href: thread
+            .raw_json
+            .as_deref()
+            .filter(|raw| !raw.trim().is_empty())
+            .map(|_| {
+                format!(
+                    "/git/{}/{}/{}/issues/{}/raw",
+                    record.source_name, record.owner, record.name, thread.number
+                )
+            })
+            .unwrap_or_default(),
     };
     render(LiveIssueTmpl {
         theme,
@@ -2252,6 +2361,25 @@ async fn git_pull_live(
             .into_iter()
             .collect(),
         refs: Vec::new(),
+        raw_href: thread
+            .raw_json
+            .as_deref()
+            .filter(|raw| !raw.trim().is_empty())
+            .map(|_| {
+                format!(
+                    "/git/{}/{}/{}/pulls/{}/raw",
+                    record.source_name, record.owner, record.name, thread.number
+                )
+            })
+            .unwrap_or_default(),
+        upstream: format!(
+            "{}/pull/{}",
+            record
+                .upstream_url
+                .trim_end_matches(".git")
+                .trim_end_matches('/'),
+            thread.number
+        ),
     };
     render(LivePullTmpl {
         theme,
