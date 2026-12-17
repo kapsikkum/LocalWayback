@@ -12,10 +12,6 @@
     <h1 class="t-title">Overview</h1>
     <p class="lede t-sm">{{ service_line }}</p>
   </div>
-  <div class="row">
-    <form method="post" action="/admin/integrity/scrub"><input type="hidden" name="next" value="/admin"><button class="btn" type="submit"><svg class="i"><use href="#i-shield"/></svg>Run scrub</button></form>
-    <form method="post" action="/admin/integrity/doctor"><input type="hidden" name="next" value="/admin"><button class="btn" type="submit"><svg class="i"><use href="#i-scan"/></svg>Doctor</button></form>
-  </div>
 </div>
 
 {% if !alerts.is_empty() %}
@@ -98,18 +94,11 @@
 </div>
 
 <section class="panel" id="fixity" aria-labelledby="h-fix">
-  <div class="panel-h"><h2 id="h-fix"><svg class="i"><use href="#i-shield"/></svg>Replica problems</h2><a class="btn btn-sm" href="/admin/integrity">Open integrity</a></div>
-  <div class="tbl-wrap">
-  <table class="tbl tall">
-    <thead><tr><th>Blob</th><th>Tier</th><th>State</th><th>Problem</th><th>Updated</th></tr></thead>
-    <tbody>
-{% for p in problems %}
-      <tr class="is-bad"><td><a class="mono" href="/admin/blobs/{{ p.blob }}">{{ p.short }}</a></td><td>{{ p.tier }}</td><td>{% call ui::status(p.state_class, p.state_label) %}</td><td class="t-xs">{{ p.error }}</td><td class="t-xs">{{ p.updated }}</td></tr>
-{% endfor %}
-    </tbody>
-  </table>
+  <div class="panel-h"><h2 id="h-fix"><svg class="i"><use href="#i-shield"/></svg>Integrity summary</h2><a class="btn btn-sm" href="/admin/integrity">Open integrity</a></div>
+  <div class="panel-b stack">
+    <p class="t-sm">Replica problems: <b>{{ replica_problems }}</b> corrupt or missing. Quarantine open: <b>{{ quarantine_open }}</b>.</p>
+    <p class="t-2">Replica failures, scrub and doctor runs, parity, quarantine and trash live under <a href="/admin/integrity">Integrity</a>.</p>
   </div>
-  <div class="panel-f">{% if problems.is_empty() %}No corrupt or missing replicas are recorded.{% else %}Repairs copy from a verified replica; upstream mismatches stay quarantined.{% endif %}</div>
 </section>
 
 </div>

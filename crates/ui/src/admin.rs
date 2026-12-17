@@ -10,7 +10,7 @@ use std::sync::Arc;
 use askama::Template;
 use axum::Form;
 use axum::Router;
-use axum::extract::{FromRef, FromRequestParts, Path, Query, State};
+use axum::extract::{FromRef, FromRequestParts, OriginalUri, Path, Query, State};
 use axum::http::{HeaderValue, StatusCode, header, request::Parts};
 use axum::middleware;
 use axum::response::{Html, IntoResponse, Redirect, Response};
@@ -98,8 +98,22 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/admin/backups/{id}/delete", post(delete_backup))
         .route("/admin/config", get(config))
         .route("/admin/logs", get(logs))
-        .route("/admin/blobs", get(blob_index))
-        .route("/admin/blobs/{hash}", get(blob))
+        .route("/admin/integrity/blobs", get(blob_index))
+        .route("/admin/integrity/blobs/{hash}", get(blob))
+        .route("/admin/integrity/at-risk", get(at_risk))
+        .route("/admin/integrity/notifications", get(notifications))
+        .route(
+            "/admin/integrity/notifications/{id}/read",
+            post(mark_notification),
+        )
+        .route(
+            "/admin/integrity/notifications/read-all",
+            post(mark_all_notifications),
+        )
+        .route("/admin/blobs", get(blob_index_redirect))
+        .route("/admin/blobs/{hash}", get(blob_redirect))
+        .route("/admin/at-risk", get(at_risk_redirect))
+        .route("/admin/notifications", get(notifications_redirect))
         .route("/admin/crawl", get(crawl))
         .route("/admin/crawl/seeds/{id}/run", post(crawl_run_seed))
         .route("/admin/crawl/seeds/{id}/pause", post(crawl_pause_seed))
@@ -114,13 +128,6 @@ pub fn router(state: Arc<AppState>) -> Router {
             post(crawl_unblock_host),
         )
         .route("/admin/integrity", get(integrity))
-        .route("/admin/at-risk", get(at_risk))
-        .route("/admin/notifications", get(notifications))
-        .route("/admin/notifications/{id}/read", post(mark_notification))
-        .route(
-            "/admin/notifications/read-all",
-            post(mark_all_notifications),
-        )
         .route("/admin/integrity/parity", post(create_parity))
         .route("/admin/integrity/parity/{id}/verify", post(verify_parity))
         .route("/admin/integrity/parity/{id}/repair", post(repair_parity))
@@ -145,6 +152,7 @@ pub fn router(state: Arc<AppState>) -> Router {
             "/admin/integrity/quarantine/{id}/purge",
             post(purge_quarantine),
         )
+        .route("/admin/integrity/blobs/{hash}/verify", post(verify_blob))
         .route("/admin/blobs/{hash}/verify", post(verify_blob))
         .layer(middleware::from_fn_with_state(shared.clone(), gate))
         .with_state(shared)
@@ -456,7 +464,8 @@ struct OverviewPage {
     jobs: Vec<JobRowView>,
     job_counts: JobCountsView,
     origins: Vec<OriginRowView>,
-    problems: Vec<ProblemView>,
+    replica_problems: String,
+    quarantine_open: String,
 }
 
 #[derive(Template)]
@@ -1249,7 +1258,7 @@ fn blob_page(theme: String, detail: BlobDetail) -> BlobPage {
         nav: "admin",
         active: "blob",
         short: short_hash(&hash),
-        next: format!("/admin/blobs/{hash}"),
+        next: format!("/admin/integrity/blobs/{hash}"),
         hash,
         sha256: detail.blob.sha256_hex.clone(),
         size: format_bytes(detail.blob.size_bytes),
@@ -1326,7 +1335,7 @@ fn summary_view(
                 count: format_count(entry.count),
                 bytes: format_bytes(entry.bytes),
                 migration: entry.migration.clone(),
-                link: format!("/admin/at-risk?format={}", entry.format_id),
+                link: format!("/admin/integrity/at-risk?format={}", entry.format_id),
             })
             .collect(),
         at_risk_empty: at_risk.total_items == 0,
@@ -1428,15 +1437,12 @@ async fn overview(
         let jobs = queries::list_jobs(&admin.pool, &Default::default(), None, 8).await?;
         let counts = queries::job_counts(&admin.pool).await?;
         let waiting = queries::waiting_jobs(&admin.pool).await?;
-        let problems = queries::problem_replicas(&admin.pool, 6).await?;
         let db_bytes = queries::database_bytes(&admin.pool).await?;
         let instance = queries::instance_id(&admin.pool).await?;
-        Ok((
-            stats, integrity, jobs, counts, waiting, problems, db_bytes, instance,
-        ))
+        Ok((stats, integrity, jobs, counts, waiting, db_bytes, instance))
     }
     .await;
-    let (stats, integrity, jobs, counts, waiting, problems, db_bytes, instance) = match result {
+    let (stats, integrity, jobs, counts, waiting, db_bytes, instance) = match result {
         Ok(values) => values,
         Err(err) => return error_response(err),
     };
@@ -1553,7 +1559,8 @@ async fn overview(
             .iter()
             .map(|origin| origin_row(origin, stats.items))
             .collect(),
-        problems: problems.iter().map(problem_view).collect(),
+        replica_problems: format_count(integrity.corrupt.saturating_add(integrity.missing)),
+        quarantine_open: format_count(integrity.quarantine_open),
     })
 }
 
@@ -3045,7 +3052,7 @@ async fn at_risk(
                 count: format_count(entry.count),
                 bytes: format_bytes(entry.bytes),
                 migration: entry.migration.clone(),
-                link: format!("/admin/at-risk?format={}", entry.format_id),
+                link: format!("/admin/integrity/at-risk?format={}", entry.format_id),
             })
             .collect(),
         items: report
@@ -3124,19 +3131,43 @@ async fn mark_notification(
     if let Err(err) = notification_repo::mark_ids(&admin.pool, &[id]).await {
         return error_response(err.into());
     }
-    Redirect::to("/admin/notifications").into_response()
+    Redirect::to("/admin/integrity/notifications").into_response()
 }
 
 async fn mark_all_notifications(State(admin): State<Arc<AdminState>>) -> Response {
     if let Err(err) = notification_repo::mark_all(&admin.pool).await {
         return error_response(err.into());
     }
-    Redirect::to("/admin/notifications").into_response()
+    Redirect::to("/admin/integrity/notifications").into_response()
 }
 
 #[derive(Deserialize)]
 struct BlobIndexQuery {
     hash: Option<String>,
+}
+
+fn redirect_with_query(uri: &axum::http::Uri, target: &str) -> Response {
+    let destination = match uri.query() {
+        Some(query) if !query.is_empty() => format!("{target}?{query}"),
+        _ => target.to_string(),
+    };
+    Redirect::to(&destination).into_response()
+}
+
+async fn blob_index_redirect(OriginalUri(uri): OriginalUri) -> Response {
+    redirect_with_query(&uri, "/admin/integrity/blobs")
+}
+
+async fn blob_redirect(OriginalUri(uri): OriginalUri, Path(hash): Path<String>) -> Response {
+    redirect_with_query(&uri, &format!("/admin/integrity/blobs/{hash}"))
+}
+
+async fn at_risk_redirect(OriginalUri(uri): OriginalUri) -> Response {
+    redirect_with_query(&uri, "/admin/integrity/at-risk")
+}
+
+async fn notifications_redirect(OriginalUri(uri): OriginalUri) -> Response {
+    redirect_with_query(&uri, "/admin/integrity/notifications")
 }
 
 async fn blob_index(
@@ -3403,7 +3434,7 @@ async fn verify_blob(
 ) -> Response {
     let admin = admin.with_actor(&actor);
     match commands::enqueue_blob_verify(&admin, &hash).await {
-        Ok(_) => redirect_to(form.next, &format!("/admin/blobs/{hash}")),
+        Ok(_) => redirect_to(form.next, &format!("/admin/integrity/blobs/{hash}")),
         Err(err) => error_response(err),
     }
 }

@@ -15,6 +15,7 @@
 <form method="post" action="/admin/integrity/doctor"><input type="hidden" name="next" value="/admin/integrity"><button class="btn" type="submit"><svg class="i"><use href="#i-scan"/></svg>Doctor</button></form>
 </div>
 </div>
+{% include "admin/_integrity_tabs.html" %}
 <div class="grid-4">
 {% for s in stats %}
 <div class="stat"><div class="lbl">{{ s.label }}</div><div class="fig t-fig">{{ s.fig }}</div><div class="delta">{{ s.delta }}</div></div>
@@ -27,7 +28,7 @@
 <thead><tr><th>Blob</th><th>Tier</th><th>State</th><th>Problem</th><th>Updated</th><th></th></tr></thead>
 <tbody>
 {% for f in problems %}
-<tr><td><a class="mono" href="/admin/blobs/{{ f.blob }}">{{ f.short }}</a></td><td>{{ f.tier }}</td><td>{% call ui::status(f.state_class, f.state_label) %}</td><td class="t-xs">{{ f.error }}</td><td class="t-xs">{{ f.updated }}</td><td><a class="btn btn-sm" href="/admin/blobs/{{ f.blob }}">Inspect</a></td></tr>
+<tr><td><a class="mono" href="/admin/integrity/blobs/{{ f.blob }}">{{ f.short }}</a></td><td>{{ f.tier }}</td><td>{% call ui::status(f.state_class, f.state_label) %}</td><td class="t-xs">{{ f.error }}</td><td class="t-xs">{{ f.updated }}</td><td><a class="btn btn-sm" href="/admin/integrity/blobs/{{ f.blob }}">Inspect</a></td></tr>
 {% endfor %}
 </tbody>
 </table>
@@ -35,7 +36,7 @@
 <div class="panel-f">{% if problems.is_empty() %}No corrupt or missing replicas are recorded.{% else %}Upstream mismatches are never auto-repaired. A replica problem with two healthy copies is healed automatically.{% endif %}</div>
 </section>
 <section class="panel">
-<div class="panel-h"><h2><svg class="i"><use href="#i-alert"/></svg>At-risk formats</h2><a class="btn btn-sm" href="/admin/at-risk">Open report</a></div>
+<div class="panel-h"><h2><svg class="i"><use href="#i-alert"/></svg>At-risk formats</h2><a class="btn btn-sm" href="/admin/integrity/at-risk">Open report</a></div>
 <div class="panel-b stack">
 <div class="row gap-sm"><span class="t-2">{{ summary.at_risk_items }} items</span><span class="t-2">·</span><span class="t-2">{{ summary.at_risk_bytes }} stored</span></div>
 {% if summary.at_risk_empty %}
@@ -70,7 +71,7 @@
 {% for p in parity %}
 <tr>
 <td class="mono t-xs">{{ p.id }}</td>
-<td><a class="mono" href="/admin/blobs/{{ p.blob }}">{{ p.short }}</a></td>
+<td><a class="mono" href="/admin/integrity/blobs/{{ p.blob }}">{{ p.short }}</a></td>
 <td>{% call ui::status(p.state_class, p.state_label) %}</td>
 <td class="t-xs">{{ p.geometry }}<span class="t-3"> · {{ p.shards }}</span></td>
 <td class="num">{{ p.size }}</td>

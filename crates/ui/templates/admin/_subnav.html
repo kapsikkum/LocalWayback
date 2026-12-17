@@ -1,19 +1,16 @@
 <nav class="subnav" aria-label="Admin sections">
-<div class="grp">System</div>
+<div class="grp">Monitor</div>
 <a href="/admin"{% if active == "overview" %} aria-current="page"{% endif %}><svg class="i"><use href="#i-dash"/></svg>Overview</a>
-<a href="/admin/blobs"{% if active == "blob" %} aria-current="page"{% endif %}><svg class="i"><use href="#i-database"/></svg>Blob inspector</a>
-<a href="/admin/integrity"{% if active == "integrity" %} aria-current="page"{% endif %}><svg class="i"><use href="#i-shield"/></svg>Integrity</a>
-<a href="/admin/at-risk"{% if active == "at-risk" %} aria-current="page"{% endif %}><svg class="i"><use href="#i-alert"/></svg>At-risk formats</a>
-<a href="/admin/notifications"{% if active == "notifications" %} aria-current="page"{% endif %}><svg class="i"><use href="#i-info"/></svg>Notifications</a>
-<a href="/jobs"{% if active == "jobs" %} aria-current="page"{% endif %}><svg class="i"><use href="#i-list"/></svg>Jobs</a>
+<a href="/admin/integrity"{% if active == "integrity" || active == "blob" || active == "at-risk" || active == "notifications" %} aria-current="page"{% endif %}><svg class="i"><use href="#i-shield"/></svg>Integrity</a>
+<a href="/admin/jobs"{% if active == "jobs" %} aria-current="page"{% endif %}><svg class="i"><use href="#i-list"/></svg>Jobs</a>
+<a href="/admin/logs"{% if active == "logs" %} aria-current="page"{% endif %}><svg class="i"><use href="#i-file-text"/></svg>Logs</a>
 <div class="grp">Sources</div>
 <a href="/admin/crawl"{% if active == "crawl" %} aria-current="page"{% endif %}><svg class="i"><use href="#i-network"/></svg>Crawler</a>
-<a href="/admin/torrents"{% if active == "torrents" %} aria-current="page"{% endif %}><svg class="i"><use href="#i-activity"/></svg>Torrents and DHT</a>
+<a href="/torrents"{% if active == "torrents" %} aria-current="page"{% endif %}><svg class="i"><use href="#i-activity"/></svg>Torrents</a>
 <div class="grp">Operations</div>
-<!--auth-subnav-admin-->
-<a href="/admin/audit"{% if active == "audit" %} aria-current="page"{% endif %}><svg class="i"><use href="#i-history"/></svg>Audit log</a>
+<a href="/admin/users"{% if active == "users" %} aria-current="page"{% endif %}><svg class="i"><use href="#i-users"/></svg>Users</a>
+<a href="/admin/takedowns"{% if active == "takedowns" %} aria-current="page"{% endif %}><svg class="i"><use href="#i-lock"/></svg>Takedowns</a>
 <a href="/admin/backups"{% if active == "backups" %} aria-current="page"{% endif %}><svg class="i"><use href="#i-archive"/></svg>Backups</a>
+<a href="/admin/audit"{% if active == "audit" %} aria-current="page"{% endif %}><svg class="i"><use href="#i-history"/></svg>Audit log</a>
 <a href="/admin/config"{% if active == "config" %} aria-current="page"{% endif %}><svg class="i"><use href="#i-settings"/></svg>Config</a>
-<a href="/admin/logs"{% if active == "logs" %} aria-current="page"{% endif %}><svg class="i"><use href="#i-file-text"/></svg>Logs</a>
-<a href="/preferences"{% if active == "preferences" %} aria-current="page"{% endif %}><svg class="i"><use href="#i-eye"/></svg>Preferences</a>
 </nav>

@@ -27,15 +27,14 @@ const ROUTES: &[&str] = &[
     "/admin/backups",
     "/admin/config",
     "/admin/logs",
-    "/admin/blobs",
-    "/admin/blobs/latest",
-    "/admin/crawl",
     "/admin/integrity",
-    "/admin/at-risk",
-    "/admin/notifications",
-    "/admin/torrents",
+    "/admin/integrity/blobs",
+    "/admin/integrity/blobs/latest",
+    "/admin/integrity/at-risk",
+    "/admin/integrity/notifications",
+    "/admin/crawl",
     "/admin/takedowns",
-    "/jobs",
+    "/admin/jobs",
     "/preferences",
 ];
 
@@ -46,6 +45,7 @@ const CORE_HREFS: &[&str] = &[
     "/git",
     "/git/",
     "/torrents",
+    "/torrents/setup",
     "/ingest",
     "/search",
     "/static/design-system.css",
@@ -275,6 +275,63 @@ async fn no_inline_script_or_style_anywhere() {
 }
 
 #[tokio::test]
+async fn admin_subnav_is_grouped_and_dropped_duplicates() {
+    let env = env().await;
+    let app = app(env.state.clone());
+    let (status, body, _) = get(&app, "/admin").await;
+    assert_eq!(status, StatusCode::OK);
+    let subnav = body
+        .split("<nav class=\"subnav\"")
+        .nth(1)
+        .and_then(|rest| rest.split("</nav>").next())
+        .expect("admin subnav");
+    for group in ["Monitor", "Sources", "Operations"] {
+        assert!(
+            subnav.contains(&format!(">{group}</div>")),
+            "missing group {group}"
+        );
+    }
+    for href in [
+        "/admin",
+        "/admin/integrity",
+        "/admin/jobs",
+        "/admin/logs",
+        "/admin/crawl",
+        "/torrents",
+        "/admin/users",
+        "/admin/takedowns",
+        "/admin/backups",
+        "/admin/audit",
+        "/admin/config",
+    ] {
+        assert!(
+            subnav.contains(&format!("href=\"{href}\"")),
+            "subnav missing {href}"
+        );
+    }
+    assert!(
+        !subnav.contains("href=\"/preferences\""),
+        "Preferences left the subnav"
+    );
+    assert!(
+        !subnav.contains("href=\"/admin/blobs\""),
+        "Blobs moved under Integrity"
+    );
+    assert!(
+        !subnav.contains("href=\"/admin/at-risk\""),
+        "At-risk moved under Integrity"
+    );
+    assert!(
+        !subnav.contains("href=\"/admin/notifications\""),
+        "Notifications moved under Integrity"
+    );
+    assert!(
+        !subnav.contains("href=\"/admin/torrents\""),
+        "Torrents moved to /torrents"
+    );
+}
+
+#[tokio::test]
 async fn audit_rows_are_escaped() {
     let env = env().await;
     localwayback_core::repos::audit::append(
@@ -300,7 +357,7 @@ async fn audit_rows_are_escaped() {
 async fn unknown_blob_hash_is_404_with_chrome() {
     let env = env().await;
     let app = app(env.state.clone());
-    let (status, body, _) = get(&app, "/admin/blobs/deadbeef").await;
+    let (status, body, _) = get(&app, "/admin/integrity/blobs/deadbeef").await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert!(body.contains("data-theme=\"light\""));
     assert!(body.contains("Skip to content"));
@@ -313,7 +370,7 @@ async fn blob_page_uses_real_identity_and_tier_names() {
     let env = env().await;
     let hash = seed_item(&env, b"hello blob", "hello.txt").await;
     let app = app(env.state.clone());
-    let (status, body, _) = get(&app, &format!("/admin/blobs/{}", &hash[..8])).await;
+    let (status, body, _) = get(&app, &format!("/admin/integrity/blobs/{}", &hash[..8])).await;
     assert_eq!(status, StatusCode::OK);
     assert!(body.contains(&hash), "full BLAKE3 identity is shown");
     assert!(body.contains("10 B"), "real byte size is shown");
@@ -475,13 +532,13 @@ async fn every_internal_href_is_routable() {
             let path = href.split(['?', '#']).next().unwrap_or(&href);
             let known = ROUTES.contains(&path)
                 || CORE_HREFS.contains(&path)
-                || path.starts_with("/admin/blobs/")
+                || path.starts_with("/admin/integrity/blobs/")
+                || path.starts_with("/admin/users/")
                 || path.starts_with("/admin/jobs/")
                 || path.starts_with("/items/")
                 || path.starts_with("/git/")
                 || path.starts_with("/web/")
                 || path.starts_with("/torrents/")
-                || path.starts_with("/setup/torrents")
                 || path == "/oai";
             assert!(known, "{route} links to unknown path {href}");
         }
@@ -672,11 +729,20 @@ async fn integrity_page_gives_parity_its_own_panel_and_blob_page_has_no_stale_co
         between.contains("</section>"),
         "the at-risk panel closes before the parity panel opens"
     );
+    assert!(
+        body.contains("Blob inspector"),
+        "parity links to blob inspector"
+    );
+    let (_, overview, _) = get(&app, "/admin").await;
+    assert!(!overview.contains("action=\"/admin/integrity/scrub\""));
+    assert!(!overview.contains("action=\"/admin/integrity/doctor\""));
+    assert!(overview.contains("href=\"/admin/integrity\""));
+    assert!(!overview.contains("Replica problems</h2>"));
 
     let data = b"inspect me";
     seed_item(&env, data, "inspect.txt").await;
     let hash = blake3::hash(data).to_hex().to_string();
-    let (status, body, _) = get(&app, &format!("/admin/blobs/{hash}")).await;
+    let (status, body, _) = get(&app, &format!("/admin/integrity/blobs/{hash}")).await;
     assert_eq!(status, StatusCode::OK);
     assert!(!body.contains("Not implemented"));
     assert!(!body.contains("Phase 5"));

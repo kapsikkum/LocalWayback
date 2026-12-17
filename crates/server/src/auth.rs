@@ -578,24 +578,10 @@ fn admin_nav_fragment(principal: &AuthPrincipal, path: &str) -> String {
     )
 }
 
-fn subnav_admin_fragment(principal: &AuthPrincipal, path: &str) -> String {
-    if !principal.is_admin() {
-        return String::new();
-    }
-    let users_current = if path == "/admin/users" {
-        " aria-current=\"page\""
-    } else {
-        ""
-    };
-    let takedown_current = if path == "/admin/takedowns" {
-        " aria-current=\"page\""
-    } else {
-        ""
-    };
-    format!(
-        "<a href=\"/admin/users\"{users_current}><svg class=\"i\"><use href=\"#i-users\"/></svg>Users and quotas</a>\
-         <a href=\"/admin/takedowns\"{takedown_current}><svg class=\"i\"><use href=\"#i-lock\"/></svg>Takedowns</a>"
-    )
+fn subnav_admin_fragment(_principal: &AuthPrincipal, _path: &str) -> String {
+    // Admin navigation now lives in `admin/_subnav.html` so direct renders and
+    // server-rendered pages share the same grouped navigation.
+    String::new()
 }
 
 /// Add a hidden CSRF field to every POST form so server-rendered forms work
