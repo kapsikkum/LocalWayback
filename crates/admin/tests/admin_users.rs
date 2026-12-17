@@ -403,7 +403,7 @@ async fn token_is_shown_once_listed_without_secret_and_revoked() {
 async fn collection_visibility_persists_and_is_validated() {
     let env = env().await;
     let app = app(env.state.clone());
-    collections::create(&env.pool, "photos", "Photos", None, None)
+    collections::create(&env.pool, "photos", "Photos", None, None, "public")
         .await
         .expect("collection");
 

@@ -20,7 +20,10 @@ pub use password::{
     HashedPassword, MIN_PASSWORD_LENGTH, hash_password, verify_dummy, verify_password,
 };
 pub use peer::PeerAddr;
-pub use principal::{AuthPrincipal, AuthVia, RequiredAccess, SINGLE_OPERATOR};
+pub use principal::{
+    AuthPrincipal, AuthVia, ItemEditError, RequiredAccess, SINGLE_OPERATOR, may_edit_item,
+    require_item_editor,
+};
 pub use service::{AuthError, AuthService, CreatedLogin};
 pub use session::{
     CSRF_COOKIE, CreatedSession, SESSION_COOKIE, SessionSummary, SessionUser, create_session,
