@@ -32,10 +32,114 @@ pub struct SearchQuery {
     limit: Option<i64>,
     origin: Option<String>,
     media_kind: Option<String>,
+    tag: Option<String>,
+    collection: Option<String>,
     theme: Option<String>,
     saved: Option<String>,
     /// Raw feed token, used only to emit autodiscovery links.
     feed: Option<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+struct SearchParams {
+    q: String,
+    origin: Option<String>,
+    media_kind: Option<String>,
+    tag: Option<String>,
+    collection: Option<String>,
+    saved: Option<String>,
+}
+
+fn percent_encode(value: &str) -> String {
+    url::form_urlencoded::byte_serialize(value.as_bytes()).collect()
+}
+
+impl SearchParams {
+    fn without_saved(&self) -> Self {
+        Self {
+            saved: None,
+            ..self.clone()
+        }
+    }
+
+    fn clear_filters(&self) -> Self {
+        Self {
+            q: self.q.clone(),
+            ..Self::default()
+        }
+    }
+
+    fn href(&self) -> String {
+        let mut out = format!("/search?q={}", percent_encode(&self.q));
+        if let Some(origin) = self.origin.as_deref().filter(|value| !value.is_empty()) {
+            out.push_str(&format!("&origin={}", percent_encode(origin)));
+        }
+        if let Some(kind) = self.media_kind.as_deref().filter(|value| !value.is_empty()) {
+            out.push_str(&format!("&media_kind={}", percent_encode(kind)));
+        }
+        if let Some(tag) = self.tag.as_deref().filter(|value| !value.is_empty()) {
+            out.push_str(&format!("&tag={}", percent_encode(tag)));
+        }
+        if let Some(collection) = self.collection.as_deref().filter(|value| !value.is_empty()) {
+            out.push_str(&format!("&collection={}", percent_encode(collection)));
+        }
+        if let Some(saved) = self.saved.as_deref().filter(|value| !value.is_empty()) {
+            out.push_str(&format!("&saved={}", percent_encode(saved)));
+        }
+        out
+    }
+
+    fn page_href(&self, offset: i64, limit: i64) -> String {
+        format!("{}&offset={offset}&limit={limit}", self.href())
+    }
+
+    fn toggle_origin(&self, key: &str) -> String {
+        let mut next = self.without_saved();
+        next.origin = (self.origin.as_deref() != Some(key)).then(|| key.to_string());
+        next.href()
+    }
+
+    fn toggle_kind(&self, key: &str) -> String {
+        let mut next = self.without_saved();
+        next.media_kind = (self.media_kind.as_deref() != Some(key)).then(|| key.to_string());
+        next.href()
+    }
+
+    fn toggle_tag(&self, key: &str) -> String {
+        let mut next = self.without_saved();
+        next.tag = (self.tag.as_deref() != Some(key)).then(|| key.to_string());
+        next.href()
+    }
+
+    fn toggle_collection(&self, key: &str) -> String {
+        let mut next = self.without_saved();
+        next.collection = (self.collection.as_deref() != Some(key)).then(|| key.to_string());
+        next.href()
+    }
+
+    fn remove_origin(&self) -> String {
+        let mut next = self.without_saved();
+        next.origin = None;
+        next.href()
+    }
+
+    fn remove_kind(&self) -> String {
+        let mut next = self.without_saved();
+        next.media_kind = None;
+        next.href()
+    }
+
+    fn remove_tag(&self) -> String {
+        let mut next = self.without_saved();
+        next.tag = None;
+        next.href()
+    }
+
+    fn remove_collection(&self) -> String {
+        let mut next = self.without_saved();
+        next.collection = None;
+        next.href()
+    }
 }
 
 #[derive(Template)]
@@ -339,12 +443,15 @@ async fn search(
     let mut sort = search::SearchSort::Relevance;
     let mut saved_id = None;
     let mut saved_name = None;
+    let mut saved_filters = None;
+    let mut resolved_collection = None;
 
     if let Some(record) = &saved_record {
         match saved_searches::resolve(&state.pool, record).await {
             Ok(resolved) => {
                 filter = resolved.filter;
                 sort = resolved.sort;
+                saved_filters = Some(resolved.filters);
             }
             Err(localwayback_core::CoreError::NotFound(_)) => {}
             Err(err) => return internal(err),
@@ -358,7 +465,41 @@ async fn search(
             media_kind: query.media_kind.clone().filter(|value| !value.is_empty()),
             ..Default::default()
         };
+        if let Some(tag) = query.tag.as_deref().filter(|value| !value.is_empty()) {
+            let (namespace, value) = tags::split_tag(tag);
+            filter.tag = Some((namespace.to_string(), value.to_string()));
+        }
+        if let Some(collection) = query
+            .collection
+            .as_deref()
+            .filter(|value| !value.is_empty())
+        {
+            let found = match collections::get_by_slug(&state.pool, collection).await {
+                Ok(Some(found)) => Some(found),
+                Ok(None) => match collections::get(&state.pool, collection).await {
+                    Ok(found) => found,
+                    Err(err) => return internal(err),
+                },
+                Err(err) => return internal(err),
+            };
+            if let Some(found) = found {
+                resolved_collection = Some(found.slug.clone());
+                filter.collection_id = Some(found.id);
+            }
+        }
     }
+
+    let active_collection = saved_filters
+        .as_ref()
+        .and_then(|filters| filters.collection.clone())
+        .or(resolved_collection);
+    let active_tag = filter.tag.as_ref().map(|(namespace, value)| {
+        if namespace.is_empty() {
+            value.clone()
+        } else {
+            format!("{namespace}:{value}")
+        }
+    });
 
     let raw_query = saved_record
         .as_ref()
@@ -369,6 +510,14 @@ async fn search(
     let limit = query.limit.unwrap_or(20).clamp(1, 100);
     let offset = query.offset.unwrap_or(0).max(0);
 
+    let params = SearchParams {
+        q: trimmed.to_string(),
+        origin: filter.origin.clone(),
+        media_kind: filter.media_kind.clone(),
+        tag: active_tag.clone(),
+        collection: active_collection.clone(),
+        saved: saved_id.clone(),
+    };
     let mut search_view = view::SearchView {
         query: trimmed.to_string(),
         limit,
@@ -378,6 +527,15 @@ async fn search(
         can_save: signed_in && !trimmed.is_empty(),
         saved_id,
         saved_name,
+        active_tag: active_tag.clone(),
+        active_collection: active_collection.clone(),
+        clear_href: params.clear_filters().href(),
+        remove_origin_href: params.remove_origin(),
+        remove_kind_href: params.remove_kind(),
+        remove_tag_href: params.remove_tag(),
+        remove_collection_href: params.remove_collection(),
+        previous_href: params.page_href((offset - limit).max(0), limit),
+        next_href: params.page_href(offset + limit, limit),
         ..Default::default()
     };
 
@@ -450,6 +608,7 @@ async fn search(
                 count_label: view::format_count(facet.count),
                 css: view::origin_css(&facet.key),
                 active: filter.origin.as_deref() == Some(facet.key.as_str()),
+                href: params.toggle_origin(&facet.key),
             })
             .collect();
         search_view.media_kinds = facets
@@ -462,6 +621,7 @@ async fn search(
                 count_label: view::format_count(facet.count),
                 css: String::new(),
                 active: filter.media_kind.as_deref() == Some(facet.key.as_str()),
+                href: params.toggle_kind(&facet.key),
             })
             .collect();
         search_view.tags = facets
@@ -474,7 +634,8 @@ async fn search(
                 count: facet.count,
                 count_label: view::format_count(facet.count),
                 css: String::new(),
-                active: false,
+                active: active_tag.as_deref() == Some(facet.key.as_str()),
+                href: params.toggle_tag(&facet.key),
             })
             .collect();
         search_view.collections = facets
@@ -486,7 +647,8 @@ async fn search(
                 count: facet.count,
                 count_label: view::format_count(facet.count),
                 css: String::new(),
-                active: false,
+                active: active_collection.as_deref() == Some(facet.key.as_str()),
+                href: params.toggle_collection(&facet.key),
             })
             .collect();
     }
@@ -550,6 +712,8 @@ struct SavedSearchForm {
     q: String,
     origin: Option<String>,
     media_kind: Option<String>,
+    tag: Option<String>,
+    collection: Option<String>,
 }
 
 async fn create_saved_search(
@@ -573,7 +737,8 @@ async fn create_saved_search(
         filters: saved_searches::SavedSearchFilters {
             origin: form.origin.filter(|value| !value.is_empty()),
             media_kind: form.media_kind.filter(|value| !value.is_empty()),
-            ..Default::default()
+            tag: form.tag.filter(|value| !value.is_empty()),
+            collection: form.collection.filter(|value| !value.is_empty()),
         },
         sort: "relevance".to_string(),
     };
