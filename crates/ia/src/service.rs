@@ -903,7 +903,19 @@ fn parse_warc_batches(
     let mut responses = 0usize;
     let mut captures = Vec::with_capacity(BATCH_SIZE);
     let mut reader = warc::WarcReader::new(warc::open_reader(path)?);
-    while let Some(record) = reader.next_record()? {
+    loop {
+        let record = match reader.next_record() {
+            Ok(Some(record)) => record,
+            Ok(None) => break,
+            Err(err) => {
+                if !captures.is_empty() {
+                    let _ = tx.blocking_send(std::mem::take(&mut captures));
+                }
+                return Err(IaError::Warc(format!(
+                    "{err}; stopped after {records} records ({responses} responses)"
+                )));
+            }
+        };
         records += 1;
         if !record.is_capture() {
             continue;

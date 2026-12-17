@@ -286,7 +286,7 @@ pub async fn warc_import(
                 )
                 .await?;
             }
-            tags::tag_item(&state.pool, &item_id, "source:warc").await?;
+            apply_upload_metadata(&state, &upload, &item_id).await?;
             let blob_hash = item.primary_blob_hash.unwrap_or_default();
             (item_id, blob_hash, None)
         }
@@ -341,7 +341,7 @@ pub async fn warc_import(
                         let is_owner =
                             owner.is_some() && owner.as_deref() == principal.user_id.as_deref();
                         let can_access =
-                            principal.is_admin() || is_owner || principal.access().can_read(&item);
+                            principal.is_admin() || is_owner || principal.access().can_list(&item);
                         can_access.then_some((
                             existing_item.to_string(),
                             existing

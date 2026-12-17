@@ -111,21 +111,43 @@ impl JobQueue {
         let id = new_id();
         let now = now_ms();
         let mut tx = self.pool.begin().await?;
-        let claimed = crate::db::query(
+        let current: Option<Option<String>> =
+            crate::db::query_scalar("SELECT warc_job_id FROM uploads WHERE id = ?")
+                .bind(upload_id)
+                .fetch_optional(&mut *tx)
+                .await?;
+        let Some(current_job) = current else {
+            tx.rollback().await?;
+            return Ok(None);
+        };
+        if let Some(job_id) = current_job.as_deref() {
+            let status: Option<String> =
+                crate::db::query_scalar("SELECT status FROM jobs WHERE id = ?")
+                    .bind(job_id)
+                    .fetch_optional(&mut *tx)
+                    .await?;
+            if status
+                .as_deref()
+                .is_some_and(|status| matches!(status, "queued" | "running" | "succeeded"))
+            {
+                tx.rollback().await?;
+                return Ok(None);
+            }
+        }
+        let cas_sql = if crate::db::is_postgres() {
             "UPDATE uploads SET warc_job_id = ?, updated_at = ?
-             WHERE id = ?
-               AND (warc_job_id IS NULL
-                    OR NOT EXISTS (
-                        SELECT 1 FROM jobs
-                        WHERE jobs.id = uploads.warc_job_id
-                          AND jobs.status IN ('queued', 'running', 'succeeded')
-                    ))",
-        )
-        .bind(&id)
-        .bind(now)
-        .bind(upload_id)
-        .execute(&mut *tx)
-        .await?;
+             WHERE id = ? AND warc_job_id IS NOT DISTINCT FROM ?"
+        } else {
+            "UPDATE uploads SET warc_job_id = ?, updated_at = ?
+             WHERE id = ? AND warc_job_id IS ?"
+        };
+        let claimed = crate::db::query(cas_sql)
+            .bind(&id)
+            .bind(now)
+            .bind(upload_id)
+            .bind(current_job.as_deref())
+            .execute(&mut *tx)
+            .await?;
         if claimed.rows_affected() != 1 {
             tx.rollback().await?;
             return Ok(None);

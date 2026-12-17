@@ -1057,14 +1057,30 @@ async fn chunked_warc_does_not_reuse_an_inaccessible_item() {
     .fetch_one(&fixture.state.pool)
     .await
     .expect("capture item");
-    assert_eq!(capture_item, bob_item);
+    let blobs: (Option<String>, Option<String>) = localwayback_core::db::query_as(
+        "SELECT (SELECT primary_blob_hash FROM items WHERE id = ?),
+                (SELECT primary_blob_hash FROM items WHERE id = ?)",
+    )
+    .bind(&alice_item)
+    .bind(&bob_item)
+    .fetch_one(&fixture.state.pool)
+    .await
+    .expect("item blobs");
+    if blobs.0 == blobs.1 {
+        assert_eq!(capture_item, bob_item, "same blob may move the capture");
+    } else {
+        assert_eq!(capture_item, alice_item, "different blob must not steal");
+    }
     let imported: String = localwayback_core::db::query_scalar(
         "SELECT item_id FROM warc_imports WHERE filename = 'private.warc'",
     )
     .fetch_one(&fixture.state.pool)
     .await
     .expect("warc import");
-    assert_eq!(imported, bob_item);
+    assert_eq!(
+        imported, alice_item,
+        "Alice's import row must not be repointed"
+    );
     let old_item = status_of(
         app,
         "GET",

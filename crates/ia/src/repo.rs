@@ -171,7 +171,8 @@ pub async fn insert_capture(pool: &AnyPool, capture: &NewCapture) -> Result<(Str
             "UPDATE web_captures
              SET warc_item_id = ?, warc_blob_hash = ?, source_ref = ?,
                  provenance_json = ?, updated_at = ?
-             WHERE id = ? AND (warc_item_id IS NULL OR warc_item_id <> ?)",
+             WHERE id = ? AND warc_blob_hash = ?
+               AND (warc_item_id IS NULL OR warc_item_id <> ?)",
         )
         .bind(item_id)
         .bind(&capture.warc_blob_hash)
@@ -179,6 +180,7 @@ pub async fn insert_capture(pool: &AnyPool, capture: &NewCapture) -> Result<(Str
         .bind(&capture.provenance_json)
         .bind(now)
         .bind(&existing)
+        .bind(&capture.warc_blob_hash)
         .bind(item_id)
         .execute(pool)
         .await?;
@@ -506,7 +508,8 @@ pub async fn warc_import_upsert(
              item_id = excluded.item_id,
              records = excluded.records,
              responses = excluded.responses,
-             updated_at = excluded.updated_at",
+             updated_at = excluded.updated_at
+         WHERE warc_imports.item_id = excluded.item_id",
     )
     .bind(new_id())
     .bind(filename)

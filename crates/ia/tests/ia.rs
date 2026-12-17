@@ -581,3 +581,52 @@ async fn warc_import_indexes_responses_with_offsets() {
     assert_eq!(imports, 1);
     let _ = warc::read_all(&path).expect("parser still reads the fixture");
 }
+
+#[tokio::test]
+async fn cross_warc_capture_conflict_keeps_original_offsets() {
+    let env = env().await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let shared = warc_record("http://example.org/shared", "same");
+    let prefix = warc_record("http://example.org/prefix", "other");
+    let first_path = dir.path().join("first.warc");
+    let second_path = dir.path().join("second.warc");
+    std::fs::write(&first_path, &shared).expect("first warc");
+    std::fs::write(&second_path, format!("{prefix}{shared}")).expect("second warc");
+
+    let first = env
+        .service
+        .import_warc(&first_path, "first.warc", None, &[])
+        .await
+        .expect("first import");
+    let second = env
+        .service
+        .import_warc(&second_path, "second.warc", None, &[])
+        .await
+        .expect("second import");
+    assert_ne!(first.item_id, second.item_id);
+
+    let first_blob: Option<String> =
+        localwayback_core::db::query_scalar("SELECT primary_blob_hash FROM items WHERE id = ?")
+            .bind(&first.item_id)
+            .fetch_one(&env.pool)
+            .await
+            .expect("first blob");
+    let second_blob: Option<String> =
+        localwayback_core::db::query_scalar("SELECT primary_blob_hash FROM items WHERE id = ?")
+            .bind(&second.item_id)
+            .fetch_one(&env.pool)
+            .await
+            .expect("second blob");
+    assert_ne!(first_blob, second_blob);
+
+    let row: (String, Option<String>, i64, i64) = localwayback_core::db::query_as(
+        "SELECT warc_item_id, warc_blob_hash, warc_offset, warc_length
+         FROM web_captures WHERE original_url = 'http://example.org/shared'",
+    )
+    .fetch_one(&env.pool)
+    .await
+    .expect("capture");
+    assert_eq!(row.0, first.item_id, "capture stays on the original item");
+    assert_eq!(row.1, first_blob, "capture stays on the original blob");
+    assert_eq!(row.2, 0, "offsets match the original WARC");
+}
