@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+{% block title %}Commits · {{ commits.owner }}/{{ commits.repo }} · LocalWayback{% endblock %}
+{% block content %}
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/">Archive</a><span class="sep-dot"></span><a href="/git">Git</a><span class="sep-dot"></span><a href="/git/{{ commits.source }}/{{ commits.owner }}/{{ commits.repo }}">{{ commits.owner }}/{{ commits.repo }}</a><span class="sep-dot"></span><span>Commits</span></nav>
+
+<div class="page-head">
+  <div class="grow">
+    <h1 class="t-title">Commits</h1>
+    <p class="lede"><span class="mono">{{ commits.owner }}/{{ commits.repo }}</span> · recent commits at the archived head.</p>
+  </div>
+  <a class="btn" href="/git/{{ commits.source }}/{{ commits.owner }}/{{ commits.repo }}"><svg class="i"><use href="#i-chev-l"/></svg>Repository</a>
+</div>
+
+<section class="panel">
+  <div class="panel-h"><h2><svg class="i"><use href="#i-git-commit"/></svg>Recent commits</h2><span class="t-xs t-3">{{ commits.commits.len() }}</span></div>
+  {% if commits.commits.is_empty() %}
+  <div class="panel-b"><p class="t-sm t-2">No commits are recorded for this repository yet.</p></div>
+  {% else %}
+  <div>
+    {% for c in commits.commits %}
+    <div class="commit">
+      <div>
+        <a class="msg" href="{{ c.href }}">{{ c.message }}</a>
+        <div class="by">{{ c.by }} · <span class="nw">{{ c.date }}</span></div>
+      </div>
+      <a class="sha" href="{{ c.href }}">{{ c.sha }}</a>
+    </div>
+    {% endfor %}
+  </div>
+  {% endif %}
+</section>
+{% endblock %}

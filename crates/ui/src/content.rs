@@ -159,6 +159,13 @@ fn build(app: Option<Arc<AppState>>) -> Router {
         .route("/git/{source}/{owner}/{repo}/sync", post(git_sync_now))
         .route("/git/{source}/{owner}/{repo}/tree/{*path}", get(git_tree))
         .route("/git/{source}/{owner}/{repo}/blob/{*path}", get(git_blob))
+        .route("/git/{source}/{owner}/{repo}/commits", get(git_commits))
+        .route(
+            "/git/{source}/{owner}/{repo}/commits/{sha}",
+            get(git_commit),
+        )
+        .route("/git/{source}/{owner}/{repo}/issues", get(git_issues))
+        .route("/git/{source}/{owner}/{repo}/pulls", get(git_pulls))
         .route("/git/{source}/{owner}/{repo}", get(git_repo))
         .route(
             "/git/{source}/{owner}/{repo}/issues/{number}",
@@ -304,7 +311,6 @@ struct LiveCommitRow {
     by: String,
     date: String,
     sha: String,
-    has_diff: bool,
 }
 
 #[derive(Serialize)]
@@ -342,6 +348,9 @@ struct LiveGitRepo {
     licence: String,
     stars: String,
     branches: String,
+    branch: String,
+    replica_kind: String,
+    replica_label: String,
     snapshot_date: String,
     snapshot_time: String,
     head: String,
@@ -362,6 +371,67 @@ struct LiveGitRepo {
     replicas: Vec<LiveReplica>,
     wiki_pages: Vec<LiveWikiNav>,
     wiki_href: String,
+}
+
+#[derive(Serialize)]
+struct GitCommitRowView {
+    sha: String,
+    href: String,
+    message: String,
+    by: String,
+    date: String,
+}
+
+struct GitCommitsView {
+    source: String,
+    owner: String,
+    repo: String,
+    commits: Vec<GitCommitRowView>,
+}
+
+struct GitCommitDetailView {
+    source: String,
+    owner: String,
+    repo: String,
+    sha: String,
+    message: String,
+    author: String,
+    date: String,
+    body: String,
+    stat: String,
+}
+
+struct GitThreadListView {
+    source: String,
+    owner: String,
+    repo: String,
+    heading: String,
+    singular: String,
+    items: Vec<LiveThreadRow>,
+}
+
+#[derive(Template)]
+#[template(path = "content/git_commits_live.html")]
+struct LiveCommitsTmpl<'a> {
+    theme: &'static str,
+    nav: &'static str,
+    commits: &'a GitCommitsView,
+}
+
+#[derive(Template)]
+#[template(path = "content/git_commit_live.html")]
+struct LiveCommitTmpl<'a> {
+    theme: &'static str,
+    nav: &'static str,
+    commit: &'a GitCommitDetailView,
+}
+
+#[derive(Template)]
+#[template(path = "content/git_threads_live.html")]
+struct LiveThreadsTmpl<'a> {
+    theme: &'static str,
+    nav: &'static str,
+    list: &'a GitThreadListView,
 }
 
 #[derive(Serialize)]
@@ -1093,6 +1163,303 @@ async fn git_blob(
     })
 }
 
+async fn git_commits(
+    State(state): State<Arc<ContentState>>,
+    Extension(Theme(theme)): Extension<Theme>,
+    Path((source, owner, repo)): Path<(String, String, String)>,
+) -> Response {
+    if let Some(app) = state.app() {
+        let Some((_, record)) = find_repo(&state, &source, &owner, &repo).await else {
+            return not_found(
+                theme,
+                "Repository not archived",
+                "There is no snapshot for this repository in the archive.",
+            );
+        };
+        let snapshots = git_store::snapshots(&app.pool, &record.id)
+            .await
+            .unwrap_or_default();
+        let head = snapshots
+            .first()
+            .map(|snapshot| snapshot.head_sha.clone())
+            .or(record.last_commit_sha.clone())
+            .unwrap_or_default();
+        let commits = if head.is_empty() {
+            Vec::new()
+        } else {
+            browse::overview(
+                &app.config.git.binary,
+                &app.data_dir.join("git").join(format!("{}.git", record.id)),
+                &head,
+            )
+            .await
+            .map(|data| {
+                data.commits
+                    .iter()
+                    .map(|commit| GitCommitRowView {
+                        sha: short_sha(&commit.sha),
+                        href: format!(
+                            "/git/{}/{}/{}/commits/{}",
+                            record.source_name, record.owner, record.name, commit.sha
+                        ),
+                        message: commit.message.clone(),
+                        by: commit.author.clone(),
+                        date: commit.date.clone(),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+        };
+        let view = GitCommitsView {
+            source: record.source_name,
+            owner: record.owner,
+            repo: record.name,
+            commits,
+        };
+        return render(LiveCommitsTmpl {
+            theme,
+            nav: "git",
+            commits: &view,
+        });
+    }
+    if !matches_repo(&state, &source, &owner, &repo) {
+        return not_found(
+            theme,
+            "Repository not archived",
+            "There is no snapshot for this repository in the archive.",
+        );
+    }
+    let repo = &state.data.repo;
+    let view = GitCommitsView {
+        source: repo.source.to_string(),
+        owner: repo.owner.to_string(),
+        repo: repo.repo.to_string(),
+        commits: repo
+            .commits
+            .iter()
+            .map(|commit| GitCommitRowView {
+                sha: commit.sha.to_string(),
+                href: format!(
+                    "/git/{}/{}/{}/commits/{}",
+                    repo.source, repo.owner, repo.repo, commit.sha
+                ),
+                message: commit.message.to_string(),
+                by: commit.by.to_string(),
+                date: commit.date.to_string(),
+            })
+            .collect(),
+    };
+    render(LiveCommitsTmpl {
+        theme,
+        nav: "git",
+        commits: &view,
+    })
+}
+
+async fn git_commit(
+    State(state): State<Arc<ContentState>>,
+    Extension(Theme(theme)): Extension<Theme>,
+    Path((source, owner, repo, sha)): Path<(String, String, String, String)>,
+) -> Response {
+    if let Some(app) = state.app() {
+        let Some((_, record)) = find_repo(&state, &source, &owner, &repo).await else {
+            return not_found(
+                theme,
+                "Repository not archived",
+                "There is no snapshot for this repository in the archive.",
+            );
+        };
+        let bare = app.data_dir.join("git").join(format!("{}.git", record.id));
+        let detail = match browse::commit_detail(&app.config.git.binary, &bare, &sha).await {
+            Ok(detail) => detail,
+            Err(_) => {
+                return not_found(
+                    theme,
+                    "Commit not archived",
+                    "That commit is not in the mirrored repository.",
+                );
+            }
+        };
+        let view = GitCommitDetailView {
+            source: record.source_name,
+            owner: record.owner,
+            repo: record.name,
+            sha: detail.sha,
+            message: detail.message,
+            author: detail.author,
+            date: detail.date,
+            body: detail.body,
+            stat: detail.stat,
+        };
+        return render(LiveCommitTmpl {
+            theme,
+            nav: "git",
+            commit: &view,
+        });
+    }
+    if !matches_repo(&state, &source, &owner, &repo) {
+        return not_found(
+            theme,
+            "Repository not archived",
+            "There is no snapshot for this repository in the archive.",
+        );
+    }
+    let repo = &state.data.repo;
+    let Some(commit) = repo
+        .commits
+        .iter()
+        .find(|commit| commit.sha.starts_with(&sha) || sha.starts_with(commit.sha))
+    else {
+        return not_found(
+            theme,
+            "Commit not archived",
+            "That commit is not in the mirrored repository.",
+        );
+    };
+    let view = GitCommitDetailView {
+        source: repo.source.to_string(),
+        owner: repo.owner.to_string(),
+        repo: repo.repo.to_string(),
+        sha: commit.sha.to_string(),
+        message: commit.message.to_string(),
+        author: commit.by.to_string(),
+        date: commit.date.to_string(),
+        body: String::new(),
+        stat: String::new(),
+    };
+    render(LiveCommitTmpl {
+        theme,
+        nav: "git",
+        commit: &view,
+    })
+}
+
+async fn git_threads_page(
+    state: &ContentState,
+    theme: &'static str,
+    source: &str,
+    owner: &str,
+    repo: &str,
+    pull_request: bool,
+) -> Response {
+    let kind = if pull_request {
+        "pull_request"
+    } else {
+        "issue"
+    };
+    let heading = if pull_request {
+        "Pull requests"
+    } else {
+        "Issues"
+    };
+    let singular = if pull_request {
+        "pull request"
+    } else {
+        "issue"
+    };
+    if let Some(app) = state.app() {
+        let Some((_, record)) = find_repo(state, source, owner, repo).await else {
+            return not_found(
+                theme,
+                "Repository not archived",
+                "There is no snapshot for this repository in the archive.",
+            );
+        };
+        let items = git_store::threads(&app.pool, &record.id, kind)
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .map(|thread| live_thread_row(&record, thread))
+            .collect();
+        let view = GitThreadListView {
+            source: record.source_name,
+            owner: record.owner,
+            repo: record.name,
+            heading: heading.to_string(),
+            singular: singular.to_string(),
+            items,
+        };
+        return render(LiveThreadsTmpl {
+            theme,
+            nav: "git",
+            list: &view,
+        });
+    }
+    if !matches_repo(state, source, owner, repo) {
+        return not_found(
+            theme,
+            "Repository not archived",
+            "There is no snapshot for this repository in the archive.",
+        );
+    }
+    let repo = &state.data.repo;
+    let items = repo
+        .threads
+        .iter()
+        .filter(|thread| {
+            if pull_request {
+                thread.kind == "merged" || thread.by_line.starts_with("pull request")
+            } else {
+                !thread.by_line.starts_with("pull request")
+            }
+        })
+        .map(|thread| LiveThreadRow {
+            kind: thread.kind.to_string(),
+            title: thread.title.to_string(),
+            number: thread.number.to_string(),
+            labels: thread
+                .labels
+                .iter()
+                .map(|label| LiveLabel {
+                    text: label.text.to_string(),
+                    dot: label.dot.to_string(),
+                })
+                .collect(),
+            by_line: thread.by_line.to_string(),
+            state_kind: thread.state_kind.to_string(),
+            state_label: thread.state_label.to_string(),
+            comments: thread.comments,
+            updated: thread.updated.to_string(),
+            selected: false,
+            gone: thread.gone,
+            href: if thread.href.starts_with('/') {
+                thread.href.to_string()
+            } else {
+                String::new()
+            },
+        })
+        .collect();
+    let view = GitThreadListView {
+        source: repo.source.to_string(),
+        owner: repo.owner.to_string(),
+        repo: repo.repo.to_string(),
+        heading: heading.to_string(),
+        singular: singular.to_string(),
+        items,
+    };
+    render(LiveThreadsTmpl {
+        theme,
+        nav: "git",
+        list: &view,
+    })
+}
+
+async fn git_issues(
+    State(state): State<Arc<ContentState>>,
+    Extension(Theme(theme)): Extension<Theme>,
+    Path((source, owner, repo)): Path<(String, String, String)>,
+) -> Response {
+    git_threads_page(&state, theme, &source, &owner, &repo, false).await
+}
+
+async fn git_pulls(
+    State(state): State<Arc<ContentState>>,
+    Extension(Theme(theme)): Extension<Theme>,
+    Path((source, owner, repo)): Path<(String, String, String)>,
+) -> Response {
+    git_threads_page(&state, theme, &source, &owner, &repo, true).await
+}
+
 async fn git_sync_now(
     app: Option<Extension<Arc<AppState>>>,
     Path((source, owner, name)): Path<(String, String, String)>,
@@ -1278,6 +1645,70 @@ async fn find_repo(
     Some((app, record))
 }
 
+fn live_thread_row(
+    record: &localwayback_git::GitRepoRecord,
+    thread: localwayback_git::GitThreadRecord,
+) -> LiveThreadRow {
+    let gone = thread.vanished_upstream != 0;
+    let (kind, state_kind, state_label) = if gone {
+        ("issue".to_string(), "warn", "vanished upstream")
+    } else if thread.kind == "pull_request" {
+        let raw: serde_json::Value = thread
+            .raw_json
+            .as_deref()
+            .and_then(|raw| serde_json::from_str(raw).ok())
+            .unwrap_or(serde_json::Value::Null);
+        let merged = raw
+            .get("pull_request")
+            .and_then(|pull| pull.get("merged_at"))
+            .is_some_and(|value| !value.is_null());
+        if merged {
+            ("merged".to_string(), "none", "merged")
+        } else if thread.state.as_deref() == Some("closed") {
+            ("issue-closed".to_string(), "none", "closed")
+        } else {
+            ("issue".to_string(), "ok", "open")
+        }
+    } else if thread.state.as_deref() == Some("closed") {
+        ("issue-closed".to_string(), "none", "closed")
+    } else {
+        ("issue".to_string(), "ok", "open")
+    };
+    LiveThreadRow {
+        kind,
+        title: thread.title,
+        number: format!("#{}", thread.number),
+        labels: label_list(&thread.labels_json),
+        by_line: format!(
+            "{} by {}",
+            if thread.kind == "pull_request" {
+                "pull request"
+            } else {
+                "opened"
+            },
+            thread.author.unwrap_or_else(|| "unknown".to_string())
+        ),
+        state_kind: state_kind.to_string(),
+        state_label: state_label.to_string(),
+        comments: u32::try_from(thread.comment_count).unwrap_or(0),
+        updated: fmt_ms(thread.updated_at_upstream, DAY),
+        selected: false,
+        gone,
+        href: format!(
+            "/git/{}/{}/{}/{}/{}",
+            record.source_name,
+            record.owner,
+            record.name,
+            if thread.kind == "pull_request" {
+                "pulls"
+            } else {
+                "issues"
+            },
+            thread.number
+        ),
+    }
+}
+
 async fn git_repo_live(
     state: &ContentState,
     theme: &'static str,
@@ -1339,7 +1770,6 @@ async fn git_repo_live(
                     by: commit.author.clone(),
                     date: commit.date.clone(),
                     sha: short_sha(&commit.sha),
-                    has_diff: true,
                 })
                 .collect()
         })
@@ -1394,73 +1824,18 @@ async fn git_repo_live(
         .unwrap_or_default()
         .into_iter()
         .filter(|thread| thread.kind == "issue" || thread.kind == "pull_request")
-        .map(|thread| {
-            let gone = thread.vanished_upstream != 0;
-            let (kind, state_kind, state_label) = if gone {
-                ("issue".to_string(), "warn", "vanished upstream")
-            } else if thread.kind == "pull_request" {
-                let raw: serde_json::Value = thread
-                    .raw_json
-                    .as_deref()
-                    .and_then(|raw| serde_json::from_str(raw).ok())
-                    .unwrap_or(serde_json::Value::Null);
-                let merged = raw
-                    .get("pull_request")
-                    .and_then(|pull| pull.get("merged_at"))
-                    .is_some_and(|value| !value.is_null());
-                if merged {
-                    ("merged".to_string(), "none", "merged")
-                } else if thread.state.as_deref() == Some("closed") {
-                    ("issue-closed".to_string(), "none", "closed")
-                } else {
-                    ("issue".to_string(), "ok", "open")
-                }
-            } else if thread.state.as_deref() == Some("closed") {
-                ("issue-closed".to_string(), "none", "closed")
-            } else {
-                ("issue".to_string(), "ok", "open")
-            };
-            LiveThreadRow {
-                kind,
-                title: thread.title,
-                number: format!("#{}", thread.number),
-                labels: label_list(&thread.labels_json),
-                by_line: format!(
-                    "{} by {}",
-                    if thread.kind == "pull_request" {
-                        "pull request"
-                    } else {
-                        "opened"
-                    },
-                    thread.author.unwrap_or_else(|| "unknown".to_string())
-                ),
-                state_kind: state_kind.to_string(),
-                state_label: state_label.to_string(),
-                comments: u32::try_from(thread.comment_count).unwrap_or(0),
-                updated: fmt_ms(thread.updated_at_upstream, DAY),
-                selected: false,
-                gone,
-                href: format!(
-                    "/git/{}/{}/{}/{}/{}",
-                    record.source_name,
-                    record.owner,
-                    record.name,
-                    if thread.kind == "pull_request" {
-                        "pulls"
-                    } else {
-                        "issues"
-                    },
-                    thread.number
-                ),
-            }
-        })
+        .map(|thread| live_thread_row(&record, thread))
         .collect::<Vec<_>>();
     let mut replicas = Vec::new();
+    let mut present_replicas = 0usize;
     if let Some(hash) = latest.and_then(|snapshot| snapshot.bundle_blob_hash.as_deref()) {
         for replica in replicas::list_for_blob(&app.pool, hash)
             .await
             .unwrap_or_default()
         {
+            if replica.state == "present" {
+                present_replicas += 1;
+            }
             replicas.push(LiveReplica {
                 tier: replica.tier,
                 icon: "icon".to_string(),
@@ -1468,6 +1843,22 @@ async fn git_repo_live(
             });
         }
     }
+    let total_replicas = replicas.len();
+    let (replica_kind, replica_label) = if total_replicas == 0 {
+        ("none", "no bundle replicas".to_string())
+    } else if present_replicas == total_replicas {
+        (
+            "ok",
+            format!("{present_replicas} of {total_replicas} present"),
+        )
+    } else if present_replicas > 0 {
+        (
+            "warn",
+            format!("{present_replicas} of {total_replicas} present"),
+        )
+    } else {
+        ("bad", format!("0 of {total_replicas} present"))
+    };
     let readme = browse_data
         .as_ref()
         .and_then(|data| data.readme.clone())
@@ -1497,6 +1888,9 @@ async fn git_repo_live(
             .map(|stars| format!("{stars} stars at capture"))
             .unwrap_or_else(|| "stars not recorded".into()),
         branches: format!("{ref_count} refs"),
+        branch: record.default_branch.clone().unwrap_or_default(),
+        replica_kind: replica_kind.to_string(),
+        replica_label,
         snapshot_date: fmt_ms(latest.map(|snapshot| snapshot.taken_at), DAY),
         snapshot_time: fmt_ms(latest.map(|snapshot| snapshot.taken_at), HHMM),
         head: short_sha(&head),

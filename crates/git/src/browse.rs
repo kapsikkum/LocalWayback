@@ -48,6 +48,16 @@ pub struct BrowseData {
     pub readme: Option<String>,
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct CommitDetail {
+    pub sha: String,
+    pub message: String,
+    pub author: String,
+    pub date: String,
+    pub body: String,
+    pub stat: String,
+}
+
 pub fn cache_key(binary: &Path, bare: &Path, head: &str) -> String {
     format!("{}:{}:{head}", binary.display(), bare.display())
 }
@@ -147,6 +157,43 @@ async fn load(binary: &Path, bare: &Path, head: &str) -> Result<BrowseData> {
     }
 
     Ok(data)
+}
+
+/// One commit's metadata, full message and diffstat. `rev` is restricted to a
+/// hex object name so it can never be parsed as a git option.
+pub async fn commit_detail(binary: &Path, bare: &Path, rev: &str) -> Result<CommitDetail> {
+    if rev.is_empty() || rev.len() > 64 || !rev.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err(GitError::InvalidReference(rev.to_string()));
+    }
+    let summary = run(
+        binary,
+        bare,
+        &["show", "-s", "--format=%H%x00%s%x00%an%x00%ct%x00%B", rev],
+    )
+    .await?;
+    let mut parts = summary.splitn(5, '\0');
+    let sha = parts.next().unwrap_or_default().to_string();
+    let message = parts.next().unwrap_or_default().to_string();
+    let author = parts.next().unwrap_or_default().to_string();
+    let date = parts
+        .next()
+        .and_then(|stamp| stamp.parse::<i64>().ok())
+        .map(format_date)
+        .unwrap_or_default();
+    let body = parts.next().unwrap_or_default().trim().to_string();
+    let stat = run(binary, bare, &["show", "--stat", "--format=", rev])
+        .await
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    Ok(CommitDetail {
+        sha,
+        message,
+        author,
+        date,
+        body,
+        stat,
+    })
 }
 
 fn format_date(stamp: i64) -> String {
