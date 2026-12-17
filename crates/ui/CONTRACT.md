@@ -93,29 +93,7 @@ preview serves the reader routes and a 404 with the same chrome.
 
 ## 6. Fixtures
 
-```
-src/fixtures/mod.rs      // declares the areas
-src/fixtures/core.rs     // reader data
-src/fixtures/admin.rs    // admin worker
-src/fixtures/content.rs  // content worker
-```
-
-`src/fixtures/mod.rs` declares all three unconditionally and behind no feature
-flag:
-
-```rust
-pub mod admin;
-pub mod content;
-pub mod core;
-```
-
-The core tree ships empty placeholder files at `src/fixtures/admin.rs` and
-`src/fixtures/content.rs` **only** so the standalone preview compiles. Their
-owners overwrite those two files in full; the placeholders contain no code.
-
-Fixture structs are plain `serde::Serialize` values, no DB handles, no
-blocking I/O. They are replaced one-for-one by repository calls later; template
-fields stay the same.
+Fixtures and demo routers have been removed. Every route reads `AppState`.
 
 ## 7. CSP and assets
 

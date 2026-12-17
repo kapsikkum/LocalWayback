@@ -2,8 +2,8 @@
 
 Server-rendered Askama screens mounted by `crates/server` on the same router as
 the JSON API. Reader pages read the live repositories through the shared
-`localwayback-app::AppState`; admin and content screens still use fixtures until
-their backends land.
+`localwayback-app::AppState`; admin, torrent and content screens read live
+repositories too.
 
 ## Run
 
@@ -26,9 +26,9 @@ crates/ui/
 │   ├── routes.rs               reader handlers (real repositories)
 │   ├── view.rs                 owned view models + formatting/highlighting
 │   ├── upload.rs               /upload page + streaming multipart fallback
-│   ├── admin.rs                /admin* fixtures (isolated)
-│   ├── content.rs              /git*, /torrents*, /web*, /ingest, /export
-│   ├── fixtures/               fixture data for the two modules above
+│   ├── admin.rs                /admin* live admin console
+│   ├── content.rs              /git*, /web*, /ingest, /export
+│   ├── torrents.rs             /torrents* live torrent index and setup
 │   └── web/                    CSP, embedded static assets, theme resolution
 ├── templates/                  base, partials, reader/, admin/, content/
 └── static/                     design-system.css, app.js, theme.js, upload.js
