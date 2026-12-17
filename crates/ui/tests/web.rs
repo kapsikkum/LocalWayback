@@ -743,8 +743,12 @@ async fn wayback_rejects_malformed_filters_and_clamps_page() {
         format!("{page}&year=20x0"),
         format!("{page}&day=20000230"),
         format!("{page}&status=9xx"),
+        "/web?page=abc".to_string(),
+        "/web?page=0".to_string(),
         "/web/site?site=*.&status=bogus".to_string(),
         "/web/site?site=*.".to_string(),
+        "/web/site?site=example.com/*&year=20x0".to_string(),
+        "/web/site?site=example.com/*&day=20000230".to_string(),
         "/web?q=example.com/*&status=bogus".to_string(),
     ] {
         let (status, _) = body(router.clone(), &path).await;
@@ -754,12 +758,21 @@ async fn wayback_rejects_malformed_filters_and_clamps_page() {
     let (status, html) = body(router.clone(), &format!("{page}&year=&day=&status=")).await;
     assert_eq!(status, StatusCode::OK);
     assert!(html.contains("Captures of"), "{html}");
-    for path in ["/web?page=not-a-number", "/web?page=999"] {
-        let (status, html) = body(router.clone(), path).await;
-        assert_eq!(status, StatusCode::OK, "{path}");
-        assert!(html.contains("Sites"), "{path}: {html}");
-        assert!(!html.contains("Invalid wayback query"), "{path}: {html}");
-    }
+    let (status, html) = body(router.clone(), "/web?page=999").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(html.contains("Sites"), "{html}");
+    assert!(!html.contains("Invalid wayback query"), "{html}");
+
+    let (status, _, bytes) = request(
+        router,
+        Request::get(format!("{page}&year=20x0&theme=dark"))
+            .body(Body::empty())
+            .expect("request"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let html = String::from_utf8_lossy(&bytes);
+    assert!(html.contains("data-theme=\"dark\""), "{html}");
 }
 
 #[tokio::test]

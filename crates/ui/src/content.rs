@@ -4,6 +4,8 @@
 //! application state) and every handler.
 
 use std::collections::HashMap;
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -2579,7 +2581,6 @@ const SITE_PAGE_SIZE: i64 = 24;
 const RECENT_LIMIT: i64 = 24;
 const LANDING_CACHE_TTL: Duration = Duration::from_secs(60);
 
-#[derive(Clone)]
 struct LandingSnapshot {
     sites: Vec<ia_repo::SiteSummary>,
     total_captures: i64,
@@ -2587,14 +2588,22 @@ struct LandingSnapshot {
 }
 
 struct LandingCacheEntry {
-    snapshot: LandingSnapshot,
+    snapshot: Arc<LandingSnapshot>,
     fetched_at: Instant,
 }
 
-static LANDING_CACHE: OnceLock<Mutex<HashMap<String, LandingCacheEntry>>> = OnceLock::new();
+static LANDING_CACHE: OnceLock<Mutex<HashMap<u64, LandingCacheEntry>>> = OnceLock::new();
 
-async fn landing_snapshot(app: &Arc<AppState>) -> std::result::Result<LandingSnapshot, String> {
-    let key = app.config.database.url.clone();
+fn landing_cache_key(database_url: &str) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    database_url.hash(&mut hasher);
+    hasher.finish()
+}
+
+async fn landing_snapshot(
+    app: &Arc<AppState>,
+) -> std::result::Result<Arc<LandingSnapshot>, String> {
+    let key = landing_cache_key(&app.config.database.url);
     let cache = LANDING_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     if let Ok(guard) = cache.lock()
         && let Some(entry) = guard.get(&key)
@@ -2611,11 +2620,11 @@ async fn landing_snapshot(app: &Arc<AppState>) -> std::result::Result<LandingSna
     let payload_captures = ia_repo::count_with_payload(&app.pool)
         .await
         .map_err(|err| err.to_string())?;
-    let snapshot = LandingSnapshot {
+    let snapshot = Arc::new(LandingSnapshot {
         sites,
         total_captures,
         payload_captures,
-    };
+    });
     if let Ok(mut guard) = cache.lock() {
         guard.insert(
             key,
@@ -2632,10 +2641,14 @@ fn non_empty(raw: Option<&str>) -> Option<&str> {
     raw.map(str::trim).filter(|value| !value.is_empty())
 }
 
-fn page_number(raw: Option<&str>) -> u32 {
-    raw.and_then(|value| value.trim().parse::<u32>().ok())
-        .unwrap_or(1)
-        .max(1)
+fn parse_page(raw: Option<&str>) -> std::result::Result<u32, &'static str> {
+    let Some(raw) = non_empty(raw) else {
+        return Ok(1);
+    };
+    match raw.parse::<u32>() {
+        Ok(page) if page > 0 => Ok(page),
+        _ => Err("page must be a positive integer"),
+    }
 }
 
 fn parse_status(
@@ -3456,8 +3469,9 @@ fn is_site_query(raw: &str) -> bool {
     !trimmed.is_empty() && (trimmed.starts_with("*.") || trimmed.ends_with('*'))
 }
 
-fn invalid_query_response() -> Response {
+fn invalid_query_response(theme: &'static str) -> Response {
     error_page(
+        theme,
         StatusCode::BAD_REQUEST,
         "Invalid wayback query",
         "Check the year, day, status, site or page parameter and try again.",
@@ -3479,19 +3493,24 @@ async fn web(
         .to_string();
     let status = match parse_status(query.status.as_deref()) {
         Ok(status) => status,
-        Err(_) => return invalid_query_response(),
+        Err(_) => return invalid_query_response(theme),
+    };
+    let year = match parse_year(query.year.as_deref()) {
+        Ok(year) => year,
+        Err(_) => return invalid_query_response(theme),
+    };
+    let day = match parse_day(query.day.as_deref()) {
+        Ok(day) => day,
+        Err(_) => return invalid_query_response(theme),
+    };
+    let page = match parse_page(query.page.as_deref()) {
+        Ok(page) => page,
+        Err(_) => return invalid_query_response(theme),
     };
     if is_site_query(&raw) {
-        let view = match load_site_view(
-            app.as_ref(),
-            &raw,
-            status,
-            page_number(query.page.as_deref()),
-        )
-        .await
-        {
+        let view = match load_site_view(app.as_ref(), &raw, status, page).await {
             Ok(view) => view,
-            Err(_) => return invalid_query_response(),
+            Err(_) => return invalid_query_response(theme),
         };
         return render(WaybackSiteTmpl {
             theme,
@@ -3499,16 +3518,8 @@ async fn web(
             view,
         });
     }
-    let year = match parse_year(query.year.as_deref()) {
-        Ok(year) => year,
-        Err(_) => return invalid_query_response(),
-    };
-    let day = match parse_day(query.day.as_deref()) {
-        Ok(day) => day,
-        Err(_) => return invalid_query_response(),
-    };
     let view = if raw.is_empty() {
-        load_landing_view(app.as_ref(), page_number(query.page.as_deref())).await
+        load_landing_view(app.as_ref(), page).await
     } else {
         load_url_view(app.as_ref(), &raw, status, year.as_deref(), day.as_deref()).await
     };
@@ -3547,18 +3558,21 @@ async fn web_site(
         .to_string();
     let status = match parse_status(query.status.as_deref()) {
         Ok(status) => status,
-        Err(_) => return invalid_query_response(),
+        Err(_) => return invalid_query_response(theme),
     };
-    let view = match load_site_view(
-        app.as_ref(),
-        &raw,
-        status,
-        page_number(query.page.as_deref()),
-    )
-    .await
-    {
+    if parse_year(query.year.as_deref()).is_err() {
+        return invalid_query_response(theme);
+    }
+    if parse_day(query.day.as_deref()).is_err() {
+        return invalid_query_response(theme);
+    }
+    let page = match parse_page(query.page.as_deref()) {
+        Ok(page) => page,
+        Err(_) => return invalid_query_response(theme),
+    };
+    let view = match load_site_view(app.as_ref(), &raw, status, page).await {
         Ok(view) => view,
-        Err(_) => return invalid_query_response(),
+        Err(_) => return invalid_query_response(theme),
     };
     render(WaybackSiteTmpl {
         theme,
@@ -3929,6 +3943,7 @@ fn with_capture_headers(
 
 #[allow(clippy::too_many_arguments)]
 fn payload_response(
+    theme: &'static str,
     app: &AppState,
     capture: &ia_repo::CaptureRecord,
     payload: &ia_replay::ReplayPayload,
@@ -3971,6 +3986,7 @@ fn payload_response(
     builder = with_capture_headers(builder, app, capture, relation, requested_timestamp);
     builder.body(body).unwrap_or_else(|_| {
         error_page(
+            theme,
             StatusCode::INTERNAL_SERVER_ERROR,
             "Replay failed",
             "The capture headers could not be serialised.",
@@ -3978,9 +3994,14 @@ fn payload_response(
     })
 }
 
-fn error_page(status: StatusCode, heading: &'static str, detail: &'static str) -> Response {
+fn error_page(
+    theme: &'static str,
+    status: StatusCode,
+    heading: &'static str,
+    detail: &'static str,
+) -> Response {
     let mut response = render(NotFoundTmpl {
-        theme: "light",
+        theme,
         nav: "web",
         heading,
         detail,
@@ -4167,6 +4188,7 @@ async fn web_replay(
 ) -> Response {
     let Some(Extension(app)) = app else {
         return error_page(
+            theme,
             StatusCode::SERVICE_UNAVAILABLE,
             "Replay unavailable",
             "No capture database is attached to this UI shard.",
@@ -4203,6 +4225,7 @@ async fn web_replay(
         Err(err) => {
             tracing::warn!(error = %err, "capture index lookup failed");
             return error_page(
+                theme,
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "Replay lookup failed",
                 "The capture index could not be queried.",
@@ -4258,6 +4281,7 @@ async fn web_replay(
             }
             Err(localwayback_ia::IaError::PayloadTooLarge(_)) => {
                 return error_page(
+                    theme,
                     StatusCode::PAYLOAD_TOO_LARGE,
                     "Capture too large to replay",
                     "This payload exceeds wayback.max_payload_bytes.",
@@ -4266,6 +4290,7 @@ async fn web_replay(
             Err(err) => {
                 tracing::warn!(error = %err, "stored replay payload could not be read");
                 return error_page(
+                    theme,
                     StatusCode::BAD_GATEWAY,
                     "Replay failed",
                     "The stored payload could not be read from the blob store.",
@@ -4307,6 +4332,7 @@ async fn web_replay(
     if mode == ReplayMode::Raw {
         let body = std::mem::take(&mut payload.body);
         return payload_response(
+            theme,
             &app,
             &capture,
             &payload,
@@ -4335,6 +4361,7 @@ async fn web_replay(
             Body::from(rewritten)
         };
         return payload_response(
+            theme,
             &app,
             &capture,
             &payload,
@@ -4350,6 +4377,7 @@ async fn web_replay(
         let text = String::from_utf8_lossy(&payload.body);
         let rewritten = ia_replay::rewrite_css(&text, &page_url, &capture.timestamp_14);
         return payload_response(
+            theme,
             &app,
             &capture,
             &payload,
@@ -4363,6 +4391,7 @@ async fn web_replay(
 
     let body = std::mem::take(&mut payload.body);
     payload_response(
+        theme,
         &app,
         &capture,
         &payload,
@@ -4472,6 +4501,7 @@ async fn missing_asset_response(
                         Body::from(payload.body.clone())
                     };
                     let mut response = payload_response(
+                        theme,
                         app,
                         &capture,
                         &payload,
@@ -4496,6 +4526,7 @@ async fn missing_asset_response(
                 Err(err) => {
                     tracing::warn!(error = %err, "live passthrough failed");
                     error_page(
+                        theme,
                         StatusCode::BAD_GATEWAY,
                         "Live passthrough failed",
                         "The live URL could not be fetched. Nothing was proxied.",
@@ -4553,6 +4584,7 @@ async fn missing_asset_response(
                         Body::from(payload.body.clone())
                     };
                     let mut response = payload_response(
+                        theme,
                         app,
                         &capture,
                         &payload,
@@ -4661,6 +4693,7 @@ async fn timemap(
     if wants_link_format {
         let Some(Extension(app)) = app else {
             return error_page(
+                theme,
                 StatusCode::SERVICE_UNAVAILABLE,
                 "TimeMap unavailable",
                 "No capture database is attached to this UI shard.",
@@ -4702,6 +4735,7 @@ async fn timemap(
             .body(Body::from(body))
             .unwrap_or_else(|_| {
                 error_page(
+                    theme,
                     StatusCode::INTERNAL_SERVER_ERROR,
                     "TimeMap failed",
                     "Could not serialise the TimeMap.",
@@ -4717,12 +4751,14 @@ async fn timemap(
 }
 
 async fn timegate(
+    Extension(Theme(theme)): Extension<Theme>,
     app: Option<Extension<Arc<AppState>>>,
     Path(url): Path<String>,
     headers: HeaderMap,
 ) -> Response {
     let Some(Extension(app)) = app else {
         return error_page(
+            theme,
             StatusCode::SERVICE_UNAVAILABLE,
             "TimeGate unavailable",
             "No capture database is attached to this UI shard.",
@@ -4731,6 +4767,7 @@ async fn timegate(
     let keys = url_key_variants(&url);
     if keys.is_empty() {
         return error_page(
+            theme,
             StatusCode::BAD_REQUEST,
             "Not a replayable URL",
             "The TimeGate only accepts http(s) URLs.",
@@ -4747,7 +4784,7 @@ async fn timegate(
     else {
         return replay_missing(
             &app,
-            "light",
+            theme,
             &url,
             &requested,
             None,
@@ -4775,6 +4812,7 @@ async fn timegate(
     }
     builder.body(Body::empty()).unwrap_or_else(|_| {
         error_page(
+            theme,
             StatusCode::INTERNAL_SERVER_ERROR,
             "TimeGate failed",
             "Could not build the redirect.",
