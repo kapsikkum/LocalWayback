@@ -952,6 +952,11 @@ async fn serve(
         config.uploads.clone(),
     )
     .map_err(|err| anyhow!("{err}"))?;
+    match ingest.sweep_stale_warc_temps().await {
+        Ok(0) => {}
+        Ok(removed) => info!(removed, "removed stale WARC temp files"),
+        Err(err) => warn!(error = %err, "could not sweep stale WARC temp files"),
+    }
     gate::warn_if_unacknowledged(&pool, &config).await;
     let torrent_service = Arc::new(TorrentService::new(pool.clone(), ingest.clone()));
     let dht_service = Arc::new(DhtService::new(

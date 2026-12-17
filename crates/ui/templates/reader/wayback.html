@@ -57,7 +57,7 @@
     </div>
     <div class="panel-b flush">
       {% if view.sites.is_empty() %}
-        <p class="t-sm t-2 rw-pad-list">No sites are indexed yet. Import a WARC file from <a href="/ingest/warc">Ingest</a>.</p>
+        <p class="t-sm t-2 rw-pad-list">No sites are indexed yet. Import a WARC file from <a href="/ingest?source=warc">Ingest</a>.</p>
       {% else %}
       <div class="tbl-wrap">
         <table class="tbl">
@@ -97,7 +97,7 @@
     </div>
     <div class="panel-b">
       {% if view.recent.is_empty() %}
-        <p class="t-sm t-2">No captures are indexed yet. Import a WARC file from <a href="/ingest/warc">Ingest</a>.</p>
+        <p class="t-sm t-2">No captures are indexed yet. Import a WARC file from <a href="/ingest?source=warc">Ingest</a>.</p>
       {% else %}
       <div class="wb-grid">
         {% for capture in view.recent %}

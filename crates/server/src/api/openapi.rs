@@ -196,6 +196,18 @@ const OPERATIONS: &[(&str, &str, &str, &str)] = &[
         "write",
         "Finish an upload",
     ),
+    (
+        "/api/v1/uploads/{id}/warc",
+        "post",
+        "write",
+        "Queue WARC indexing for a completed upload",
+    ),
+    (
+        "/api/v1/uploads/{id}/warc",
+        "get",
+        "write",
+        "WARC indexing job status and result (owner or admin)",
+    ),
     ("/api/v1/exports", "get", "read", "List exports"),
     (
         "/api/v1/exports",
@@ -586,6 +598,76 @@ pub fn document() -> Value {
             );
         }
     }
+    if let Some(Value::Object(methods)) = paths.get_mut("/api/v1/uploads/{id}/warc") {
+        methods.insert(
+            "post".to_string(),
+            json!({
+                "summary": "Queue WARC indexing for a completed upload",
+                "x-access": "write",
+                "requestBody": {
+                    "required": false,
+                    "content": { "application/json": { "schema": { "type": "object" } } }
+                },
+                "responses": {
+                    "200": {
+                        "description": "WARC indexing job queued (or the existing job returned)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "required": ["upload_id", "job_id", "item_id", "filename"],
+                                    "properties": {
+                                        "upload_id": { "type": "string" },
+                                        "job_id": { "type": "string" },
+                                        "item_id": { "type": "string" },
+                                        "blob_hash": { "type": "string" },
+                                        "filename": { "type": "string" },
+                                        "message": { "type": "string", "nullable": true }
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    "404": { "description": "Upload not found or not owned by the caller" },
+                    "422": {
+                        "description": "Not a .warc/.warc.gz upload, invalid WARC bytes, or incomplete upload"
+                    }
+                }
+            }),
+        );
+        methods.insert(
+            "get".to_string(),
+            json!({
+                "summary": "WARC indexing job status and result (owner or admin)",
+                "x-access": "write",
+                "responses": {
+                    "200": {
+                        "description": "Indexing job status, progress and result",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "required": ["upload_id", "job_id", "status", "filename"],
+                                    "properties": {
+                                        "upload_id": { "type": "string" },
+                                        "job_id": { "type": "string" },
+                                        "status": { "type": "string" },
+                                        "item_id": { "type": "string", "nullable": true },
+                                        "filename": { "type": "string" },
+                                        "records": { "type": "integer", "nullable": true },
+                                        "responses": { "type": "integer", "nullable": true },
+                                        "progress": { "type": "object", "nullable": true },
+                                        "error": { "type": "string", "nullable": true }
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    "404": { "description": "Upload or WARC indexing job not found" }
+                }
+            }),
+        );
+    }
     json!({
         "openapi": "3.1.0",
         "info": {
@@ -646,5 +728,15 @@ mod tests {
         assert_eq!(get["x-access"], "read");
         assert!(doc["paths"]["/api/v1/items"]["post"].is_object());
         assert!(doc.get("components").is_none(), "no invented schemas");
+
+        let warc = &doc["paths"]["/api/v1/uploads/{id}/warc"]["post"];
+        let responses = warc["responses"].as_object().expect("responses");
+        for code in ["200", "404", "422"] {
+            assert!(responses.contains_key(code), "missing {code}");
+        }
+        assert!(
+            responses["200"]["content"]["application/json"]["schema"]["properties"]["job_id"]
+                .is_object()
+        );
     }
 }

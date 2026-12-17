@@ -23,6 +23,14 @@ pub struct JobQueue {
     default_lease: Duration,
 }
 
+fn is_sqlite_busy(err: &sqlx::Error) -> bool {
+    let text = err.to_string().to_ascii_lowercase();
+    text.contains("database is locked")
+        || text.contains("database is busy")
+        || text.contains("busy_snapshot")
+        || text.contains("sqlite_busy")
+}
+
 impl JobQueue {
     pub fn new(pool: AnyPool, owner: impl Into<String>, default_lease: Duration) -> Self {
         Self {
@@ -147,6 +155,109 @@ impl JobQueue {
                 Err(err.into())
             }
         }
+    }
+
+    /// Enqueue a job bound to an upload row, replacing only a missing or
+    /// terminal-failed previous job. The conditional update and insert share
+    /// one transaction so concurrent callers never create two active jobs.
+    pub async fn enqueue_unique_upload_job(
+        &self,
+        upload_id: &str,
+        kind: &str,
+        payload: &Value,
+        priority: i64,
+    ) -> Result<Option<String>> {
+        if kind.trim().is_empty() {
+            return Err(CoreError::InvalidInput(
+                "job kind must not be empty".to_string(),
+            ));
+        }
+        let payload_json = serde_json::to_string(payload)?;
+        let id = new_id();
+        let now = now_ms();
+        let mut tx = self.pool.begin().await?;
+        if !crate::db::is_postgres() {
+            // Take SQLite's write lock before any read so concurrent callers
+            // cannot both hold a read snapshot and then hit BUSY_SNAPSHOT.
+            match crate::db::query("UPDATE uploads SET warc_job_id = warc_job_id WHERE id = ?")
+                .bind(upload_id)
+                .execute(&mut *tx)
+                .await
+            {
+                Ok(_) => {}
+                Err(err) if is_sqlite_busy(&err) => {
+                    let _ = tx.rollback().await;
+                    return Ok(None);
+                }
+                Err(err) => return Err(err.into()),
+            }
+        }
+        let current: Option<Option<String>> =
+            match crate::db::query_scalar("SELECT warc_job_id FROM uploads WHERE id = ?")
+                .bind(upload_id)
+                .fetch_optional(&mut *tx)
+                .await
+            {
+                Ok(value) => value,
+                Err(err) if is_sqlite_busy(&err) => {
+                    let _ = tx.rollback().await;
+                    return Ok(None);
+                }
+                Err(err) => return Err(err.into()),
+            };
+        let Some(current_job) = current else {
+            tx.rollback().await?;
+            return Ok(None);
+        };
+        if let Some(job_id) = current_job.as_deref() {
+            let status: Option<String> =
+                crate::db::query_scalar("SELECT status FROM jobs WHERE id = ?")
+                    .bind(job_id)
+                    .fetch_optional(&mut *tx)
+                    .await?;
+            if status
+                .as_deref()
+                .is_some_and(|status| matches!(status, "queued" | "running" | "succeeded"))
+            {
+                tx.rollback().await?;
+                return Ok(None);
+            }
+        }
+        let cas_sql = if crate::db::is_postgres() {
+            "UPDATE uploads SET warc_job_id = ?, updated_at = ?
+             WHERE id = ? AND warc_job_id IS NOT DISTINCT FROM ?"
+        } else {
+            "UPDATE uploads SET warc_job_id = ?, updated_at = ?
+             WHERE id = ? AND warc_job_id IS ?"
+        };
+        let claimed = crate::db::query(cas_sql)
+            .bind(&id)
+            .bind(now)
+            .bind(upload_id)
+            .bind(current_job.as_deref())
+            .execute(&mut *tx)
+            .await?;
+        if claimed.rows_affected() != 1 {
+            tx.rollback().await?;
+            return Ok(None);
+        }
+        crate::db::query(
+            "INSERT INTO jobs
+                 (id, kind, payload_json, status, priority, attempts, max_attempts,
+                  run_after, progress_json, last_error, parent_job_id, created_at, updated_at)
+             VALUES (?, ?, ?, 'queued', ?, 0, 5, ?, NULL, NULL, NULL, ?, ?)",
+        )
+        .bind(&id)
+        .bind(kind)
+        .bind(&payload_json)
+        .bind(priority)
+        .bind(now)
+        .bind(now)
+        .bind(now)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(Some(id))
     }
 
     pub async fn get(&self, id: &str) -> Result<Option<JobRecord>> {
@@ -577,6 +688,53 @@ mod tests {
         queue.succeed(&id).await.expect("succeed");
         let status = queue.get(&id).await.expect("get").expect("row");
         assert_eq!(status.status, "succeeded");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn sqlite_unique_upload_job_survives_concurrent_enqueue() {
+        let (_dir, queue) = queue().await;
+        let upload_id = new_id();
+        crate::repos::uploads::create(
+            queue.pool(),
+            &crate::repos::uploads::NewUpload {
+                id: upload_id.clone(),
+                user_id: None,
+                filename: "concurrent.warc".to_string(),
+                filename_raw: None,
+                claimed_mime: None,
+                size_hint: Some(10),
+                chunk_size: 10,
+                temp_path: "/tmp/concurrent.part".to_string(),
+                collection_id: None,
+                tags_json: None,
+                expires_at: now_ms() + 60_000,
+            },
+        )
+        .await
+        .expect("upload");
+        let peer = JobQueue::new(queue.pool().clone(), "worker-b", Duration::from_secs(2));
+        let payload = serde_json::json!({"upload_id": upload_id});
+        let (first, second) = tokio::join!(
+            queue.enqueue_unique_upload_job(&upload_id, "warc_index", &payload, 20),
+            peer.enqueue_unique_upload_job(&upload_id, "warc_index", &payload, 20)
+        );
+        let first = first.expect("first enqueue");
+        let second = second.expect("second enqueue");
+        assert_eq!(
+            usize::from(first.is_some()) + usize::from(second.is_some()),
+            1,
+            "exactly one concurrent enqueue wins"
+        );
+        let jobs: i64 =
+            crate::db::query_scalar("SELECT COUNT(*) FROM jobs WHERE kind = 'warc_index'")
+                .fetch_one(queue.pool())
+                .await
+                .expect("count");
+        assert_eq!(jobs, 1);
+        let bound = crate::repos::uploads::warc_job_id(queue.pool(), &upload_id)
+            .await
+            .expect("bound");
+        assert_eq!(bound, first.or(second));
     }
 
     #[tokio::test]

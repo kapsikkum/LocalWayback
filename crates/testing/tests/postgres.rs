@@ -201,6 +201,35 @@ async fn postgres_migrations_search_jobs_and_retention() {
         .await
         .expect("title");
     assert_eq!(title.as_deref(), Some("keep title"));
+    db::query("DELETE FROM web_captures WHERE id = ?")
+        .bind(&capture_id)
+        .execute(&pool)
+        .await
+        .expect("cleanup capture");
+    let payload = json!({"upload_id": upload_id});
+    let (enqueue_a, enqueue_b) = tokio::join!(
+        queue_a.enqueue_unique_upload_job(&upload_id, "warc_index", &payload, 20),
+        queue_b.enqueue_unique_upload_job(&upload_id, "warc_index", &payload, 20)
+    );
+    let enqueue_a = enqueue_a.expect("enqueue a");
+    let enqueue_b = enqueue_b.expect("enqueue b");
+    assert_eq!(
+        usize::from(enqueue_a.is_some()) + usize::from(enqueue_b.is_some()),
+        1,
+        "one concurrent enqueue wins"
+    );
+    let warc_job = enqueue_a.or(enqueue_b).expect("winning job");
+    let warc_jobs: i64 = db::query_scalar("SELECT COUNT(*) FROM jobs WHERE kind = 'warc_index'")
+        .fetch_one(&pool)
+        .await
+        .expect("count warc jobs");
+    assert_eq!(warc_jobs, 1);
+    let bound: Option<String> = db::query_scalar("SELECT warc_job_id FROM uploads WHERE id = ?")
+        .bind(&upload_id)
+        .fetch_one(&pool)
+        .await
+        .expect("bound job");
+    assert_eq!(bound.as_deref(), Some(warc_job.as_str()));
 
     let job_a = queue_a
         .enqueue("pg_test", &json!({"n": 1}), 0)
