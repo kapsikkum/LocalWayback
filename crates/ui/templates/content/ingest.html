@@ -6,10 +6,10 @@
 <div class="page-head">
 <div>
 <h1 class="t-title">Ingest</h1>
-{% if active == "files" %}<p class="lede">Upload one file with a title, collection and tags. Files are hashed while they arrive; identical content is stored once.</p>{% endif %}
-{% if active == "warc" %}<p class="lede">Store a <span class="mono">.warc</span> or <span class="mono">.warc.gz</span> byte-for-byte and index its response records for the Wayback views.</p>{% endif %}
-{% if active == "ia" %}<p class="lede">Import one archive.org item by identifier. Dry run fetches metadata only; enqueue writes the files, verifies IA md5/sha1/crc32 and stores the raw metadata JSON.</p>{% endif %}
-{% if active == "torrent" %}<p class="lede">Index torrent metadata from a magnet link, an Internet Archive identifier, or a <span class="mono">.torrent</span> file. No file bytes are fetched from a swarm.</p>{% endif %}
+{% if active == "files" %}<p class="lede">Upload one file with a title, collection and tags. The same file is only stored once.</p>{% endif %}
+{% if active == "warc" %}<p class="lede">Import web pages saved by another tool. The file (<span class="mono">.warc</span> or <span class="mono">.warc.gz</span>) is kept as it is, and its pages show up under <a href="/web">Web</a>.</p>{% endif %}
+{% if active == "ia" %}<p class="lede">Copy a book, film, recording or other item from archive.org. Preview shows its files first; Import copies and checks them.</p>{% endif %}
+{% if active == "torrent" %}<p class="lede">Record what a torrent holds, from a magnet link, an Internet Archive identifier or a <span class="mono">.torrent</span> file. The files themselves are not downloaded.</p>{% endif %}
 </div>
 </div>
 {% include "partials/ingest_tabs.html" %}
@@ -30,14 +30,14 @@
 <div class="field">
 <label class="label-t" for="file">WARC file</label>
 <input class="input" id="file" name="file" type="file" accept=".warc,.warc.gz,application/gzip" required>
-<span class="hint">Only <span class="mono">.warc</span> and <span class="mono">.warc.gz</span> are accepted. Gzip framing is kept; replay reads records by offset. Large files are sent in {{ chunk_size_label }} resumable chunks; without JavaScript the form accepts files up to {{ max_bytes_label }}.</span>
+<span class="hint">A dropped connection continues where it stopped. Without JavaScript the limit is {{ max_bytes_label }}.</span>
 </div>
 <div class="grid-2">
 <div class="field"><label class="label-t" for="collection">Collection</label><select class="select" id="collection" name="collection"><option value="">No collection</option>{% for c in collections %}<option value="{{ c.slug }}"{% if c.slug.as_str() == warc_collection.as_str() %} selected{% endif %}>{{ c.name }} ({{ c.count_label }})</option>{% endfor %}</select></div>
 <div class="field"><label class="label-t" for="tags">Tags</label><input class="input mono" id="tags" name="tags" value="{{ warc_tags }}" placeholder="optional, comma separated"></div>
 </div>
 <div class="spread mt-3">
-<span class="hint">Origin is set to <span class="mono">warc_import</span>. A duplicate WARC reuses its item and re-indexes idempotently.{% if warc_filename != "" %} Last upload: <span class="mono">{{ warc_filename }}</span>.{% endif %}</span>
+<span class="hint">Importing the same file twice does no harm.{% if warc_filename != "" %} Last upload: <span class="mono">{{ warc_filename }}</span>.{% endif %}</span>
 <button class="btn btn-primary" type="submit" id="upload-submit">Import WARC</button>
 </div>
 </form>
@@ -68,7 +68,6 @@
 {% when None %}
 {% endmatch %}
 </div>
-<div class="panel-f">Origin is set to <span class="mono">warc_import</span> at ingest and cannot be edited by users.</div>
 </section>
 </div>
 <aside class="stack" aria-label="Ingest help">
@@ -88,16 +87,16 @@
 <form class="stack" method="post" action="/ingest/ia" id="ia-form">
 <input type="hidden" name="source" value="ia">
 <div class="grid-3">
-<div class="field"><label class="label-t" for="ia-item">IA identifier</label><input class="input mono" id="ia-item" name="item" value="{% match ia_panel %}{% when Some with (panel) %}{{ panel.identifier }}{% when None %}{% endmatch %}" placeholder="identifier from archive.org/details/…" required></div>
+<div class="field"><label class="label-t" for="ia-item">IA identifier</label><input class="input mono" id="ia-item" name="item" value="{% match ia_panel %}{% when Some with (panel) %}{{ panel.identifier }}{% when None %}{% endmatch %}" placeholder="the part after archive.org/details/" required></div>
 <div class="field"><label class="label-t" for="ia-collection">Collection</label><select class="select" id="ia-collection" name="collection"><option value="">No collection</option>{% for c in collections %}<option value="{{ c.slug }}"{% if c.slug.as_str() == ia_collection.as_str() %} selected{% endif %}>{{ c.name }} ({{ c.count_label }})</option>{% endfor %}</select></div>
-<div class="field"><label class="label-t" for="ia-files">File globs</label><input class="input mono" id="ia-files" name="files" placeholder="optional, e.g. *.txt,*.pdf (empty = all files)"></div>
+<div class="field"><label class="label-t" for="ia-files">Only these files</label><input class="input mono" id="ia-files" name="files" placeholder="*.txt,*.pdf (empty for all)"></div>
 </div>
 <div class="field"><label class="label-t" for="ia-tags">Extra tags</label><input class="input mono" id="ia-tags" name="tags" placeholder="optional, comma separated"></div>
 <div class="spread mt-3">
-<span class="hint">Dry run reads <span class="mono">archive.org/metadata</span> only. Enqueue queues one <span class="mono">ia_item_ingest</span> job.</span>
+<span class="hint">Import runs in the background.</span>
 <div class="row">
-<button class="btn" type="submit" formaction="/ingest" formmethod="get">Dry run</button>
-<button class="btn btn-primary" type="submit">Enqueue ingest</button>
+<button class="btn" type="submit" formaction="/ingest" formmethod="get">Preview files</button>
+<button class="btn btn-primary" type="submit">Import</button>
 </div>
 </div>
 </form>
@@ -110,13 +109,13 @@
 {% when None %}{% endmatch %}
 {% match panel.enqueued %}
 {% when Some with (job) %}
-<div class="alert s-ok-box"><svg class="i"><use href="#i-check"/></svg><div>Queued <span class="mono">ia_item_ingest</span> job {% if is_admin %}<a class="mono" href="/admin/jobs?job={{ job }}">{{ job }}</a>{% else %}<span class="mono">{{ job }}</span>{% endif %}.</div></div>
+<div class="alert s-ok-box"><svg class="i"><use href="#i-check"/></svg><div>Import started. The files appear in the archive when it is done.{% if is_admin %} <a href="/admin/jobs?job={{ job }}">See progress</a>{% endif %}</div></div>
 {% when None %}{% endmatch %}
 {% if panel.file_count > 0 %}
-<b>Dry run · {{ panel.title }}</b>
+<b>{{ panel.title }}</b>
 <div class="tbl-wrap">
 <table class="tbl">
-<thead><tr><th>File</th><th class="num">Bytes</th><th>Dedupe key</th></tr></thead>
+<thead><tr><th>File</th><th class="num">Bytes</th><th>Checksum</th></tr></thead>
 <tbody>
 {% for file in panel.files %}
 <tr><td class="mono">{{ file.name }}</td><td class="num">{{ file.size }}</td><td class="mono t-xs">{{ file.checksum }}</td></tr>
@@ -124,13 +123,12 @@
 </tbody>
 </table>
 </div>
-<div class="spread"><span class="t-sm t-2">{{ panel.file_count }} file(s) · {{ panel.total_bytes }} · {{ panel.skipped }} skipped</span><span class="t-xs t-3">Origin will be <span class="mono">ia_item</span>.</span></div>
+<div class="spread"><span class="t-sm t-2">{{ panel.file_count }} file(s) · {{ panel.total_bytes }} · {{ panel.skipped }} skipped</span></div>
 {% endif %}
 {% when None %}
-<span class="t-sm t-2">Enter an identifier and choose Dry run to see the real file plan before anything is written.</span>
+<span class="t-sm t-2">Preview files lists what would be copied, without copying it.</span>
 {% endmatch %}
 </div>
-<div class="panel-f">Origin is set to <span class="mono">ia_item</span> at ingest and cannot be edited by users.</div>
 </section>
 </div>
 <aside class="stack" aria-label="Ingest help">
@@ -154,14 +152,13 @@
 <form class="stack" method="post" action="/ingest/torrent" enctype="multipart/form-data">
 <div class="field"><label class="label-t" for="torrent-magnet">Magnet link</label><input class="input mono" id="torrent-magnet" name="magnet" value="{{ torrent_magnet }}" placeholder="magnet:?xt=urn:btih:…"></div>
 <div class="field"><label class="label-t" for="torrent-ia">IA identifier</label><input class="input mono" id="torrent-ia" name="identifier" value="{{ torrent_identifier }}" placeholder="identifier from archive.org/details/…"></div>
-<div class="field"><label class="label-t" for="torrent-file">.torrent file</label><input class="input" id="torrent-file" name="torrent" type="file" accept=".torrent,application/x-bittorrent"><span class="hint">Use one source: a magnet, an IA identifier, or a file. The first non-empty source wins in that order.</span></div>
+<div class="field"><label class="label-t" for="torrent-file">.torrent file</label><input class="input" id="torrent-file" name="torrent" type="file" accept=".torrent,application/x-bittorrent"><span class="hint">Fill in one of the three.</span></div>
 <div class="spread mt-3">
-<span class="hint">Torrent support is enabled and acknowledged on this instance. See <a href="/torrents">Torrents</a> for what is indexed.</span>
+<span class="hint">See <a href="/torrents">Torrents</a> for what is recorded already.</span>
 <button class="btn btn-primary" type="submit">Add metadata</button>
 </div>
 </form>
 </div>
-<div class="panel-f">This form only records metadata. Downloading content needs a separate policy on the torrent page.</div>
 </section>
 </div>
 <aside class="stack" aria-label="Ingest help">

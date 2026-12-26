@@ -114,6 +114,8 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/admin/crawl/seeds/{id}/pause", post(crawl_pause_seed))
         .route("/admin/crawl/seeds/{id}/resume", post(crawl_resume_seed))
         .route("/admin/crawl/seeds/{id}/dry-run", post(crawl_dry_run))
+        .route("/admin/crawl/seeds/{id}/delete", post(crawl_delete_seed))
+        .route("/admin/crawl/runs/{id}", get(crawl_run_page))
         .route("/admin/crawl/runs/{id}/pause", post(crawl_pause_run))
         .route("/admin/crawl/runs/{id}/resume", post(crawl_resume_run))
         .route("/admin/crawl/runs/{id}/cancel", post(crawl_cancel_run))
@@ -2080,15 +2082,19 @@ fn takedown_detail(
 struct CrawlSeedView {
     id: String,
     name: String,
-    kind: String,
+    kind: &'static str,
     entry: String,
     schedule: String,
     last: String,
+    last_href: Option<String>,
+    browse_href: Option<String>,
     pages: String,
     bytes: String,
     status_class: &'static str,
     status_label: String,
+    note: String,
     paused: bool,
+    active: bool,
 }
 
 struct CrawlHostView {
@@ -2102,19 +2108,23 @@ struct CrawlHostView {
     blocklisted: bool,
 }
 
-#[derive(Clone)]
-struct CrawlRunView {
-    id: String,
-    seed: String,
-    status_class: &'static str,
-    status_label: String,
-    paused: bool,
-    pages: String,
-    bytes: String,
-    frontier: String,
-    elapsed: String,
-    current_url: String,
-    max_pages: String,
+pub(crate) struct CrawlRunView {
+    pub(crate) id: String,
+    pub(crate) seed: String,
+    pub(crate) status_class: &'static str,
+    pub(crate) headline: &'static str,
+    /// Why it stopped or what it waits for; empty when there is nothing to say.
+    pub(crate) note: String,
+    pub(crate) paused: bool,
+    pub(crate) active: bool,
+    pub(crate) started: String,
+    pub(crate) pages: String,
+    pub(crate) failed: String,
+    pub(crate) bytes: String,
+    /// "12 of up to 200 pages, 40 pictures and styles, 3 waiting".
+    pub(crate) progress: String,
+    pub(crate) percent: i64,
+    pub(crate) current_url: String,
 }
 
 struct CrawlKvView {
@@ -2130,13 +2140,8 @@ struct CrawlDryHostView {
 
 struct CrawlDryView {
     seed: String,
-    discoverable: String,
-    within: String,
-    archived: String,
-    estimated: String,
-    fetched: String,
+    verdict: String,
     hosts: Vec<CrawlDryHostView>,
-    note: String,
 }
 
 #[derive(Template)]
@@ -2146,14 +2151,45 @@ struct CrawlPage {
     nav: &'static str,
     active: &'static str,
     enabled: bool,
-    stats: Vec<StatView>,
     seeds: Vec<CrawlSeedView>,
     hosts: Vec<CrawlHostView>,
     runs: Vec<CrawlRunView>,
-    live: Option<CrawlRunView>,
+    live: Vec<CrawlRunView>,
     politeness: Vec<CrawlKvView>,
     dry_run: Option<CrawlDryView>,
     seed_summary: String,
+}
+
+struct CrawlUrlView {
+    url: String,
+    href: String,
+    saved: bool,
+    status_class: &'static str,
+    status_label: &'static str,
+    reason: String,
+    parent: String,
+}
+
+struct CrawlChipView {
+    label: String,
+    href: String,
+    active: bool,
+}
+
+#[derive(Template)]
+#[template(path = "admin/crawl_run.html")]
+struct CrawlRunPage {
+    theme: String,
+    nav: &'static str,
+    active: &'static str,
+    run: CrawlRunView,
+    seed_id: Option<String>,
+    browse_href: Option<String>,
+    stats: Vec<StatView>,
+    chips: Vec<CrawlChipView>,
+    urls: Vec<CrawlUrlView>,
+    shown: String,
+    files: Vec<String>,
 }
 
 async fn crawl(
@@ -2172,113 +2208,152 @@ struct CrawlSeedForm {
     name: String,
     #[serde(default)]
     kind: String,
+    /// An alias from the Repeat list.
+    #[serde(default)]
+    repeat: String,
+    /// Cron text; wins over `repeat`.
     #[serde(default)]
     schedule: String,
     #[serde(default)]
-    max_pages: Option<u64>,
+    max_pages: String,
     #[serde(default)]
-    max_depth: Option<u32>,
+    max_depth: String,
+    /// `run` starts the crawl right away.
+    #[serde(default)]
+    then: String,
 }
 
-fn crawl_seed_host(input: &str) -> String {
-    let rest = input
-        .split_once("://")
-        .map(|(_, rest)| rest)
-        .unwrap_or(input);
-    let authority = rest.split('/').next().unwrap_or(rest);
-    authority
-        .split('@')
-        .next_back()
-        .unwrap_or(authority)
-        .split(':')
-        .next()
-        .unwrap_or(authority)
-        .to_ascii_lowercase()
-}
-
-async fn crawl_add_seed(
-    State(admin): State<Arc<AdminState>>,
-    Form(form): Form<CrawlSeedForm>,
-) -> Response {
-    let url = form.url.trim().to_string();
-    if url.is_empty() {
-        return error_response(AdminError::Invalid("A seed URL is required.".to_string()));
+/// A number field that may be left empty.
+fn form_number<T: std::str::FromStr>(value: &str, label: &str) -> Result<Option<T>, AdminError> {
+    let value = value.trim();
+    if value.is_empty() {
+        return Ok(None);
     }
-    if url.chars().count() > 2048 {
-        return error_response(AdminError::Invalid(
-            "Seed URL is longer than 2048 characters.".to_string(),
-        ));
+    value
+        .parse()
+        .map(Some)
+        .map_err(|_| AdminError::Invalid(format!("{label} must be a whole number.")))
+}
+
+fn new_crawl_seed(form: &CrawlSeedForm) -> Result<localwayback_crawl::NewSeed, AdminError> {
+    use localwayback_crawl::SeedKind;
+    use localwayback_crawl::canonical::typed_url;
+
+    let typed = form.url.trim();
+    let invalid = |message: &str| AdminError::Invalid(message.to_string());
+    if typed.is_empty() {
+        return Err(invalid("A seed URL is required."));
+    }
+    if typed.chars().count() > 2048 {
+        return Err(invalid("Seed URL is longer than 2048 characters."));
     }
     let kind = match form.kind.trim() {
-        "" => localwayback_crawl::SeedKind::Url,
-        value => match value.parse::<localwayback_crawl::SeedKind>() {
-            Ok(kind) => kind,
-            Err(err) => return error_response(AdminError::Invalid(err.to_string())),
-        },
+        "" => SeedKind::Url,
+        value => value
+            .parse::<SeedKind>()
+            .map_err(|err| AdminError::Invalid(err.to_string()))?,
     };
     let mut entry = localwayback_crawl::service::SeedEntry::default();
+    let mut address = typed.to_string();
     match kind {
-        localwayback_crawl::SeedKind::Url => entry.urls = vec![url.clone()],
-        localwayback_crawl::SeedKind::Sitemap => entry.sitemap = Some(url.clone()),
-        localwayback_crawl::SeedKind::Feed => entry.feed = Some(url.clone()),
-        localwayback_crawl::SeedKind::IaCdx => entry.query = Some(url.clone()),
-        localwayback_crawl::SeedKind::Warc => entry.warc_item_id = Some(url.clone()),
-        localwayback_crawl::SeedKind::Manifest | localwayback_crawl::SeedKind::LocalList => {
-            return error_response(AdminError::Invalid(
-                "Manifest and local-list seeds are only available from the CLI.".to_string(),
+        SeedKind::Url | SeedKind::Sitemap | SeedKind::Feed => {
+            address = typed_url(typed)
+                .ok_or_else(|| {
+                    AdminError::Invalid(format!(
+                        "{typed:?} is not a web address. Use one like example.org/blog/."
+                    ))
+                })?
+                .to_string();
+            match kind {
+                SeedKind::Sitemap => entry.sitemap = Some(address.clone()),
+                SeedKind::Feed => entry.feed = Some(address.clone()),
+                _ => entry.urls = vec![address.clone()],
+            }
+        }
+        SeedKind::IaCdx => entry.query = Some(address.clone()),
+        SeedKind::Warc => entry.warc_item_id = Some(address.clone()),
+        SeedKind::Manifest | SeedKind::LocalList => {
+            return Err(invalid(
+                "Manifest and local-list seeds are only available from the CLI.",
             ));
         }
     }
-    let host = crawl_seed_host(&url);
     let mut scope = localwayback_crawl::Scope {
-        value: url.clone(),
+        value: address.clone(),
         ..localwayback_crawl::Scope::default()
     };
-    if let Some(max_pages) = form.max_pages {
+    if let Some(max_pages) = form_number(&form.max_pages, "The page limit")? {
         scope.max_pages = max_pages;
     }
-    if let Some(max_depth) = form.max_depth {
+    if let Some(max_depth) = form_number(&form.max_depth, "The link depth")? {
         scope.max_depth = max_depth;
     }
     let submitted_name = form.name.trim();
     if submitted_name.chars().count() > 120 {
-        return error_response(AdminError::Invalid(
-            "Seed name is longer than 120 characters.".to_string(),
-        ));
+        return Err(invalid("Seed name is longer than 120 characters."));
     }
     let name = if submitted_name.is_empty() {
-        let candidate = if host.is_empty() { url.clone() } else { host };
-        candidate.chars().take(120).collect()
+        let shown = address
+            .trim_start_matches("https://")
+            .trim_start_matches("http://")
+            .trim_end_matches('/');
+        shown.chars().take(120).collect()
     } else {
         submitted_name.to_string()
     };
-    let schedule = if form.schedule.trim().is_empty() {
-        None
-    } else {
-        Some(form.schedule.trim().to_string())
-    };
-    if let Some(cron) = &schedule
-        && let Err(err) = localwayback_crawl::Schedule::parse(cron)
-    {
-        return error_response(AdminError::Invalid(err.to_string()));
+    let schedule = [form.schedule.trim(), form.repeat.trim()]
+        .into_iter()
+        .find(|value| !value.is_empty())
+        .map(str::to_string);
+    if let Some(cron) = &schedule {
+        localwayback_crawl::Schedule::parse(cron)
+            .map_err(|err| AdminError::Invalid(err.to_string()))?;
     }
-    let new = localwayback_crawl::NewSeed {
+    Ok(localwayback_crawl::NewSeed {
         name,
         kind,
         entry,
         scope,
         schedule_cron: schedule,
         enabled: true,
+    })
+}
+
+async fn crawl_add_seed(
+    State(admin): State<Arc<AdminState>>,
+    Form(form): Form<CrawlSeedForm>,
+) -> Response {
+    let new = match new_crawl_seed(&form) {
+        Ok(new) => new,
+        Err(err) => return error_response(err),
     };
-    match localwayback_admin::crawl::add_seed(&admin, new).await {
-        Ok(_) => redirect_to(Some("/admin/crawl".to_string()), "/admin/crawl"),
+    let id = match localwayback_admin::crawl::add_seed(&admin, new).await {
+        Ok(id) => id,
+        Err(err) => return error_response(err),
+    };
+    if form.then == "run" {
+        return start_crawl(&admin, &id).await;
+    }
+    redirect_to(Some(format!("/admin/crawl#seed-{id}")), "/admin/crawl")
+}
+
+async fn start_crawl(admin: &AdminState, seed_id: &str) -> Response {
+    match localwayback_admin::crawl::run_seed(admin, seed_id).await {
+        Ok(run_id) => redirect_to(Some(format!("/admin/crawl/runs/{run_id}")), "/admin/crawl"),
         Err(err) => error_response(err),
     }
 }
 
 async fn crawl_run_seed(State(admin): State<Arc<AdminState>>, Path(id): Path<String>) -> Response {
-    match localwayback_admin::crawl::run_seed(&admin, &id).await {
-        Ok(_) => redirect_to(Some("/admin/crawl".to_string()), "/admin/crawl"),
+    start_crawl(&admin, &id).await
+}
+
+async fn crawl_delete_seed(
+    State(admin): State<Arc<AdminState>>,
+    Path(id): Path<String>,
+) -> Response {
+    match localwayback_admin::crawl::delete_seed(&admin, &id).await {
+        Ok(()) => redirect_to(None, "/admin/crawl"),
         Err(err) => error_response(err),
     }
 }
@@ -2305,7 +2380,7 @@ async fn crawl_resume_seed(
 
 async fn crawl_pause_run(State(admin): State<Arc<AdminState>>, Path(id): Path<String>) -> Response {
     match localwayback_admin::crawl::pause_run(&admin, &id, true).await {
-        Ok(_) => redirect_to(Some("/admin/crawl".to_string()), "/admin/crawl"),
+        Ok(_) => redirect_to(Some(format!("/admin/crawl/runs/{id}")), "/admin/crawl"),
         Err(err) => error_response(err),
     }
 }
@@ -2315,7 +2390,7 @@ async fn crawl_resume_run(
     Path(id): Path<String>,
 ) -> Response {
     match localwayback_admin::crawl::pause_run(&admin, &id, false).await {
-        Ok(_) => redirect_to(Some("/admin/crawl".to_string()), "/admin/crawl"),
+        Ok(_) => redirect_to(Some(format!("/admin/crawl/runs/{id}")), "/admin/crawl"),
         Err(err) => error_response(err),
     }
 }
@@ -2325,7 +2400,7 @@ async fn crawl_cancel_run(
     Path(id): Path<String>,
 ) -> Response {
     match localwayback_admin::crawl::cancel_run(&admin, &id).await {
-        Ok(_) => redirect_to(Some("/admin/crawl".to_string()), "/admin/crawl"),
+        Ok(_) => redirect_to(Some(format!("/admin/crawl/runs/{id}")), "/admin/crawl"),
         Err(err) => error_response(err),
     }
 }
@@ -2358,29 +2433,43 @@ async fn crawl_dry_run(
 ) -> Response {
     match localwayback_admin::crawl::dry_run(&admin, &id).await {
         Ok(report) => {
+            let blocked = report.hosts.iter().all(|host| !host.allowed);
+            let count = format_count(report.within_scope as i64);
+            let verdict = if report.within_scope == 0 {
+                "Nothing would be saved: the starting address lists no pages on this site."
+                    .to_string()
+            } else if blocked {
+                "Nothing would be saved: the site could not be reached or does not allow crawlers."
+                    .to_string()
+            } else if matches!(report.kind.as_str(), "sitemap" | "feed" | "warc") {
+                format!(
+                    "Ready to crawl. The list names {count} pages here, and {} of them are already saved.",
+                    format_count(report.already_archived as i64)
+                )
+            } else {
+                "Ready to crawl. The site allows it.".to_string()
+            };
             let dry = CrawlDryView {
-                seed: report
-                    .seed_id
-                    .clone()
-                    .split('-')
-                    .next()
-                    .unwrap_or(&report.seed_id)
-                    .to_string(),
-                discoverable: format_count(report.urls_discoverable as i64),
-                within: format_count(report.within_scope as i64),
-                archived: format_count(report.already_archived as i64),
-                estimated: format_bytes(report.estimated_bytes as i64),
-                fetched: report.fetched.join(" · "),
+                seed: localwayback_crawl::repo::get_seed(&admin.pool, &id)
+                    .await
+                    .ok()
+                    .flatten()
+                    .map(|seed| seed.name)
+                    .unwrap_or(report.seed_id),
+                verdict,
                 hosts: report
                     .hosts
                     .iter()
                     .map(|host| CrawlDryHostView {
                         host: host.host.clone(),
-                        robots: host.robots.clone(),
+                        robots: if host.allowed {
+                            "allows crawlers".to_string()
+                        } else {
+                            localwayback_crawl::explain::reason(&host.robots)
+                        },
                         status_class: if host.allowed { "ok" } else { "warn" },
                     })
                     .collect(),
-                note: report.note,
             };
             render_crawl(admin, app, theme, Some(dry)).await
         }
@@ -2400,48 +2489,65 @@ async fn render_crawl(
     };
     let now = now_ms();
 
+    let mut runs = Vec::new();
+    let mut live = Vec::new();
+    for run in &overview.runs {
+        let seed = run
+            .seed_id
+            .as_ref()
+            .and_then(|seed_id| overview.seeds.iter().find(|seed| &seed.id == seed_id));
+        if is_open_run(run) {
+            live.push(crawl_run_view(&admin.pool, run, seed).await);
+        } else if runs.len() < 20 {
+            runs.push(crawl_run_view(&admin.pool, run, seed).await);
+        }
+    }
+
     let mut seeds = Vec::new();
     for seed in &overview.seeds {
         let run = overview
             .runs
             .iter()
             .find(|run| run.seed_id.as_deref() == Some(seed.id.as_str()));
-        let counters = run.map(|run| run.counters());
+        let counters = run.map(|run| run.counters()).unwrap_or_default();
+        let active = run.is_some_and(is_open_run);
         let (status_class, status_label) = if seed.paused {
-            ("warn", "paused".to_string())
+            ("warn", "Paused".to_string())
         } else if !seed.enabled {
-            ("none", "disabled".to_string())
+            ("none", "Turned off".to_string())
         } else if let Some(run) = run {
-            let (class, label) = crawl_run_status(run.status.as_str());
-            match &run.stopped_reason {
-                Some(reason) => (class, format!("{label} · {reason}")),
-                None => (class, label),
-            }
+            (
+                crawl_run_class(run),
+                localwayback_crawl::explain::headline(run).to_string(),
+            )
         } else {
-            ("none", "never run".to_string())
+            ("none", "Not crawled yet".to_string())
         };
+        let entry = seed_entry_label(&seed.entry_json);
         seeds.push(CrawlSeedView {
             id: seed.id.clone(),
             name: seed.name.clone(),
-            kind: seed.kind.as_str().to_string(),
-            entry: seed_entry_label(&seed.entry_json),
+            kind: seed_kind_label(seed.kind),
             schedule: seed_schedule_label(seed, now),
             last: run
                 .and_then(|run| run.started_at)
                 .or(seed.last_run_at)
-                .map(date_label)
+                .map(|at| format!("{} UTC", date_label(at)))
                 .unwrap_or_else(|| "never".to_string()),
-            pages: counters
-                .as_ref()
-                .map(|counters| format_count(counters.pages_done as i64))
-                .unwrap_or_else(|| "0".to_string()),
-            bytes: counters
-                .as_ref()
-                .map(|counters| format_bytes(counters.bytes as i64))
-                .unwrap_or_else(|| "0 B".to_string()),
+            last_href: run.map(|run| format!("/admin/crawl/runs/{}", run.id)),
+            browse_href: run.and_then(|_| browse_href(&entry)),
+            entry,
+            pages: format_count(counters.pages_done as i64),
+            bytes: format_bytes(counters.bytes as i64),
             status_class,
             status_label,
+            note: if run.is_some_and(|run| run.status.as_str() == "failed") {
+                localwayback_crawl::explain::reason(counters.error.as_deref().unwrap_or_default())
+            } else {
+                String::new()
+            },
             paused: seed.paused,
+            active,
         });
     }
 
@@ -2449,21 +2555,23 @@ async fn render_crawl(
     for host in &overview.hosts {
         let circuit_open = host.circuit_open_until.is_some_and(|until| until > now);
         let (status_class, status_label) = if host.blocklisted {
-            ("bad", "blocklisted".to_string())
+            ("bad", "blocked by you".to_string())
         } else if circuit_open {
-            ("warn", "circuit open".to_string())
+            ("warn", "resting after failures".to_string())
         } else if host.robots_status.as_deref() == Some("deferred") {
-            ("warn", "deferred".to_string())
+            ("warn", "not answering".to_string())
         } else {
-            ("ok", "closed".to_string())
+            ("ok", "ready".to_string())
         };
         hosts.push(CrawlHostView {
             host: host.host.clone(),
             robots: crawl_robots_label(host.robots_status.as_deref(), host.crawl_delay_ms),
             delay: format!(
-                "{} ms",
+                "{:.1} s",
                 host.crawl_delay_ms
-                    .unwrap_or(app.config.crawl.default_delay_ms as i64)
+                    .unwrap_or(0)
+                    .max(app.config.crawl.default_delay_ms as i64) as f64
+                    / 1_000.0
             ),
             failures: host.consecutive_failures.to_string(),
             bytes: format_bytes(host.bytes_today),
@@ -2473,127 +2581,44 @@ async fn render_crawl(
         });
     }
 
-    let mut runs = Vec::new();
-    let mut live = None;
-    for run in &overview.runs {
-        let counters = run.counters();
-        let seed_name = run
-            .seed_id
-            .as_ref()
-            .and_then(|seed_id| overview.seeds.iter().find(|seed| &seed.id == seed_id))
-            .map(|seed| seed.name.clone())
-            .unwrap_or_else(|| "unknown seed".to_string());
-        let (status_class, status_label) = crawl_run_status(run.status.as_str());
-        let paused = run.status.as_str() == "paused";
-        let view = CrawlRunView {
-            id: run.id.clone(),
-            seed: seed_name,
-            status_class,
-            status_label,
-            paused,
-            pages: format_count(counters.pages_done as i64),
-            bytes: format_bytes(counters.bytes as i64),
-            frontier: format_count(counters.frontier_remaining as i64),
-            elapsed: run
-                .started_at
-                .map(|started| age_label(started, now))
-                .unwrap_or_else(|| "not started".to_string()),
-            current_url: counters.current_url.clone().unwrap_or_default(),
-            max_pages: run
-                .seed_id
-                .as_ref()
-                .and_then(|seed_id| overview.seeds.iter().find(|seed| &seed.id == seed_id))
-                .map(|seed| seed_max_pages(&seed.scope_json))
-                .unwrap_or_else(|| "unknown".to_string()),
-        };
-        if live.is_none() && matches!(run.status.as_str(), "queued" | "running" | "paused") {
-            live = Some(CrawlRunView {
-                id: view.id.clone(),
-                seed: view.seed.clone(),
-                status_class: view.status_class,
-                status_label: view.status_label.clone(),
-                paused: view.paused,
-                pages: view.pages.clone(),
-                bytes: view.bytes.clone(),
-                frontier: view.frontier.clone(),
-                elapsed: view.elapsed.clone(),
-                current_url: view.current_url.clone(),
-                max_pages: view.max_pages.clone(),
-            });
-        }
-        runs.push(view);
-    }
-    runs.truncate(20);
-
-    let total_pages: u64 = overview
-        .runs
-        .iter()
-        .map(|run| run.counters().pages_done)
-        .sum();
-    let total_bytes: i64 = overview.hosts.iter().map(|host| host.bytes_today).sum();
-    let stats = vec![
-        stat(
-            "active runs",
-            overview.active_runs.to_string(),
-            format!("{} seeds configured", overview.seeds.len()),
-        ),
-        stat(
-            "pages captured",
-            format_count(total_pages as i64),
-            "across recorded runs".to_string(),
-        ),
-        stat(
-            "bytes today",
-            format_bytes(total_bytes),
-            format!(
-                "cap {} per host",
-                format_bytes(app.config.crawl.max_host_bytes_per_day as i64)
-            ),
-        ),
-        stat(
-            "hosts paused",
-            overview.paused_hosts.to_string(),
-            format!("{} blocklisted", overview.blocklisted_hosts),
-        ),
-    ];
-
     let crawl_config = &app.config.crawl;
     let politeness = vec![
         crawl_kv(
-            "global concurrency",
-            crawl_config.global_concurrency.to_string(),
-        ),
-        crawl_kv("per host", crawl_config.per_host_concurrency.to_string()),
-        crawl_kv(
-            "default delay",
-            format!("{} ms", crawl_config.default_delay_ms),
-        ),
-        crawl_kv(
-            "window",
-            crawl_config
-                .crawl_window
-                .clone()
-                .unwrap_or_else(|| "always".to_string()),
-        ),
-        crawl_kv("UA", crawl_config.user_agent()),
-        crawl_kv(
-            "private targets",
-            if crawl_config.allow_private_targets {
-                "allowlisted only".to_string()
-            } else {
-                "blocked".to_string()
-            },
-        ),
-        crawl_kv(
-            "batch",
+            "At the same time",
             format!(
-                "{} URLs / {} s",
-                crawl_config.batch_urls, crawl_config.batch_seconds
+                "{} requests in all, {} per host",
+                crawl_config.global_concurrency, crawl_config.per_host_concurrency
             ),
         ),
         crawl_kv(
-            "SSRF guard",
-            "resolve, pin IP, re-check redirects".to_string(),
+            "Wait between requests",
+            format!(
+                "{:.1} s per host, longer when robots.txt asks",
+                crawl_config.default_delay_ms as f64 / 1_000.0
+            ),
+        ),
+        crawl_kv(
+            "Daily limit",
+            format!(
+                "{} per host",
+                format_bytes(crawl_config.max_host_bytes_per_day as i64)
+            ),
+        ),
+        crawl_kv(
+            "Hours",
+            crawl_config
+                .crawl_window
+                .clone()
+                .unwrap_or_else(|| "any time".to_string()),
+        ),
+        crawl_kv("Introduces itself as", crawl_config.user_agent()),
+        crawl_kv(
+            "Private addresses",
+            if crawl_config.allow_private_targets {
+                "only those on the allowlist".to_string()
+            } else {
+                "never contacted".to_string()
+            },
         ),
     ];
 
@@ -2602,49 +2627,308 @@ async fn render_crawl(
         nav: "admin",
         active: "crawl",
         enabled: overview.enabled,
-        stats,
         seeds,
         hosts,
         runs,
         live,
         politeness,
         dry_run,
-        seed_summary: format!(
-            "{} seeds · {} active runs · missed schedules coalesce into one catch-up run",
-            overview.seeds.len(),
-            overview.active_runs
-        ),
+        seed_summary: match overview.seeds.len() {
+            1 => "1 website".to_string(),
+            count => format!("{count} websites"),
+        },
     })
 }
 
-/// `manual`, or the cron text plus when the scheduler will next start it.
-fn seed_schedule_label(seed: &localwayback_crawl::Seed, now: i64) -> String {
-    let Some(cron) = seed.schedule_cron.as_deref() else {
-        return "manual".to_string();
-    };
-    let Ok(schedule) = localwayback_crawl::Schedule::parse(cron) else {
-        return format!("{cron} · unsupported, never runs");
-    };
-    if seed.paused || !seed.enabled {
-        return format!("{cron} · not scheduled (paused or disabled)");
-    }
-    let anchor = seed.last_run_at.unwrap_or(seed.created_at);
-    match schedule.next_after(anchor) {
-        Some(next) if next > now => format!("{cron} · next {}", date_label(next)),
-        Some(_) => format!("{cron} · due now"),
-        None => cron.to_string(),
+/// Queued, running or paused: not finished yet.
+fn is_open_run(run: &localwayback_crawl::CrawlRun) -> bool {
+    run.is_active() || run.status == localwayback_crawl::RunStatus::Paused
+}
+
+fn crawl_run_class(run: &localwayback_crawl::CrawlRun) -> &'static str {
+    match run.status.as_str() {
+        "queued" | "running" => "run",
+        "paused" | "aborted" => "warn",
+        "done" => "ok",
+        "failed" => "bad",
+        _ => "none",
     }
 }
 
-fn crawl_run_status(status: &str) -> (&'static str, String) {
-    match status {
-        "queued" => ("run", "queued".to_string()),
-        "running" => ("run", "running".to_string()),
-        "paused" => ("warn", "paused".to_string()),
-        "done" => ("ok", "done".to_string()),
-        "aborted" => ("warn", "aborted".to_string()),
-        "failed" => ("bad", "failed".to_string()),
-        other => ("none", other.to_string()),
+pub(crate) async fn crawl_run_view(
+    pool: &sqlx::AnyPool,
+    run: &localwayback_crawl::CrawlRun,
+    seed: Option<&localwayback_crawl::Seed>,
+) -> CrawlRunView {
+    let counters = run.counters();
+    let limit = seed.and_then(|seed| seed_max_pages(&seed.scope_json));
+    let waiting = localwayback_crawl::repo::pending_count(pool, &run.id)
+        .await
+        .unwrap_or(0);
+    let active = is_open_run(run);
+    // The most useful thing to say is why nothing moves or nothing was saved.
+    let error = match counters.error.clone() {
+        Some(error) => Some(error),
+        None if counters.new_captures + counters.revisits == 0 => {
+            localwayback_crawl::repo::last_problem(pool, &run.id)
+                .await
+                .ok()
+                .flatten()
+        }
+        None => None,
+    };
+    let done = counters.pages_done + counters.assets_done;
+    let total = done + u64::try_from(waiting).unwrap_or(0);
+    let plural = |count: u64, one: &str, many: &str| {
+        format!(
+            "{} {}",
+            format_count(count as i64),
+            if count == 1 { one } else { many }
+        )
+    };
+    let mut progress = match (active, limit) {
+        (true, Some(limit)) => format!(
+            "{} of up to {}",
+            format_count(counters.pages_done as i64),
+            plural(limit, "page", "pages")
+        ),
+        _ => plural(counters.pages_done, "page", "pages"),
+    };
+    if counters.assets_done > 0 {
+        progress.push_str(&format!(
+            ", {}",
+            plural(
+                counters.assets_done,
+                "picture or style",
+                "pictures and styles"
+            )
+        ));
+    }
+    if active && waiting > 0 {
+        progress.push_str(&format!(", {} waiting", format_count(waiting)));
+    }
+    CrawlRunView {
+        id: run.id.clone(),
+        seed: seed
+            .map(|seed| seed.name.clone())
+            .unwrap_or_else(|| "a removed website".to_string()),
+        status_class: crawl_run_class(run),
+        headline: localwayback_crawl::explain::headline(run),
+        note: error
+            .map(|error| localwayback_crawl::explain::reason(&error))
+            .unwrap_or_default(),
+        paused: run.status.as_str() == "paused",
+        active,
+        started: date_label(run.started_at.unwrap_or(run.created_at)),
+        pages: format_count(counters.pages_done as i64),
+        failed: format_count(counters.pages_failed as i64),
+        bytes: format_bytes(counters.bytes as i64),
+        progress,
+        percent: (done * 100)
+            .checked_div(total)
+            .and_then(|percent| i64::try_from(percent).ok())
+            .unwrap_or(0),
+        current_url: counters.current_url.unwrap_or_default(),
+    }
+}
+
+fn browse_href(entry: &str) -> Option<String> {
+    let url = localwayback_crawl::canonical::typed_url(entry)?;
+    let host = url.host_str()?;
+    let site = match url.port() {
+        Some(port) => format!("{host}:{port}/*"),
+        None => format!("{host}/*"),
+    };
+    Some(format!(
+        "/web/site?site={}",
+        crate::content::urlencode(&site)
+    ))
+}
+
+#[derive(Deserialize, Default)]
+struct CrawlRunQuery {
+    show: Option<String>,
+}
+
+const CRAWL_URL_LIMIT: i64 = 500;
+
+async fn crawl_run_page(
+    State(admin): State<Arc<AdminState>>,
+    Theme(theme): Theme,
+    Path(id): Path<String>,
+    Query(query): Query<CrawlRunQuery>,
+) -> Response {
+    use localwayback_crawl::FrontierState;
+    let filter = query
+        .show
+        .as_deref()
+        .and_then(|value| value.parse::<FrontierState>().ok());
+    let detail =
+        match localwayback_admin::crawl::run_detail(&admin, &id, filter, CRAWL_URL_LIMIT).await {
+            Ok(detail) => detail,
+            Err(AdminError::NotFound(_)) => {
+                return not_found(theme, format!("/admin/crawl/runs/{id}"));
+            }
+            Err(err) => return error_response(err),
+        };
+    let run = crawl_run_view(&admin.pool, &detail.run, detail.seed.as_ref()).await;
+    let counters = detail.run.counters();
+    let count = |state: FrontierState| {
+        detail
+            .states
+            .iter()
+            .find(|(known, _)| *known == state)
+            .map_or(0, |(_, count)| *count)
+    };
+    let total: i64 = detail.states.iter().map(|(_, count)| count).sum();
+    let base = format!("/admin/crawl/runs/{id}");
+    let mut chips = vec![CrawlChipView {
+        label: format!("All {}", format_count(total)),
+        href: base.clone(),
+        active: filter.is_none(),
+    }];
+    for (state, label) in [
+        (FrontierState::Done, "Fetched"),
+        (FrontierState::Failed, "Failed"),
+        (FrontierState::Skipped, "Left out"),
+        (FrontierState::Queued, "Waiting"),
+    ] {
+        chips.push(CrawlChipView {
+            label: format!("{label} {}", format_count(count(state))),
+            href: format!("{base}?show={state}"),
+            active: filter == Some(state),
+        });
+    }
+    let matching = filter.map_or(total, count);
+    let elapsed = detail.run.started_at.map(|started| {
+        let end = detail.run.finished_at.unwrap_or_else(now_ms);
+        duration_label(end - started)
+    });
+    let stats = vec![
+        stat(
+            "Pages",
+            format_count(counters.pages_done as i64),
+            format!(
+                "plus {} pictures and styles",
+                format_count(counters.assets_done as i64)
+            ),
+        ),
+        stat(
+            "Saved",
+            format_bytes(counters.bytes as i64),
+            format!("{} unchanged since last time", counters.not_modified),
+        ),
+        stat(
+            "Problems",
+            format_count(count(FrontierState::Failed)),
+            format!(
+                "{} answered with an error page",
+                counters.not_found + counters.client_error + counters.server_error
+            ),
+        ),
+        stat(
+            "Time",
+            elapsed.unwrap_or_else(|| "—".to_string()),
+            format!("started {} UTC", run.started),
+        ),
+    ];
+    let urls = detail
+        .urls
+        .iter()
+        .map(|url| {
+            let (status_class, status_label) = match url.state {
+                FrontierState::Queued => ("none", "waiting"),
+                FrontierState::Inflight => ("run", "fetching"),
+                FrontierState::Done => ("ok", "fetched"),
+                FrontierState::Skipped => ("none", "left out"),
+                FrontierState::Failed => ("bad", "failed"),
+            };
+            CrawlUrlView {
+                href: format!("/web?url={}", crate::content::urlencode(&url.url)),
+                url: url.url.clone(),
+                saved: url.state == FrontierState::Done,
+                status_class,
+                status_label,
+                reason: url
+                    .last_error
+                    .as_deref()
+                    .map(localwayback_crawl::explain::reason)
+                    .unwrap_or_default(),
+                parent: url.parent_url.clone().unwrap_or_default(),
+            }
+        })
+        .collect();
+    render(&CrawlRunPage {
+        theme: theme.to_string(),
+        nav: "admin",
+        active: "crawl",
+        browse_href: detail
+            .seed
+            .as_ref()
+            .and_then(|seed| browse_href(&seed_entry_label(&seed.entry_json))),
+        seed_id: detail.seed.as_ref().map(|seed| seed.id.clone()),
+        stats,
+        chips,
+        urls,
+        shown: if matching > CRAWL_URL_LIMIT {
+            format!(
+                "first {} of {}",
+                format_count(CRAWL_URL_LIMIT),
+                format_count(matching)
+            )
+        } else {
+            String::new()
+        },
+        files: counters.warc_items,
+        run,
+    })
+}
+
+fn duration_label(ms: i64) -> String {
+    let seconds = ms.max(0) / 1_000;
+    match (seconds / 3_600, seconds / 60 % 60, seconds % 60) {
+        (0, 0, seconds) => format!("{seconds} s"),
+        (0, minutes, seconds) => format!("{minutes} min {seconds} s"),
+        (hours, minutes, _) => format!("{hours} h {minutes} min"),
+    }
+}
+
+fn seed_kind_label(kind: localwayback_crawl::SeedKind) -> &'static str {
+    use localwayback_crawl::SeedKind;
+    match kind {
+        SeedKind::Url => "website",
+        SeedKind::Sitemap => "from its sitemap",
+        SeedKind::Feed => "from its feed",
+        SeedKind::IaCdx => "from the Internet Archive's list",
+        SeedKind::Warc => "from a WARC file",
+        SeedKind::Manifest | SeedKind::LocalList => "from a list of addresses",
+    }
+}
+
+/// How often a seed repeats, plus when the scheduler will next start it.
+fn seed_schedule_label(seed: &localwayback_crawl::Seed, now: i64) -> String {
+    let Some(cron) = seed.schedule_cron.as_deref() else {
+        return "no".to_string();
+    };
+    let often = match cron.trim() {
+        "@hourly" => "every hour",
+        "@daily" | "@midnight" => "every day",
+        "@weekly" => "every week",
+        "@monthly" => "every month",
+        "@yearly" | "@annually" => "every year",
+        other => other,
+    };
+    let Ok(schedule) = localwayback_crawl::Schedule::parse(cron) else {
+        return format!("{often} · not understood, never runs");
+    };
+    if seed.paused || !seed.enabled {
+        return format!("{often}, while not paused");
+    }
+    let anchor = seed.last_run_at.unwrap_or(seed.created_at);
+    match schedule.next_after(anchor) {
+        Some(next) if next > now => format!("{often}, next {} UTC", date_label(next)),
+        Some(_) => format!("{often}, due now"),
+        None => often.to_string(),
     }
 }
 
@@ -2652,12 +2936,12 @@ fn crawl_robots_label(robots_status: Option<&str>, crawl_delay_ms: Option<i64>) 
     let status = robots_status.unwrap_or("unknown");
     match status {
         "ok" => match crawl_delay_ms {
-            Some(delay) if delay > 0 => format!("allow · crawl-delay {} s", delay / 1000),
-            _ => "allow".to_string(),
+            Some(delay) if delay > 0 => format!("yes, asks for {} s between pages", delay / 1000),
+            _ => "yes, except where robots.txt says no".to_string(),
         },
-        "missing" => "allow (no robots.txt)".to_string(),
-        "blocked" => "disallow (robots 403)".to_string(),
-        "deferred" => "deferred".to_string(),
+        "missing" => "yes".to_string(),
+        "blocked" => "no".to_string(),
+        "deferred" => "no answer yet".to_string(),
         other => other.to_string(),
     }
 }
@@ -2682,12 +2966,11 @@ fn seed_entry_label(entry_json: &str) -> String {
     "—".to_string()
 }
 
-fn seed_max_pages(scope_json: &str) -> String {
+fn seed_max_pages(scope_json: &str) -> Option<u64> {
     serde_json::from_str::<Value>(scope_json)
-        .ok()
-        .and_then(|value| value.get("max_pages").and_then(Value::as_u64))
-        .map(|value| format_count(value as i64))
-        .unwrap_or_else(|| "unknown".to_string())
+        .ok()?
+        .get("max_pages")?
+        .as_u64()
 }
 
 fn crawl_kv(key: &str, value: String) -> CrawlKvView {

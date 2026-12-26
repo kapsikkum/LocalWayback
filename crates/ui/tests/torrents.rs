@@ -262,7 +262,7 @@ async fn disabled_routes_show_setup_and_hide_fixture_torrent_panel() {
     let (status, html) = get(state.clone(), "/torrents").await;
     // The route exists and explains the opt-in; it is not a 404.
     assert_eq!(status, StatusCode::OK);
-    assert!(html.contains("Torrent support is disabled on this instance"));
+    assert!(html.contains("Torrents are turned off"));
     assert!(!html.contains("e7712a0c3b4d5e6f7a8b9c0d1e2f3a4b5c6d41fe"));
     let (status, detail) = get(
         state.clone(),
@@ -270,7 +270,7 @@ async fn disabled_routes_show_setup_and_hide_fixture_torrent_panel() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    assert!(detail.contains("Torrent support is disabled on this instance"));
+    assert!(detail.contains("Torrents are turned off"));
     let (status, _setup, headers) = get_full(state.clone(), "/setup/torrents").await;
     assert!(status.is_redirection());
     assert_eq!(

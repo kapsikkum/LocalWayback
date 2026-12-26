@@ -293,7 +293,7 @@ fn internal(err: impl std::fmt::Display) -> Response {
         .into_response()
 }
 
-fn can_write(principal: &AuthPrincipal) -> bool {
+pub(crate) fn can_write(principal: &AuthPrincipal) -> bool {
     principal.is_admin() || principal.allows(RequiredAccess::Write)
 }
 
@@ -393,7 +393,7 @@ async fn index(
         // "Recently added" strip for uploaded and imported content.
         recent.items.retain(|item| item.origin != "crawl");
         recent.items.truncate(8);
-        let recent_captures = localwayback_ia::repo::list_newest(&state.pool, 8)
+        let recent_captures = localwayback_ia::repo::list_recent_pages(&state.pool, 8)
             .await
             .unwrap_or_default();
         let all_collections = collections::list_with_counts(&state.pool, access).await?;

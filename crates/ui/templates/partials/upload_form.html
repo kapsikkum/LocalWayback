@@ -15,12 +15,12 @@
     <div class="dropzone">
       <svg class="i i-lg"><use href="#i-upload"/></svg>
       <div class="t-h">Choose a file</div>
-      <div class="t-sm t-2">Resumable, {{ chunk_size_label }} chunks. A dropped connection continues where it stopped.</div>
+      <div class="t-sm t-2">A dropped connection continues where it stopped.</div>
       <div class="field mt-2">
         <label class="sr-only" for="file">File</label>
         <input class="input" id="file" name="file" type="file" required>
       </div>
-      <p class="t-xs t-3 mt-1">Without JavaScript the form accepts files up to {{ max_bytes_label }}. Larger files need the resumable uploader.</p>
+      <p class="t-xs t-3 mt-1">Without JavaScript the limit is {{ max_bytes_label }}.</p>
     </div>
 
     <section class="panel" aria-labelledby="h-describe">
@@ -37,7 +37,7 @@
         <div class="field">
           <label for="tags">Tags</label>
           <input class="input" id="tags" name="tags" placeholder="year:1998, medium:zine">
-          <span class="hint">Comma separated. Namespaced tags use <span class="mono">namespace:value</span>.</span>
+          <span class="hint">Separate tags with commas. Group them as <span class="mono">group:value</span>, like <span class="mono">year:1998</span>.</span>
         </div>
         <dl class="kv">
           <dt>Origin</dt><dd><span class="origin o-upload">upload</span> <span class="t-xs t-3">set at ingest, immutable</span></dd>

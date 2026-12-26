@@ -453,7 +453,7 @@ async fn ia_enqueued_job_links_the_jobs_page_only_for_admins() {
         .unwrap();
     let body = res.into_body().collect().await.unwrap().to_bytes();
     let html = String::from_utf8(body.to_vec()).unwrap();
-    assert!(html.contains("01JOBTEST"), "{html}");
+    assert!(html.contains("Import started"), "{html}");
     assert!(
         !html.contains("/admin/jobs?job=01JOBTEST"),
         "non-admins must not get a jobs link: {html}"

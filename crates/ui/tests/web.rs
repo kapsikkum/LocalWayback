@@ -1382,7 +1382,7 @@ async fn wayback_landing_lists_sites_and_recent_capture_cards() {
     assert_eq!(status, StatusCode::OK);
     assert!(html.contains("Sites"), "sites section missing: {html}");
     assert!(
-        html.contains("Recent captures"),
+        html.contains("Recently saved pages"),
         "recent section missing: {html}"
     );
     assert!(html.contains("example.com"), "{html}");

@@ -64,6 +64,9 @@ pub struct RobotsCacheConfig {
     pub user_agent: String,
 }
 
+/// How long a failed robots.txt fetch is remembered.
+const DEFERRED_TTL: Duration = Duration::from_secs(60);
+
 pub struct RobotsCache {
     pool: AnyPool,
     fetcher: Arc<dyn HttpFetcher>,
@@ -104,9 +107,16 @@ impl RobotsCache {
     }
 
     fn is_fresh(&self, state: &HostState) -> bool {
+        // A failed robots.txt fetch is not an answer. Hold it just long enough
+        // that one batch does not ask again for every URL.
+        let ttl = if state.robots_status.as_deref() == Some("deferred") {
+            DEFERRED_TTL.min(self.config.ttl)
+        } else {
+            self.config.ttl
+        };
         state.robots_fetched_at.is_some_and(|fetched| {
             let age = now_ms().saturating_sub(fetched).max(0) as u64;
-            age < self.config.ttl.as_millis() as u64
+            age < ttl.as_millis() as u64
         })
     }
 

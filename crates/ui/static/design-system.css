@@ -855,3 +855,23 @@ input[type="file"]::file-selector-button:hover { background: var(--paper-3); }
   .cal-grid { grid-template-columns: minmax(0, 1fr); }
   .histo-axis { display: none; }
 }
+
+/* ---------- Saving pages and crawls ---------- */
+.ways { margin-top: var(--s2); padding-left: var(--s5); list-style: disc; }
+.ways li + li { margin-top: var(--s1); }
+.wb-find { padding: var(--s5) var(--s8); }
+.wb-save-options .select { width: auto; max-width: 100%; }
+.wb-progress { margin-bottom: var(--s4); }
+.crawl-note { margin-top: var(--s1); color: var(--bad-fg); }
+.crawl-seed-actions .menu-short { min-width: 208px; }
+.menu-short form { margin: 0; }
+.menu-list button.is-danger { color: var(--bad-fg); }
+.crawl-settings > summary { cursor: pointer; }
+.crawl-settings:not([open]) > summary { border-bottom: 0; }
+.chips-bar { padding: var(--s3) var(--s4); }
+.tbl td.wrap { overflow-wrap: anywhere; }
+.tbl td .status + .sub { margin-top: 2px; }
+
+@media (max-width: 760px) {
+  .wb-find { padding: var(--s4) var(--s5); }
+}

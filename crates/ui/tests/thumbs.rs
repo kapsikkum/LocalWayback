@@ -269,7 +269,10 @@ async fn home_shows_recent_captures_newest_first_with_thumbnails() {
 
     let (status, home) = get(&env, "/").await;
     assert_eq!(status, StatusCode::OK);
-    assert!(home.contains("Recent captures"), "capture strip missing");
+    assert!(
+        home.contains("Recently saved pages"),
+        "capture strip missing"
+    );
     assert!(home.contains("Newest capture"));
     assert!(home.contains("Older capture"));
     assert!(

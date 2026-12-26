@@ -78,6 +78,11 @@ impl JobHandler for CrawlRunHandler {
             Ok(report) => report,
             Err(err) => {
                 warn!(run = %payload.run_id, error = %err, "crawl batch failed");
+                if ctx.job.attempts >= ctx.job.max_attempts {
+                    self.service
+                        .fail_run(&payload.run_id, &err.to_string())
+                        .await;
+                }
                 return JobOutcome::Retry {
                     error: err.to_string(),
                     after: Some(std::time::Duration::from_secs(30)),
@@ -168,9 +173,14 @@ impl JobHandler for SeedExpandHandler {
                 }
                 JobOutcome::Success
             }
-            Err(err) => JobOutcome::Fail {
-                error: err.to_string(),
-            },
+            Err(err) => {
+                // Without this the run stays queued and its site can never be
+                // crawled again.
+                self.service.fail_run(&run_id, &err.to_string()).await;
+                JobOutcome::Fail {
+                    error: err.to_string(),
+                }
+            }
         }
     }
 }

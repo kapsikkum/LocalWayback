@@ -8,112 +8,161 @@
 <div class="page-head">
 <div>
 <h1 class="t-title">Crawler</h1>
-<p class="lede">Bounded, polite, resumable. The frontier lives in the database, so a killed run resumes at the URL, not at the beginning.</p>
+<p class="lede">Save whole websites, once or on a schedule. For a single page, use <a href="/web">Web</a>.</p>
 </div>
 </div>
 {% if !enabled %}
-<div class="alert alert-warn" role="status">
-<div><b>The crawler is disabled.</b> <span>Set <code>[crawl] enabled = true</code> in config.toml, then restart the service. Crawl jobs refuse to run while it is off; nothing is fetched.</span></div>
+<div class="alert s-warn-box" role="status"><svg class="i"><use href="#i-alert"/></svg>
+<div><b class="fw-5">The crawler is disabled, so nothing can be saved from the live web.</b> Turn it on in one of two ways, then restart LocalWayback:
+<ul class="ways">
+<li>in <span class="mono">config.toml</span>, set <code>[crawl] enabled = true</code></li>
+<li>with Docker, start it with <code>LW_CRAWL_ENABLED=true</code></li>
+</ul>
+</div>
 </div>
 {% endif %}
-<div class="grid-4">
-{% for s in stats %}
-<div class="stat">
-<div class="lbl">{{ s.label }}</div>
-<div class="fig t-fig">{{ s.fig }}</div>
-<div class="delta">{{ s.delta }}</div>
-</div>
-{% endfor %}
-</div>
-<section class="panel" id="seeds">
+
+<div class="stack" id="crawl-now" data-live-region>
+{% for run in live %}
+<section class="panel" id="run-{{ run.id }}" data-live-active>
 <div class="panel-h">
-<h2><svg class="i"><use href="#i-network"/></svg>Seeds</h2>
+<h2><svg class="i"><use href="#i-activity"/></svg><a href="/admin/crawl/runs/{{ run.id }}">{{ run.seed }}</a></h2>
+{% call ui::status(run.status_class, run.headline) %}
 </div>
 <div class="panel-b stack">
-<form class="stack" method="post" action="/admin/crawl/seeds">
-  <div class="grid-2">
-    <div class="field"><label class="label-t" for="crawl-seed-url">Seed URL</label><input class="input mono" id="crawl-seed-url" name="url" type="text" placeholder="https://example.org/" maxlength="2048" required></div>
-    <div class="field"><label class="label-t" for="crawl-seed-name">Name</label><input class="input" id="crawl-seed-name" name="name" type="text" maxlength="120" placeholder="defaults to the host"></div>
+{% call ui::meter(run.percent, false) %}
+<div class="spread">
+<p class="t-sm t-2">{{ run.progress }}</p>
+<div class="row">
+{% if run.paused %}<form method="post" action="/admin/crawl/runs/{{ run.id }}/resume"><button class="btn btn-sm" type="submit">Resume</button></form>{% else %}<form method="post" action="/admin/crawl/runs/{{ run.id }}/pause"><button class="btn btn-sm" type="submit">Pause</button></form>{% endif %}
+<form method="post" action="/admin/crawl/runs/{{ run.id }}/cancel" data-confirm="Stop this crawl? Everything saved so far is kept."><button class="btn btn-sm btn-danger" type="submit">Stop</button></form>
+</div>
+</div>
+{% if !run.current_url.is_empty() %}<div class="mono t-sm get-box">{{ run.current_url }}</div>{% endif %}
+{% if !run.note.is_empty() %}<div class="alert s-warn-box"><svg class="i"><use href="#i-clock"/></svg><div>{{ run.note }}</div></div>{% endif %}
+</div>
+</section>
+{% endfor %}
+</div>
+
+{% if let Some(dry) = dry_run %}
+<section class="panel" id="crawl-check">
+<div class="panel-h"><h2><svg class="i"><use href="#i-check"/></svg>Check of {{ dry.seed }}</h2><a class="t-sm" href="/admin/crawl">Close</a></div>
+<div class="panel-b stack">
+<p>{{ dry.verdict }}</p>
+<div class="stack-sm t-sm">
+{% for h in dry.hosts %}
+<div class="spread"><span class="mono">{{ h.host }}</span>{% call ui::status(h.status_class, h.robots) %}</div>
+{% endfor %}
+</div>
+<p class="hint">Nothing was saved. Only robots.txt and the starting list were read, so links on the pages themselves are not counted.</p>
+</div>
+</section>
+{% endif %}
+
+<section class="panel" id="add-site">
+<div class="panel-h"><h2><svg class="i"><use href="#i-plus"/></svg>Add a website</h2></div>
+<form class="panel-b stack" method="post" action="/admin/crawl/seeds">
+  <div class="field"><label class="label-t" for="crawl-seed-url">Address</label><input class="input mono" id="crawl-seed-url" name="url" type="text" inputmode="url" placeholder="example.org/blog/" maxlength="2048" required><span class="hint">Every page under this address is saved, together with its pictures and styles.</span></div>
+  <div class="grid-3">
+    <div class="field"><label class="label-t" for="crawl-seed-pages">Stop after</label><select class="select" id="crawl-seed-pages" name="max_pages"><option value="50">50 pages</option><option value="200" selected>200 pages</option><option value="2000">2,000 pages</option><option value="20000">20,000 pages</option></select></div>
+    <div class="field"><label class="label-t" for="crawl-seed-depth">Follow links</label><select class="select" id="crawl-seed-depth" name="max_depth"><option value="1">1 link deep</option><option value="3">3 links deep</option><option value="6" selected>6 links deep</option><option value="20">20 links deep</option></select></div>
+    <div class="field"><label class="label-t" for="crawl-seed-repeat">Repeat</label><select class="select" id="crawl-seed-repeat" name="repeat"><option value="">Only when I start it</option><option value="@daily">Every day</option><option value="@weekly">Every week</option><option value="@monthly">Every month</option></select></div>
   </div>
-  <div class="grid-2">
-    <div class="field"><label class="label-t" for="crawl-seed-kind">Kind</label><select class="select" id="crawl-seed-kind" name="kind"><option value="url">URL</option><option value="sitemap">Sitemap</option><option value="feed">Feed</option><option value="ia_cdx">IA CDX query</option><option value="warc">WARC item</option></select></div>
-    <div class="field"><label class="label-t" for="crawl-seed-schedule">Schedule</label><input class="input mono" id="crawl-seed-schedule" name="schedule" type="text" maxlength="120" placeholder="optional cron, e.g. 0 3 * * *"></div>
-  </div>
-  <div class="spread">
-    <span class="hint">Adds a seed with a prefix scope. Use Dry run after adding before running it.</span>
-    <button class="btn btn-primary" type="submit">Add seed</button>
+  <details>
+    <summary>More options</summary>
+    <div class="grid-3 mt-3">
+      <div class="field"><label class="label-t" for="crawl-seed-name">Name</label><input class="input" id="crawl-seed-name" name="name" type="text" maxlength="120" placeholder="the site's address"></div>
+      <div class="field"><label class="label-t" for="crawl-seed-kind">The address is</label><select class="select" id="crawl-seed-kind" name="kind"><option value="url">a website or page</option><option value="sitemap">a sitemap</option><option value="feed">an RSS or Atom feed</option><option value="ia_cdx">a site the Internet Archive knows</option><option value="warc">the id of a saved WARC item</option></select></div>
+      <div class="field"><label class="label-t" for="crawl-seed-schedule">Custom repeat</label><input class="input mono" id="crawl-seed-schedule" name="schedule" type="text" maxlength="120" placeholder="0 3 * * 1"><span class="hint">Five cron fields, in UTC. Wins over Repeat.</span></div>
+    </div>
+  </details>
+  <div class="row row-end">
+    <button class="btn" type="submit" name="then" value="save">Add without starting</button>
+    <button class="btn btn-primary" type="submit" name="then" value="run"{% if !enabled %} disabled{% endif %}><svg class="i"><use href="#i-play"/></svg>Add and start</button>
   </div>
 </form>
-<div class="crawl-seeds">
+</section>
+
+<section class="panel" id="seeds">
+<div class="panel-h"><h2><svg class="i"><use href="#i-network"/></svg>Websites</h2><span class="t-xs t-3">{{ seed_summary }}</span></div>
+<div class="panel-b">
+<div class="crawl-seeds" id="crawl-seeds" data-live-region>
 {% for s in seeds %}
 <div class="crawl-seed" id="seed-{{ s.id }}">
   <div class="crawl-seed-main">
-    <div class="row-3"><a href="#run-{{ s.id }}"><b>{{ s.name }}</b></a><span class="mono t-xs t-3">{{ s.kind }}</span>{% call ui::status(s.status_class, s.status_label) %}</div>
+    <div class="row-wrap"><b>{{ s.name }}</b>{% call ui::status(s.status_class, s.status_label) %}{% if s.kind != "website" %}<span class="t-xs t-3">{{ s.kind }}</span>{% endif %}</div>
     <div class="mono t-sm entry">{{ s.entry }}</div>
     <div class="meta">
-      <span><span class="t-3">Schedule</span> {{ s.schedule }}</span>
-      <span><span class="t-3">Last run</span> {{ s.last }}</span>
+      <span><span class="t-3">Repeats</span> {{ s.schedule }}</span>
+      <span><span class="t-3">Last crawl</span> {% if let Some(href) = s.last_href %}<a href="{{ href }}">{{ s.last }}</a>{% else %}{{ s.last }}{% endif %}</span>
       <span><span class="t-3">Pages</span> {{ s.pages }}</span>
-      <span><span class="t-3">Bytes</span> {{ s.bytes }}</span>
+      <span><span class="t-3">Size</span> {{ s.bytes }}</span>
     </div>
+    {% if !s.note.is_empty() %}<p class="t-sm crawl-note">{{ s.note }}</p>{% endif %}
   </div>
   <div class="row crawl-seed-actions">
-    <form method="post" action="/admin/crawl/seeds/{{ s.id }}/run"><button class="btn btn-sm" type="submit">Run now</button></form>
-    <form method="post" action="/admin/crawl/seeds/{{ s.id }}/dry-run"><button class="btn btn-sm" type="submit">Dry run</button></form>
-    {% if s.paused %}
-    <form method="post" action="/admin/crawl/seeds/{{ s.id }}/resume"><button class="btn btn-sm" type="submit">Resume</button></form>
-    {% else %}
-    <form method="post" action="/admin/crawl/seeds/{{ s.id }}/pause"><button class="btn btn-sm" type="submit">Pause</button></form>
-    {% endif %}
+    {% if let Some(href) = s.browse_href %}<a class="btn btn-sm" href="{{ href }}">Browse</a>{% endif %}
+    {% if !s.active && !s.paused %}<form method="post" action="/admin/crawl/seeds/{{ s.id }}/run"><button class="btn btn-sm" type="submit"{% if !enabled %} disabled{% endif %}>Start</button></form>{% endif %}
+    <details class="menu"><summary class="btn btn-sm" aria-label="More for {{ s.name }}"><svg class="i"><use href="#i-more"/></svg></summary>
+      <div class="menu-list menu-short">
+      <form method="post" action="/admin/crawl/seeds/{{ s.id }}/dry-run"><button type="submit"{% if !enabled %} disabled{% endif %}>Check without saving</button></form>
+      {% if s.paused %}
+      <form method="post" action="/admin/crawl/seeds/{{ s.id }}/resume"><button type="submit">Resume</button></form>
+      {% else %}
+      <form method="post" action="/admin/crawl/seeds/{{ s.id }}/pause"><button type="submit">Pause crawl and repeats</button></form>
+      {% endif %}
+      {% if !s.active %}<form method="post" action="/admin/crawl/seeds/{{ s.id }}/delete" data-confirm="Remove {{ s.name }} from this list? Pages already saved stay in the archive."><button class="is-danger" type="submit">Remove from list</button></form>{% endif %}
+      </div>
+    </details>
   </div>
 </div>
 {% endfor %}
 {% if seeds.is_empty() %}
-<p class="t-sm t-2">No seeds yet. Add one with the form above.</p>
+<p class="t-sm t-2">No websites yet. Add one above.</p>
 {% endif %}
 </div>
 </div>
-<div class="panel-f"><span>{{ seed_summary }}</span></div>
 </section>
-<div class="cols-aside">
-<div class="stack">
-{% if let Some(run) = live %}
-<section class="panel">
-<div class="panel-h">
-<h2><svg class="i"><use href="#i-activity"/></svg>Live run · {{ run.id }}</h2>
-</div>
-<div class="panel-b stack">
-<div class="row-wrap mb-3">{% call ui::status(run.status_class, run.status_label) %}<span class="t-sm t-2">{{ run.seed }} · {{ run.pages }} pages · {{ run.frontier }} queued</span><span class="right row">
-{% if run.paused %}<form method="post" action="/admin/crawl/runs/{{ run.id }}/resume"><button class="btn btn-sm" type="submit">Resume</button></form>{% else %}<form method="post" action="/admin/crawl/runs/{{ run.id }}/pause"><button class="btn btn-sm" type="submit">Pause</button></form>{% endif %}
-<form method="post" action="/admin/crawl/runs/{{ run.id }}/cancel"><button class="btn btn-sm btn-danger" type="submit">Cancel</button></form>
-</span></div>
-{% if !run.current_url.is_empty() %}
-<div class="mono t-sm get-box">GET {{ run.current_url }}</div>
+
+<section class="panel" id="run-history">
+<div class="panel-h"><h2><svg class="i"><use href="#i-history"/></svg>Past crawls</h2></div>
+<div class="panel-b flush" id="crawl-history" data-live-region>
+<div class="tbl-wrap">
+<table class="tbl">
+<thead><tr><th>Started (UTC)</th><th>Website</th><th>Result</th><th class="num">Pages</th><th class="num">Failed</th><th class="num">Size</th></tr></thead>
+<tbody>
+{% for run in runs %}
+<tr data-href="/admin/crawl/runs/{{ run.id }}">
+<td class="nw"><a href="/admin/crawl/runs/{{ run.id }}">{{ run.started }}</a></td>
+<td>{{ run.seed }}</td>
+<td>{% call ui::status(run.status_class, run.headline) %}{% if !run.note.is_empty() %}<span class="sub">{{ run.note }}</span>{% endif %}</td>
+<td class="num">{{ run.pages }}</td>
+<td class="num">{{ run.failed }}</td>
+<td class="num nw">{{ run.bytes }}</td>
+</tr>
+{% endfor %}
+{% if runs.is_empty() %}
+<tr><td colspan="6">No crawls yet.</td></tr>
 {% endif %}
-<div class="grid-3 mt-3">
-<div><div class="t-xs t-3">pages</div><div class="mono t-sm">{{ run.pages }} / {{ run.max_pages }}</div></div>
-<div><div class="t-xs t-3">bytes</div><div class="mono t-sm">{{ run.bytes }}</div></div>
-<div><div class="t-xs t-3">duration</div><div class="mono t-sm">{{ run.elapsed }}</div></div>
+</tbody>
+</table>
 </div>
 </div>
-<div class="panel-f">Budgets are hard stops. Hitting one aborts the run cleanly with a reason; it is not a failure and does not alert.</div>
 </section>
-{% endif %}
-<section class="panel">
-<div class="panel-h">
-<h2><svg class="i"><use href="#i-server"/></svg>Hosts</h2>
-</div>
-<div class="panel-b stack">
+
+<section class="panel" id="crawl-hosts">
+<div class="panel-h"><h2><svg class="i"><use href="#i-server"/></svg>Hosts contacted</h2></div>
+<div class="panel-b flush">
 <div class="tbl-wrap">
 <table class="tbl nowrap">
 <thead>
 <tr>
 <th>Host</th>
-<th>Robots</th>
-<th class="num">Delay</th>
-<th class="num">Failures</th>
-<th class="num">Bytes today</th>
-<th>Circuit</th>
+<th>Allows crawlers</th>
+<th class="num">Wait between requests</th>
+<th class="num">Today</th>
+<th>State</th>
 <th></th>
 </tr>
 </thead>
@@ -123,30 +172,26 @@
 <td><span class="mono">{{ h.host }}</span></td>
 <td>{{ h.robots }}</td>
 <td class="num">{{ h.delay }}</td>
-<td class="num">{{ h.failures }}</td>
 <td class="num">{{ h.bytes }}</td>
-<td>{% call ui::status(h.status_class, h.status_label) %}</td>
-<td>
-<form method="post" action="/admin/crawl/hosts/{{ h.host }}/{% if h.blocklisted %}unblock{% else %}block{% endif %}">
+<td>{% call ui::status(h.status_class, h.status_label) %}{% if h.failures != "0" %} <span class="t-xs t-3">{{ h.failures }} failures in a row</span>{% endif %}</td>
+<td class="num">
+<form method="post" action="/admin/crawl/hosts/{{ h.host }}/{% if h.blocklisted %}unblock{% else %}block{% endif %}"{% if !h.blocklisted %} data-confirm="Never contact {{ h.host }} again? You can undo this here."{% endif %}>
 <button class="btn btn-sm" type="submit">{% if h.blocklisted %}Unblock{% else %}Block{% endif %}</button>
 </form>
 </td>
 </tr>
 {% endfor %}
 {% if hosts.is_empty() %}
-<tr><td colspan="7">No host has been contacted yet.</td></tr>
+<tr><td colspan="6">No host has been contacted yet.</td></tr>
 {% endif %}
 </tbody>
 </table>
 </div>
 </div>
-<div class="panel-f">robots.txt is cached 24 h with its ETag. A 5xx from robots defers the host rather than guessing.</div>
 </section>
-<section class="panel">
-<div class="panel-h">
-<h2><svg class="i"><use href="#i-shield"/></svg>Politeness</h2>
-</div>
-<div class="panel-b stack">
+<details class="panel crawl-settings">
+<summary class="panel-h"><h2><svg class="i"><use href="#i-shield"/></svg>Politeness settings</h2></summary>
+<div class="panel-b">
 <dl class="kv wide">
 {% for kv in politeness %}
 <dt>{{ kv.key }}</dt>
@@ -154,61 +199,8 @@
 {% endfor %}
 </dl>
 </div>
-<div class="panel-f">All crawler traffic shares the global concurrency budget, so one host cannot starve the rest.</div>
-</section>
-</div>
-<aside class="stack">
-<section class="panel">
-<div class="panel-h">
-<h2><svg class="i"><use href="#i-list"/></svg>Run history</h2>
-</div>
-<div class="panel-b stack">
-<div class="tbl-wrap">
-<table class="tbl">
-<thead><tr><th>Run</th><th>Status</th><th class="num">Pages</th><th class="num">Bytes</th></tr></thead>
-<tbody>
-{% for run in runs %}
-<tr>
-<td><span class="mono">{{ run.id }}</span></td>
-<td>{% call ui::status(run.status_class, run.status_label) %}</td>
-<td class="num">{{ run.pages }}</td>
-<td class="num">{{ run.bytes }}</td>
-</tr>
-{% endfor %}
-{% if runs.is_empty() %}
-<tr><td colspan="4">No runs yet.</td></tr>
-{% endif %}
-</tbody>
-</table>
-</div>
-</div>
-</section>
-{% if let Some(dry) = dry_run %}
-<section class="panel">
-<div class="panel-h">
-<h2><svg class="i"><use href="#i-check"/></svg>Dry run · {{ dry.seed }}</h2>
-</div>
-<div class="panel-b stack">
-<div class="stack-sm t-sm">
-<div class="spread"><span>URLs discoverable</span><b class="mono">{{ dry.discoverable }}</b></div>
-<div class="spread"><span>within scope</span><b class="mono">{{ dry.within }}</b></div>
-<div class="spread"><span>already archived</span><b class="mono">{{ dry.archived }}</b></div>
-<div class="spread"><span>estimated bytes</span><b class="mono">{{ dry.estimated }}</b></div>
-</div>
-<div class="stack-sm t-sm mt-3">
-{% for h in dry.hosts %}
-<div class="spread"><span class="mono">{{ h.host }}</span>{% call ui::status(h.status_class, h.robots) %}</div>
-{% endfor %}
-</div>
-{% if !dry.fetched.is_empty() %}
-<div class="mt-3"><div class="t-xs t-3">documents fetched</div><div class="mono t-sm">{{ dry.fetched }}</div></div>
-{% endif %}
-<p class="hint">{{ dry.note }}</p>
-</div>
-</section>
-{% endif %}
-</aside>
-</div>
+<div class="panel-f">These come from <span class="mono">[crawl]</span> in config.toml.</div>
+</details>
 </div>
 </div>
 {% endblock %}

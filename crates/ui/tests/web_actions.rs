@@ -258,7 +258,7 @@ async fn backfill_enqueues_the_exact_match_job() {
     assert!(seeds(&state).await.is_empty(), "backfill never crawls");
 
     let (_, html) = get(router, &location).await;
-    assert!(html.contains("Backfill queued"), "{html}");
+    assert!(html.contains("Import queued"), "{html}");
     assert!(html.contains("background"));
     assert!(html.contains("reload"));
 }
@@ -338,8 +338,9 @@ async fn capture_creates_one_seed_and_run_and_duplicates_reuse_it() {
     let scope: serde_json::Value = serde_json::from_str(&created[0].scope_json).expect("scope");
     assert_eq!(scope["match"], "prefix");
     assert_eq!(scope["value"], PAGE);
-    assert_eq!(scope["max_pages"], 50);
-    assert_eq!(scope["max_depth"], 2);
+    // One page; its pictures and styles do not count towards the limits.
+    assert_eq!(scope["max_pages"], 1);
+    assert_eq!(scope["max_depth"], 0);
     assert_eq!(scope["same_host"], false);
     assert_eq!(runs(&state).await, 1);
     let queued = jobs(&state).await;
@@ -353,6 +354,80 @@ async fn capture_creates_one_seed_and_run_and_duplicates_reuse_it() {
     assert!(again.contains("queued=capture&state=active"), "{again}");
     assert_eq!(seeds(&state).await.len(), 1, "no duplicate seed");
     assert_eq!(runs(&state).await, 1, "no second run while one is active");
+}
+
+#[tokio::test]
+async fn capture_can_also_save_the_pages_under_it() {
+    let state = state(true, true).await;
+    let router = content::router_with_state(state.clone());
+    let (_, location) = post(
+        router.clone(),
+        "/web/capture",
+        &format!("{PAGE_FORM}&reach=linked"),
+    )
+    .await;
+    assert!(
+        location.contains("queued=capture&state=started"),
+        "{location}"
+    );
+    let created = seeds(&state).await;
+    let scope: serde_json::Value = serde_json::from_str(&created[0].scope_json).expect("scope");
+    assert_eq!(scope["max_pages"], 50);
+    assert_eq!(scope["max_depth"], 2);
+
+    let (_, refused) = post(
+        router,
+        "/web/capture",
+        &format!("{PAGE_FORM}&reach=everything"),
+    )
+    .await;
+    assert!(refused.contains("error="), "{refused}");
+}
+
+#[tokio::test]
+async fn the_front_page_form_saves_and_shows_progress() {
+    let state = state(true, true).await;
+    let router = content::router_with_state(state.clone());
+    let (_, landing) = get(router.clone(), "/web").await;
+    let form = section(&landing, "id=\"web-save\"", "</section>");
+    assert!(form.contains("action=\"/web/capture\""), "{form}");
+    assert!(form.contains("name=\"reach\""), "{form}");
+
+    // The form's Repeat list goes through the same address.
+    let (_, location) = post(
+        router.clone(),
+        "/web/capture",
+        "url=93.184.216.34%2Fpage&reach=page&schedule=hourly",
+    )
+    .await;
+    assert!(
+        location.contains("queued=watch&state=started&schedule=hourly"),
+        "{location}"
+    );
+    assert_eq!(
+        seeds(&state).await[0].schedule_cron.as_deref(),
+        Some("@hourly")
+    );
+    let (_, html) = get(router.clone(), &location).await;
+    let progress = section(&html, "id=\"web-progress\"", "</section>");
+    assert!(progress.contains("data-live-active"), "{progress}");
+
+    let (_, refused) = post(
+        router,
+        "/web/capture",
+        "url=93.184.216.34%2Fother&schedule=yearly",
+    )
+    .await;
+    assert!(refused.contains("error="), "{refused}");
+    assert_eq!(seeds(&state).await.len(), 1);
+}
+
+#[tokio::test]
+async fn the_front_page_says_when_saving_is_off() {
+    let router = content::router_with_state(state(false, true).await);
+    let (_, landing) = get(router, "/web").await;
+    assert!(landing.contains("id=\"web-save-off\""), "{landing}");
+    assert!(!landing.contains("action=\"/web/capture\""), "{landing}");
 }
 
 #[tokio::test]
@@ -576,7 +651,7 @@ async fn watch_and_backfill_also_queue_a_git_mirror() {
     assert_eq!(repos(&state).await.len(), 2);
     assert_eq!(git_jobs(&state).await.len(), 2);
     let (_, html) = get(router, &location).await;
-    assert!(html.contains("Backfill queued"), "{html}");
+    assert!(html.contains("Import queued"), "{html}");
     assert!(
         html.contains("A git mirror was also queued for octo/widgets."),
         "{html}"

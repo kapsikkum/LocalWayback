@@ -25,12 +25,13 @@ use axum::{
     response::{Html, IntoResponse, Redirect, Response},
     routing::{get, post},
 };
+use localwayback_auth::AuthPrincipal;
 use localwayback_auth::{Caller, Viewer};
 use localwayback_core::Access;
 use localwayback_core::domain::Origin;
 use localwayback_core::ids::new_id;
 use localwayback_core::repos::{collections, replicas};
-use localwayback_crawl::{CrawlError, CrawlService, UrlSeedRunState, WatchSchedule};
+use localwayback_crawl::{CaptureReach, CrawlError, CrawlService, UrlSeedRunState, WatchSchedule};
 use localwayback_git::jobs::GIT_REPO_SYNC;
 use localwayback_git::{
     GitService, GitSettings, browse, looks_like_git_repo_url, store as git_store, wiki_slug,
@@ -3045,7 +3046,6 @@ struct SiteCrumb {
 
 #[derive(Debug, Clone, Default)]
 struct SiteUrlView {
-    url_key: String,
     original_url: String,
     href: String,
     captures: String,
@@ -3294,7 +3294,7 @@ struct WebQuery {
 
 const SITE_PAGE_SIZE: i64 = 24;
 const RECENT_LIMIT: i64 = 24;
-const LANDING_CACHE_TTL: Duration = Duration::from_secs(60);
+const LANDING_CACHE_TTL: Duration = Duration::from_secs(10);
 
 struct LandingSnapshot {
     sites: Vec<ia_repo::SiteSummary>,
@@ -3823,7 +3823,7 @@ async fn load_landing_view(app: Option<&Arc<AppState>>, page: u32) -> WebView {
     if view.site_page < view.site_pages {
         view.sites_next_href = Some(format!("/web?page={}", view.site_page + 1));
     }
-    match ia_repo::list_recent(&app.pool, RECENT_LIMIT).await {
+    match ia_repo::list_recent_pages(&app.pool, RECENT_LIMIT).await {
         Ok(rows) => view.recent = rows.iter().map(capture_view).collect(),
         Err(err) => record_error(&mut view.error, err),
     }
@@ -4036,10 +4036,9 @@ async fn load_site_view(
                 .map(|row| SiteUrlView {
                     href: format!("/web?url={}", urlencode(&row.original_url)),
                     original_url: row.original_url,
-                    url_key: row.url_key,
                     captures: crate::view::format_count(row.captures),
-                    first: row.first_ts,
-                    last: row.last_ts,
+                    first: format_date_ts(&row.first_ts),
+                    last: format_date_ts(&row.last_ts),
                     last_status: row
                         .last_status
                         .map(|value| value.to_string())
@@ -4075,9 +4074,77 @@ struct WaybackTmpl {
     view: WebView,
     actions: Option<WebActions>,
     flash: Option<WebFlash>,
+    save: SavePanel,
+    progress: Option<WebProgress>,
 }
 
-const BACKFILL_NOTE: &str = "Backfill queued. A background job will ask the Internet Archive for up to 100 captures of this exact URL and import them. Nothing is fetched while this page loads; reload after the job finishes and the captures will appear here.";
+/// The "Save a page" form on the front page of the web archive.
+struct SavePanel {
+    /// False for visitors who may only read.
+    allowed: bool,
+    admin: bool,
+    enabled: bool,
+    why: &'static str,
+}
+
+impl SavePanel {
+    fn new(app: Option<&Arc<AppState>>, principal: Option<&AuthPrincipal>) -> Self {
+        let why = match app {
+            Some(app) if !app.config.crawl.enabled => {
+                "Saving from the live web is turned off. In config.toml set [crawl] enabled = true, or start Docker with LW_CRAWL_ENABLED=true, then restart LocalWayback."
+            }
+            Some(app) if app.jobs.is_some() => "",
+            _ => {
+                "Background jobs are not running, so nothing can be saved. Start the server with `localwayback serve`."
+            }
+        };
+        Self {
+            // With sign-in turned off there is no principal and everyone may write.
+            allowed: principal.is_none_or(crate::routes::can_write),
+            admin: principal.is_none_or(AuthPrincipal::is_admin),
+            enabled: why.is_empty(),
+            why,
+        }
+    }
+}
+
+/// How the last capture of the page being looked at went.
+struct WebProgress {
+    id: String,
+    active: bool,
+    status_class: &'static str,
+    headline: &'static str,
+    progress: String,
+    percent: i64,
+    note: String,
+}
+
+/// Shown while a save runs, and afterwards for a while or when it went wrong.
+async fn web_progress(app: &AppState, target: &str) -> Option<WebProgress> {
+    const RECENT_MS: i64 = 10 * 60_000;
+    let run = match CrawlService::latest_run_for_url(&app.pool, target).await {
+        Ok(run) => run?,
+        Err(err) => {
+            tracing::warn!(error = %err, "could not read crawl progress");
+            return None;
+        }
+    };
+    let view = crate::admin::crawl_run_view(&app.pool, &run, None).await;
+    let recent = run
+        .finished_at
+        .is_some_and(|at| localwayback_core::ids::now_ms() - at < RECENT_MS);
+    (view.active || recent || view.status_class == "bad").then_some(WebProgress {
+        id: view.id,
+        active: view.active,
+        status_class: view.status_class,
+        headline: view.headline,
+        progress: view.progress,
+        percent: view.percent,
+        note: view.note,
+    })
+}
+
+const BACKFILL_NOTE: &str = "Import queued. A background job asks the Internet Archive for up to 100 copies of this exact address. It can take a few minutes; reload this page to see them.";
 
 fn web_flash(query: &WebQuery) -> Option<WebFlash> {
     if let Some(error) = query.error.as_deref().filter(|error| !error.is_empty()) {
@@ -4096,23 +4163,23 @@ fn web_flash(query: &WebQuery) -> Option<WebFlash> {
         ("backfill", _) => ("s-ok-box", BACKFILL_NOTE.to_string()),
         ("capture", Some("active")) | ("watch", Some("active")) => (
             "s-info-box",
-            "A crawl for this URL is already queued or running, so no second run was added. Reload when it finishes."
+            "This page is already being saved, so nothing was added."
                 .to_string(),
         ),
         ("capture", Some("blocked")) | ("watch", Some("blocked")) => (
             "s-warn-box",
-            "A crawl seed for this URL exists but is paused or disabled, so nothing was started. Resume it on /admin/crawl."
+            "Saving this page is paused, so nothing was started. Resume it on the Crawler screen."
                 .to_string(),
         ),
         ("capture", _) => (
             "s-ok-box",
-            "Capture queued. A background crawl will fetch this page (at most 50 pages, 2 links deep, under this URL), politely and honouring robots.txt. It runs in the background and this page will only populate once it finishes; pages the site blocks or that fail are not stored."
+            "Capture queued. It runs in the background, and the copy appears here when it is ready."
                 .to_string(),
         ),
         ("watch", _) => (
             "s-ok-box",
             format!(
-                "Watch queued. A first crawl is running in the background; afterwards this page and the same-site links found from it are re-crawled {watch_label} (UTC) while the server runs. The page populates when the first crawl finishes. Pause or remove the seed on /admin/crawl."
+                "Watch queued. The first copy is being saved in the background. After that, this page and the pages it links to on the same site are saved {watch_label}. Pause or remove it on the Crawler screen."
             ),
         ),
         _ => return None,
@@ -4213,6 +4280,7 @@ fn invalid_query_response(theme: &'static str) -> Response {
 async fn web(
     Extension(Theme(theme)): Extension<Theme>,
     app: Option<Extension<Arc<AppState>>>,
+    principal: Option<Extension<AuthPrincipal>>,
     Query(query): Query<WebQuery>,
 ) -> Response {
     let app = app.map(|Extension(app)| app);
@@ -4264,12 +4332,18 @@ async fn web(
         _ => None,
     };
     let flash = web_flash(&query);
+    let progress = match &app {
+        Some(app) if !view.target.is_empty() => web_progress(app, &view.target).await,
+        _ => None,
+    };
     render(WaybackTmpl {
         theme,
         nav: "web",
+        save: SavePanel::new(app.as_ref(), principal.as_deref()),
         view,
         actions,
         flash,
+        progress,
     })
 }
 
@@ -4316,6 +4390,9 @@ async fn web_site(
 struct WebActionForm {
     #[serde(default)]
     url: String,
+    /// `page` or `linked` (capture only).
+    #[serde(default)]
+    reach: String,
     #[serde(default)]
     schedule: String,
 }
@@ -4333,6 +4410,11 @@ fn web_error(url: &str, message: &str) -> Response {
 /// scheme and the whole lookup is refused.
 fn normalize_web_url(raw: &str) -> String {
     let url = raw.trim();
+    // `Example.com` and `https://example.com/` are the same page to a person, so
+    // they must reach the same captures and the same progress.
+    if let Some(typed) = localwayback_crawl::canonical::typed_url(url) {
+        return typed.to_string();
+    }
     if url.is_empty() || url.contains("://") {
         url.to_string()
     } else if let Some(rest) = url.strip_prefix("//") {
@@ -4426,7 +4508,15 @@ async fn web_capture(
     app: Option<Extension<Arc<AppState>>>,
     Form(form): Form<WebActionForm>,
 ) -> Response {
-    web_crawl_action(app, form, None).await
+    // The "Save a page" form has a Repeat list; "once" is empty.
+    match (form.schedule.trim(), WatchSchedule::parse(&form.schedule)) {
+        ("", _) => web_crawl_action(app, form, None).await,
+        (_, Some(schedule)) => web_crawl_action(app, form, Some(schedule)).await,
+        (_, None) => web_error(
+            &form.url,
+            "Choose hourly, daily or weekly for how often to save it again.",
+        ),
+    }
 }
 
 async fn web_watch(
@@ -4488,7 +4578,13 @@ async fn web_crawl_action(
         Ok(service) => service,
         Err(err) => return web_error(&target, &err.to_string()),
     };
-    match service.queue_url_capture(&target, watch).await {
+    let Some(reach) = CaptureReach::parse(&form.reach) else {
+        return web_error(
+            &target,
+            "Choose this page, or this page and the ones under it.",
+        );
+    };
+    match service.queue_url_capture(&target, watch, reach).await {
         Ok(outcome) => {
             let kind = if watch.is_some() { "watch" } else { "capture" };
             let state = match outcome.run {
@@ -6860,7 +6956,7 @@ async fn ingest_torrent_upload(
     }
 }
 
-fn urlencode(value: &str) -> String {
+pub(crate) fn urlencode(value: &str) -> String {
     url::form_urlencoded::byte_serialize(value.as_bytes()).collect()
 }
 

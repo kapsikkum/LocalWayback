@@ -141,6 +141,21 @@ impl Canonicalizer {
     }
 }
 
+/// Read an address the way people type it: `example.com/page` and
+/// `example.com:8080` get `https://`. Returns `None` unless the result is an
+/// http(s) URL with a host.
+pub fn typed_url(input: &str) -> Option<Url> {
+    let input = input.trim();
+    let absolute = if input.contains("://") {
+        input.to_string()
+    } else {
+        format!("https://{}", input.trim_start_matches('/'))
+    };
+    let url = Url::parse(&absolute).ok()?;
+    (matches!(url.scheme(), "http" | "https") && url.host_str().is_some_and(|h| !h.is_empty()))
+        .then_some(url)
+}
+
 fn parse(input: &str) -> Option<Url> {
     let trimmed = input.trim();
     if trimmed.is_empty() {

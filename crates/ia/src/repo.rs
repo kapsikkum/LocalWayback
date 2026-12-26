@@ -435,6 +435,27 @@ pub async fn list_recent(pool: &AnyPool, limit: i64) -> Result<Vec<CaptureRecord
         .await?)
 }
 
+/// The newest captures of pages, not of the pictures, styles and scripts that
+/// came with them. An archive that holds no page at all lists everything.
+pub async fn list_recent_pages(pool: &AnyPool, limit: i64) -> Result<Vec<CaptureRecord>> {
+    let sql = format!(
+        "SELECT {CAPTURE_COLUMNS} FROM web_captures
+         WHERE payload_present = 1
+           AND (mime LIKE 'text/html%' OR mime LIKE 'application/xhtml%'
+                OR mime LIKE 'application/pdf%')
+           AND (status IS NULL OR status < 300 OR status >= 400)
+         ORDER BY timestamp_14 DESC, id DESC LIMIT ?"
+    );
+    let rows = localwayback_core::db::query_as::<CaptureRecord>(&sql)
+        .bind(limit.max(1))
+        .fetch_all(pool)
+        .await?;
+    if rows.is_empty() {
+        return list_recent(pool, limit).await;
+    }
+    Ok(rows)
+}
+
 /// Newest captures with a stored payload, for the home "Recent captures" strip.
 pub async fn list_newest(pool: &AnyPool, limit: i64) -> Result<Vec<CaptureRecord>> {
     let sql = format!(

@@ -12,7 +12,7 @@ A self-hosted archive and Wayback Machine. Keep the files you care about, replay
 
 - **Archive files** with content-addressed storage, deduplication, resumable uploads, range downloads and previews for images, video, audio, PDFs, text, archives, EPUBs and WARC files.
 - **Replay web captures** from WARC files or the Internet Archive, with Memento TimeMap/TimeGate, a sandboxed iframe, and a full-page Wayback-style viewer.
-- **Crawl politely** with a durable frontier, robots.txt, per-host limits, redirects, conditional GET and scheduled re-crawls. Off by default.
+- **Crawl politely** with a durable frontier, robots.txt, per-host limits, redirects, conditional GET and scheduled re-crawls. Pages are saved with the pictures, styles and scripts they use. Off by default.
 - **Mirror git repositories** by pasting a URL. Browse folders and files from the bare mirror, and archive issues, pull requests, releases, wiki pages and discussions.
 - **Ingest from the Internet Archive** by item identifier or CDX range.
 - **Search** titles, descriptions, tags and collections with PostgreSQL full-text search (`tsvector`/GIN), or SQLite FTS5 in local mode; save searches and subscribe with RSS or Atom.
@@ -110,6 +110,7 @@ nix develop -c cargo run -p localwayback-cli -- serve --config config.toml
 | `LW_DB_URL` | Database URL: `postgres://…` (default) or `sqlite://…` |
 | `LW_DATA` | Data directory |
 | `LW_AUTH_ENABLED` | `true` or `false`; `false` is only allowed on a loopback bind |
+| `LW_CRAWL_ENABLED` | `true` turns on saving pages from the live web; off by default |
 | `LW_LOG` | Tracing filter, e.g. `info` or `localwayback=debug` |
 | `GIT_TOKEN` | Optional GitHub token; raises API limits and enables GraphQL discussions |
 
@@ -207,7 +208,7 @@ localwayback crawl add --seed https://example.com/ --name example --match prefix
 localwayback crawl run <seed-id> --foreground
 ```
 
-Or open **Web**, paste a URL, and choose **Capture now** or **Capture and keep watching**. When a pasted URL is a GitHub/GitLab/Codeberg/Bitbucket repository, the same action also registers a git mirror and queues the clone.
+Or open **Web**, type an address and press **Save**. By default that saves the one page with its pictures and styles; you can also save up to 50 pages under it, or repeat every hour, day or week. The page shows progress while it runs. To save a whole site, add it on **Admin → Crawler**, which shows what was saved, what failed and why. When a pasted URL is a GitHub/GitLab/Codeberg/Bitbucket repository, the same action also registers a git mirror and queues the clone.
 
 Mirror a repository from the Git page, or with the CLI:
 

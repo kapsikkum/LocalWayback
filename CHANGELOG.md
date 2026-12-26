@@ -3,6 +3,30 @@
 All notable changes to LocalWayback are recorded here. Phases follow `PLAN.md`
 §16; the tree stays buildable at every entry.
 
+## Unreleased — crawler repairs and a clearer web archive
+
+### Added
+- A **Save a page** form on `/web`: just the page, or up to 50 pages under it; once, or every hour, day or week. Progress shows on the page and updates by itself.
+- `/admin/crawl` in plain words: page limit, depth and repeat on the form, live progress, a reason when a crawl stops, and **Remove from list**. Each crawl has its own page listing what was saved, skipped and failed, and why.
+- `LW_CRAWL_ENABLED` turns the crawler on without editing `config.toml`, for Docker.
+
+### Changed
+- **Capture now** saves only the page you asked for, with its pictures and styles. Pages under it are a choice on the form. It used to follow links from a home page and leave out the pictures of a deeper page.
+- Pictures, styles, scripts and fonts are saved wherever they are hosted and do not count towards the page limit. Links are still followed only inside the seed's scope.
+- Starting a crawl by hand always checks every page again instead of skipping pages saved recently.
+
+### Fixed
+- SQLite crawls failed batches with "database is locked" and then waited 30 seconds; write transactions now take the write lock up front.
+- Sitemap, feed, CDX and WARC seeds fetched none of the pages they list, because the scope covered only the address of the list itself. Existing seeds are read correctly without editing.
+- A crawl whose sitemap could not be read stayed "queued" for ever and blocked the site; it now fails with a reason. Runs whose job is gone are closed.
+- Links were not followed from a page that had not changed since the last crawl, so a watched site could stop at its front page.
+- A link found on 100 or more pages was dropped as a crawler trap.
+- `srcset`, `poster`, `@import`, inline `style` and upper-case tags were not searched for pictures and styles.
+- Cookies were repeated on every request and could be sent to another host after a redirect.
+- 429 and 503 answers are retried after the time the site asks for; a robots.txt that could not be read is retried after a minute instead of a day.
+- A redirect from `http` to `https` or to `www` no longer ends the crawl.
+- `example.com:8080/page` works in the web lookup.
+
 ## Unreleased — PostgreSQL scaling and multi-node roles
 
 ### Added

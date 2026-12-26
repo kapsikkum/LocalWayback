@@ -166,6 +166,11 @@ impl Config {
                 CoreError::Config("LW_AUTH_ENABLED must be true or false".to_string())
             })?;
         }
+        if let Ok(value) = std::env::var("LW_CRAWL_ENABLED") {
+            self.crawl.enabled = value.parse().map_err(|_| {
+                CoreError::Config("LW_CRAWL_ENABLED must be true or false".to_string())
+            })?;
+        }
         if let Ok(url) = std::env::var("LW_DB_URL") {
             self.database.url = url;
         }
