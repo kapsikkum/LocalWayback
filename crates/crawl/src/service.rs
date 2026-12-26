@@ -1409,7 +1409,6 @@ impl CrawlService {
             counters.errors = counters.errors.saturating_add(1);
             counters.pages_failed = counters.pages_failed.saturating_add(1);
             counters.fetched = counters.fetched.saturating_add(1);
-            count_done(&mut counters, &entry);
         }
         self.flush_counters(run_id, &ctx).await;
     }
@@ -1444,7 +1443,15 @@ impl CrawlService {
                 .await;
         }
         repo::update_run_counters(&self.pool, run_id, &counters).await?;
-        repo::set_run_status(&self.pool, run_id, RunStatus::Done, None).await?;
+        // Every page failed: calling that "finished" would hide it.
+        let nothing_came =
+            counters.pages_failed > 0 && counters.new_captures + counters.revisits == 0;
+        let outcome = if nothing_came {
+            RunStatus::Failed
+        } else {
+            RunStatus::Done
+        };
+        repo::set_run_status(&self.pool, run_id, outcome, None).await?;
         self.cookies.lock().remove(run_id);
         Ok(BatchReport {
             run_id: run_id.to_string(),
@@ -1507,17 +1514,27 @@ impl CrawlService {
                 .await;
                 return Ok(());
             }
-            Gate::Disallowed { reason } | Gate::Deferred { reason }
-                if entry.attempts >= MAX_ATTEMPTS =>
-            {
+            // A refusal stands; only silence is worth asking about again.
+            Gate::Disallowed { reason } => {
                 return Err(CrawlError::Http {
                     url: entry.url.clone(),
                     message: reason.clone(),
                 });
             }
-            Gate::Disallowed { reason } | Gate::Deferred { reason } => {
-                let delay = i64::try_from(self.config.crawl.robots_defer_minutes * 60_000)
+            Gate::Deferred { reason } if entry.attempts >= MAX_ATTEMPTS => {
+                return Err(CrawlError::Http {
+                    url: entry.url.clone(),
+                    message: reason.clone(),
+                });
+            }
+            Gate::Deferred { reason } => {
+                // Soon first, since most silences are a blip or a typing error
+                // someone is waiting on; never longer than configured.
+                let longest = i64::try_from(self.config.crawl.robots_defer_minutes * 60_000)
                     .unwrap_or(1_800_000);
+                let delay = ROBOTS_RETRY_MS
+                    .saturating_mul(entry.attempts.max(1))
+                    .min(longest);
                 let _ = self
                     .frontier
                     .requeue(
@@ -1966,8 +1983,17 @@ impl CrawlService {
             .await?;
         }
 
+        // An error page is stored like any other answer, but people looking at
+        // the crawl should see that it is one.
+        let problem =
+            (final_hop.status >= 400).then(|| format!("page answered {}", final_hop.status));
         self.frontier
-            .complete(run_id, &entry.url_key, FrontierState::Done, None)
+            .complete(
+                run_id,
+                &entry.url_key,
+                FrontierState::Done,
+                problem.as_deref(),
+            )
             .await?;
         Ok(())
     }
@@ -2496,6 +2522,10 @@ impl CrawlService {
 
 /// Tries for a URL whose host keeps answering "not now".
 const MAX_ATTEMPTS: i64 = 3;
+
+/// Wait before asking again for a robots.txt that did not come, times the
+/// attempt. Longer than the minute the "no answer" itself is remembered.
+const ROBOTS_RETRY_MS: i64 = 90_000;
 /// Distinct query strings kept for one path in one run.
 const QUERY_VARIANT_CAP: i64 = 100;
 const MAX_ASSETS_PER_PAGE: usize = 500;

@@ -2532,7 +2532,7 @@ async fn render_crawl(
             last: run
                 .and_then(|run| run.started_at)
                 .or(seed.last_run_at)
-                .map(|at| format!("{} UTC", date_label(at)))
+                .map(date_label)
                 .unwrap_or_else(|| "never".to_string()),
             last_href: run.map(|run| format!("/admin/crawl/runs/{}", run.id)),
             browse_href: run.and_then(|_| browse_href(&entry)),
@@ -2667,9 +2667,12 @@ pub(crate) async fn crawl_run_view(
         .unwrap_or(0);
     let active = is_open_run(run);
     // The most useful thing to say is why nothing moves or nothing was saved.
+    let error_pages = counters.not_found + counters.client_error + counters.server_error;
     let error = match counters.error.clone() {
         Some(error) => Some(error),
-        None if counters.new_captures + counters.revisits == 0 => {
+        None if counters.new_captures + counters.revisits == 0
+            || (error_pages > 0 && error_pages >= counters.pages_done) =>
+        {
             localwayback_crawl::repo::last_problem(pool, &run.id)
                 .await
                 .ok()
@@ -2677,7 +2680,7 @@ pub(crate) async fn crawl_run_view(
         }
         None => None,
     };
-    let done = counters.pages_done + counters.assets_done;
+    let done = counters.pages_done + counters.assets_done + counters.pages_failed;
     let total = done + u64::try_from(waiting).unwrap_or(0);
     let plural = |count: u64, one: &str, many: &str| {
         format!(
@@ -2713,7 +2716,11 @@ pub(crate) async fn crawl_run_view(
             .map(|seed| seed.name.clone())
             .unwrap_or_else(|| "a removed website".to_string()),
         status_class: crawl_run_class(run),
-        headline: localwayback_crawl::explain::headline(run),
+        headline: if active && done == 0 && error.is_some() {
+            "Waiting for the site"
+        } else {
+            localwayback_crawl::explain::headline(run)
+        },
         note: error
             .map(|error| localwayback_crawl::explain::reason(&error))
             .unwrap_or_default(),
@@ -2788,7 +2795,7 @@ async fn crawl_run_page(
         active: filter.is_none(),
     }];
     for (state, label) in [
-        (FrontierState::Done, "Fetched"),
+        (FrontierState::Done, "Saved"),
         (FrontierState::Failed, "Failed"),
         (FrontierState::Skipped, "Left out"),
         (FrontierState::Queued, "Waiting"),
@@ -2829,7 +2836,7 @@ async fn crawl_run_page(
         stat(
             "Time",
             elapsed.unwrap_or_else(|| "—".to_string()),
-            format!("started {} UTC", run.started),
+            format!("started {}", run.started),
         ),
     ];
     let urls = detail
@@ -2839,7 +2846,8 @@ async fn crawl_run_page(
             let (status_class, status_label) = match url.state {
                 FrontierState::Queued => ("none", "waiting"),
                 FrontierState::Inflight => ("run", "fetching"),
-                FrontierState::Done => ("ok", "fetched"),
+                FrontierState::Done if url.last_error.is_some() => ("warn", "saved"),
+                FrontierState::Done => ("ok", "saved"),
                 FrontierState::Skipped => ("none", "left out"),
                 FrontierState::Failed => ("bad", "failed"),
             };
@@ -2926,7 +2934,7 @@ fn seed_schedule_label(seed: &localwayback_crawl::Seed, now: i64) -> String {
     }
     let anchor = seed.last_run_at.unwrap_or(seed.created_at);
     match schedule.next_after(anchor) {
-        Some(next) if next > now => format!("{often}, next {} UTC", date_label(next)),
+        Some(next) if next > now => format!("{often}, next {}", date_label(next)),
         Some(_) => format!("{often}, due now"),
         None => often.to_string(),
     }

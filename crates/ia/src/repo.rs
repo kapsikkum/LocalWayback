@@ -435,9 +435,14 @@ pub async fn list_recent(pool: &AnyPool, limit: i64) -> Result<Vec<CaptureRecord
         .await?)
 }
 
-/// The newest captures of pages, not of the pictures, styles and scripts that
-/// came with them. An archive that holds no page at all lists everything.
+/// The pages captured most recently, each once, without the pictures, styles
+/// and scripts that came with them. An archive that holds no page at all lists
+/// its newest captures of any kind.
 pub async fn list_recent_pages(pool: &AnyPool, limit: i64) -> Result<Vec<CaptureRecord>> {
+    // Watched sites capture the same pages over and over, so read further back
+    // than needed and keep the newest of each.
+    const LOOK_BACK: i64 = 20;
+    let limit = limit.max(1);
     let sql = format!(
         "SELECT {CAPTURE_COLUMNS} FROM web_captures
          WHERE payload_present = 1
@@ -447,26 +452,18 @@ pub async fn list_recent_pages(pool: &AnyPool, limit: i64) -> Result<Vec<Capture
          ORDER BY timestamp_14 DESC, id DESC LIMIT ?"
     );
     let rows = localwayback_core::db::query_as::<CaptureRecord>(&sql)
-        .bind(limit.max(1))
+        .bind(limit.saturating_mul(LOOK_BACK))
         .fetch_all(pool)
         .await?;
     if rows.is_empty() {
         return list_recent(pool, limit).await;
     }
-    Ok(rows)
-}
-
-/// Newest captures with a stored payload, for the home "Recent captures" strip.
-pub async fn list_newest(pool: &AnyPool, limit: i64) -> Result<Vec<CaptureRecord>> {
-    let sql = format!(
-        "SELECT {CAPTURE_COLUMNS} FROM web_captures
-         WHERE payload_present = 1
-         ORDER BY timestamp_14 DESC LIMIT ?"
-    );
-    Ok(localwayback_core::db::query_as::<CaptureRecord>(&sql)
-        .bind(limit.max(1))
-        .fetch_all(pool)
-        .await?)
+    let mut seen = std::collections::HashSet::new();
+    Ok(rows
+        .into_iter()
+        .filter(|row| seen.insert(row.url_key.clone()))
+        .take(usize::try_from(limit).unwrap_or(usize::MAX))
+        .collect())
 }
 
 /// HTTP status class used by the Wayback status filter chips.

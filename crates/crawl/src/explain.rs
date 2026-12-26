@@ -46,7 +46,7 @@ pub fn reason(text: &str) -> String {
         || has("robots.txt returned")
         || has("robots.txt retry")
     {
-        "The site did not answer when asked for its robots.txt. It is tried again every half hour, three times in all."
+        "The site did not answer when asked for its robots.txt. It is asked three times over a few minutes before the page is given up. Check the address if you typed it by hand."
     } else if has("page_limit") {
         "Left out: the page limit was reached."
     } else if has("inside revisit interval") {
@@ -70,6 +70,8 @@ pub fn reason(text: &str) -> String {
         return format!(
             "The address answered with an error ({status}), so there was no list of pages to read."
         );
+    } else if let Some(status) = lower.strip_prefix("page answered ") {
+        return format!("The site answered with an error page ({status}).");
     } else {
         return text
             .strip_prefix("invalid crawl request: ")
@@ -87,7 +89,8 @@ mod tests {
     fn known_reasons_become_sentences_and_unknown_ones_survive() {
         assert!(reason("robots_disallow").contains("robots.txt asks"));
         assert!(reason("http error for x: document returned 404").contains("(404)"));
-        assert!(reason("robots deferred: robots.txt fetch failed: x").contains("half hour"));
+        assert!(reason("robots deferred: robots.txt fetch failed: x").contains("three times"));
+        assert!(reason("page answered 404").contains("error page (404)"));
         assert_eq!(reason("disk on fire"), "disk on fire");
     }
 }

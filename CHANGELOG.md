@@ -23,7 +23,7 @@ All notable changes to LocalWayback are recorded here. Phases follow `PLAN.md`
 - A link found on 100 or more pages was dropped as a crawler trap.
 - `srcset`, `poster`, `@import`, inline `style` and upper-case tags were not searched for pictures and styles.
 - Cookies were repeated on every request and could be sent to another host after a redirect.
-- 429 and 503 answers are retried after the time the site asks for; a robots.txt that could not be read is retried after a minute instead of a day.
+- 429 and 503 answers are retried after the time the site asks for; a robots.txt that did not come is asked for again within minutes instead of a day later, and a crawl that saved nothing is marked failed.
 - A redirect from `http` to `https` or to `www` no longer ends the crawl.
 - `example.com:8080/page` works in the web lookup.
 
