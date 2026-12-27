@@ -44,7 +44,7 @@
                 <td><span class="mono">{{ file.path }}</span></td>
                 <td class="num">{{ file.size }}</td>
                 <td>{% call ui::status(file.state_css, file.state_label) %}</td>
-                <td>{% match file.download_url %}{% when Some with (url) %}<a class="btn btn-sm" href="{{ url }}"><svg class="i"><use href="#i-download"/></svg>Download</a>{% when None %}<span class="t-xs t-3">not archived</span>{% endmatch %}</td>
+                <td>{% match file.download_url %}{% when Some with (url) %}<a class="btn btn-sm" href="{{ url }}"><svg class="i"><use href="#i-download"/></svg>Download</a>{% when None %}{% endmatch %}</td>
               </tr>
               {% endfor %}
             </tbody>
@@ -58,7 +58,7 @@
     <section class="panel">
       <div class="panel-h"><h2><svg class="i"><use href="#i-shield"/></svg>Download policy</h2></div>
       <div class="panel-b stack">
-        <form method="post" action="/torrents/{{ t.hash }}/policy" class="row-wrap">
+        <form method="post" action="/torrents/{{ t.hash }}/policy" class="row-wrap row-fields">
           <label class="field"><span class="label-t">Payload fetch</span>
             <select class="input" name="download_policy">
               {% for policy in t.policies %}<option value="{{ policy.value }}"{% if policy.selected %} selected{% endif %}>{{ policy.label }}</option>{% endfor %}

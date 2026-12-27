@@ -11,7 +11,7 @@
     <div class="row-wrap mt-3">
       {% call ui::origin("git", "git") %}
       <span class="t-sm t-2">Archived copy. Original: <a href="{{ repo.upstream_url }}" rel="noopener noreferrer">{{ repo.upstream_url }}</a> <svg class="i i-inline"><use href="#i-external"/></svg></span>
-      <span class="t-sm t-3 sep-dot">{{ repo.language }}</span><span class="t-sm t-3 sep-dot">{{ repo.licence }}</span><span class="t-sm t-3 sep-dot">{{ repo.stars }}</span><span class="t-sm t-3 sep-dot">{{ repo.branches }}</span>
+      <span class="t-sm t-3">{{ repo.language }} · {{ repo.licence }} · {{ repo.stars }} · {{ repo.branches }}</span>
     </div>
   </div>
   <div class="row">
@@ -54,7 +54,7 @@
     <table class="files o-git">
       <tbody>
         {% for entry in repo.tree %}
-        <tr class="tabbed-row"><td class="ico"><svg class="i"><use href="#{% if entry.dir %}i-folder{% else %}{% if entry.name == "README.md" %}i-file-text{% else %}i-file{% endif %}{% endif %}"/></svg></td><td class="name"><a href="/git/{{ repo.source }}/{{ repo.owner }}/{{ repo.repo }}/{% if entry.dir %}tree{% else %}blob{% endif %}/{{ entry.name }}">{{ entry.name }}</a></td><td class="t-2 t-sm">{{ entry.message }}</td><td class="num t-3"><span class="nw">{{ entry.date }}</span></td></tr>
+        <tr class="tabbed-row"><td class="ico"><svg class="i"><use href="#{% if entry.dir %}i-folder{% else %}{% if entry.name == "README.md" %}i-file-text{% else %}i-file{% endif %}{% endif %}"/></svg></td><td class="name"><a href="/git/{{ repo.source }}/{{ repo.owner }}/{{ repo.repo }}/{% if entry.dir %}tree{% else %}blob{% endif %}/{{ entry.name }}">{{ entry.name }}</a></td><td class="msg t-2 t-sm">{{ entry.message }}</td><td class="num t-3"><span class="nw">{{ entry.date }}</span></td></tr>
         {% endfor %}
       </tbody>
     </table>

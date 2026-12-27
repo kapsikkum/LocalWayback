@@ -19,7 +19,7 @@
 <form class="grid-3" method="get" action="/admin/jobs">
 <div class="field"><label for="f-status">Status</label><select class="select" id="f-status" name="status"><option value=""{% if status_filter == "" %} selected{% endif %}>Any status</option><option value="queued"{% if status_filter == "queued" %} selected{% endif %}>queued</option><option value="running"{% if status_filter == "running" %} selected{% endif %}>running</option><option value="succeeded"{% if status_filter == "succeeded" %} selected{% endif %}>succeeded</option><option value="failed"{% if status_filter == "failed" %} selected{% endif %}>failed</option><option value="dead"{% if status_filter == "dead" %} selected{% endif %}>dead</option><option value="cancelled"{% if status_filter == "cancelled" %} selected{% endif %}>cancelled</option></select></div>
 <div class="field"><label for="f-kind">Kind</label><select class="select" id="f-kind" name="kind"><option value="">Any kind</option>{% for k in kinds %}<option value="{{ k }}"{% if kind_filter == k.as_str() %} selected{% endif %}>{{ k }}</option>{% endfor %}</select></div>
-<div class="field"><label for="f-submit">&nbsp;</label><button class="btn" id="f-submit" type="submit">Apply filters</button></div>
+<button class="btn grid-btn" id="f-submit" type="submit">Apply filters</button>
 </form>
 </div>
 </section>

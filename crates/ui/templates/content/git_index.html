@@ -37,14 +37,14 @@
 </section>
 
 {% if repos.len() == 0 %}
-<section class="panel">
+<section class="panel mt-6">
   <div class="panel-h"><h2>No repositories yet</h2></div>
   <div class="panel-b">
     <p class="t-2">Paste a repository address above to keep a copy.</p>
   </div>
 </section>
 {% else %}
-<section class="panel">
+<section class="panel mt-6">
   <div class="panel-h"><h2>Mirrored</h2><span class="t-xs t-3">{{ repos.len() }} {% if repos.len() == 1 %}repository{% else %}repositories{% endif %}</span></div>
   <div class="tbl-wrap">
     <table class="tbl">

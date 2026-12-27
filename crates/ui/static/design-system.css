@@ -500,7 +500,7 @@ a.sha:hover { background: var(--paper-3); }
 
 .replay-bar { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--s4); align-items: center; padding: var(--s3) var(--s4); background: var(--paper-1); border: 1px solid var(--line); border-left: 3px solid var(--o-bar); border-radius: var(--r-card) var(--r-card) 0 0; }
 .replay-bar .replay-id { min-width: 0; }
-.replay-bar .row-3 { flex-wrap: wrap; align-items: baseline; }
+.replay-bar .row-3 { flex-wrap: wrap; align-items: center; }
 .replay-bar .replay-brand { font: 600 14px/16px var(--font-sans); color: var(--ink); text-decoration: none; }
 .replay-bar .replay-brand:hover { text-decoration: underline; }
 .replay-bar .what { font: 500 14px/20px var(--font-sans); }
@@ -789,7 +789,7 @@ input[type="file"]::file-selector-button:hover { background: var(--paper-3); }
 .rw-blob { max-height: 70vh; }
 
 /* ---------- 15. Wayback landing, cards, histogram and calendar ---------- */
-.wb-hero { display: flex; flex-direction: column; gap: var(--s4); padding: var(--s8); margin-bottom: var(--s6); background: var(--paper-1); border: 1px solid var(--line); border-radius: var(--r-card); }
+.wb-hero { display: flex; flex-direction: column; gap: var(--s4); padding: var(--s4); margin-bottom: var(--s6); background: var(--paper-1); border: 1px solid var(--line); border-radius: var(--r-card); }
 .wb-hero-copy { max-width: 76ch; }
 .wb-kicker { display: inline-flex; align-items: center; height: 24px; padding: 0 var(--s2); margin-bottom: var(--s2); border: 1px solid var(--line); border-radius: var(--r-tag); background: var(--mark-soft); color: var(--ink); font: 500 12px/16px var(--font-sans); }
 .wb-search { position: relative; display: flex; align-items: center; gap: var(--s2); max-width: 920px; }
@@ -819,7 +819,7 @@ input[type="file"]::file-selector-button:hover { background: var(--paper-3); }
 .wb-action p { margin-top: var(--s1); }
 .wb-watch-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); }
 .wb-watch-row select { width: auto; min-width: 96px; flex: 1; }
-.wb-machine-links { padding: 0 var(--s1); }
+.wb-machine-links { padding: 0; }
 .wb-empty { max-width: 760px; }
 
 .histo .col i.h1 { height: 5%; } .histo .col i.h2 { height: 10%; }
@@ -849,7 +849,6 @@ input[type="file"]::file-selector-button:hover { background: var(--paper-3); }
 .cal a.d.is-sel small { padding: 0; background: transparent; color: var(--ink); }
 
 @media (max-width: 760px) {
-  .wb-hero { padding: var(--s5); }
   .wb-search { flex-direction: column; align-items: stretch; }
   .wb-search .btn { width: 100%; }
   .cal-grid { grid-template-columns: minmax(0, 1fr); }
@@ -859,7 +858,6 @@ input[type="file"]::file-selector-button:hover { background: var(--paper-3); }
 /* ---------- Saving pages and crawls ---------- */
 .ways { margin-top: var(--s2); padding-left: var(--s5); list-style: disc; }
 .ways li + li { margin-top: var(--s1); }
-.wb-find { padding: var(--s5) var(--s8); }
 .wb-save-options .select { width: auto; max-width: 100%; }
 .wb-progress { margin-bottom: var(--s4); }
 .crawl-note { margin-top: var(--s1); color: var(--bad-fg); }
@@ -872,6 +870,87 @@ input[type="file"]::file-selector-button:hover { background: var(--paper-3); }
 .tbl td.wrap { overflow-wrap: anywhere; }
 .tbl td .status + .sub { margin-top: 2px; }
 
+
+/* ---------- Alignment ---------- */
+
+/* A form around a lone button is as tall as the button, so it lines up with the
+   links beside it. */
+.row > form:not([class]), .row-3 > form:not([class]), .row-wrap > form:not([class]), .spread > form:not([class]), .tbl td > form:not([class]) { display: flex; align-items: center; gap: var(--s2); }
+.row-end { justify-content: flex-end; }
+/* Fields with their label on top: a button beside them sits on the same line as
+   the boxes, not between label and box. */
+.row-fields { align-items: flex-end; }
+/* A hidden field is not the first thing people see, so what follows it needs no
+   gap above. */
+.stack > input[type="hidden"]:first-child + *, .stack-sm > input[type="hidden"]:first-child + *, .stack-lg > input[type="hidden"]:first-child + * { margin-top: 0; }
+.stack-lg > .crumbs + * { margin-top: 0; }
+* + .code { margin-top: var(--s2); }
+
+/* The first and last column of an edge-to-edge table line up with the panel's
+   heading and footer. */
+.panel > .tbl-wrap > .tbl th:first-child, .panel > .tbl-wrap > .tbl td:first-child:not(.tab-cell),
+.panel-b.flush > .tbl-wrap > .tbl th:first-child, .panel-b.flush > .tbl-wrap > .tbl td:first-child:not(.tab-cell) { padding-left: var(--s4); }
+.panel > .tbl-wrap > .tbl th:last-child, .panel > .tbl-wrap > .tbl td:last-child,
+.panel-b.flush > .tbl-wrap > .tbl th:last-child, .panel-b.flush > .tbl-wrap > .tbl td:last-child { padding-right: var(--s4); }
+/* A table that sits straight in a padded panel runs edge to edge as well, so
+   every table in the app starts at the same place. */
+.panel-b:not(.flush) > .tbl-wrap { margin-left: calc(var(--s4) * -1); margin-right: calc(var(--s4) * -1); }
+.panel-b:not(.flush) > .tbl-wrap:first-child { margin-top: calc(var(--s4) * -1); }
+.panel-b:not(.flush) > .tbl-wrap:last-child { margin-bottom: calc(var(--s4) * -1); }
+.panel-b:not(.flush) > .tbl-wrap > .tbl th:first-child, .panel-b:not(.flush) > .tbl-wrap > .tbl td:first-child:not(.tab-cell) { padding-left: var(--s4); }
+.panel-b:not(.flush) > .tbl-wrap > .tbl th:last-child, .panel-b:not(.flush) > .tbl-wrap > .tbl td:last-child { padding-right: var(--s4); }
+.files td:last-child { padding-right: var(--s4); }
+.crawl-seed:first-child { padding-top: 0; }
+.panel > .tbl th:first-child:not(.th-tab), .panel > .tbl td:first-child:not(.tab-cell) { padding-left: var(--s4); }
+.panel > .tbl th:last-child, .panel > .tbl td:last-child { padding-right: var(--s4); }
+/* A lone button in a grid of fields sits on the line of the boxes. */
+.grid-btn { align-self: end; }
+/* Counts in the storage list end at the panel's edge. */
+.tier-row .replica-grid { grid-template-columns: minmax(0, 1fr) auto; }
+/* A headless list in a padded panel needs no side padding of its own. */
+.tbl.bare td:first-child { padding-left: 0; }
+.tbl.bare td:last-child { padding-right: 0; }
+
+/* Tick boxes in a form start where the fields above them start. */
+label.check:not(.choice) { padding-left: 0; padding-right: 0; }
+label.check:not(.choice):hover { background: transparent; }
+legend { padding: 0; }
+
+.crumbs { flex-wrap: wrap; }
+.crumbs .mono { min-width: 0; overflow-wrap: anywhere; }
+.t-title .mono { font-size: 20px; line-height: 28px; overflow-wrap: anywhere; }
+.wb-title-row > .t-title { min-width: 0; max-width: 100%; }
+.sub { display: block; color: var(--ink-3); font-size: 12px; line-height: 16px; }
+.thumb-icon { position: absolute; inset: 0; width: 32px; height: 32px; margin: auto; }
+.wb-search .btn { min-width: 96px; }
+.wb-watch-row > .label-t { flex: 0 0 76px; }
+.row > .menu { display: block; }
+.row > .menu > summary { display: flex; }
+.wb-side .wb-actions .panel-h span { display: none; }
+/* Rows that bring their own padding would add to the panel's at both ends. */
+.panel-b > .kv:first-child { margin-top: calc(var(--s2) * -1); }
+.panel-b > .kv:last-child { margin-bottom: calc(var(--s2) * -1); }
+.wb-actions .panel-h span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.wb-actions .panel-h h2 { flex: none; }
+.note-clip { max-width: 24ch; }
+.panel-b img { max-width: 100%; height: auto; }
+
+@media (max-width: 1040px) {
+  .page-head > .row, .page-head > .row-wrap { flex-wrap: wrap; }
+  .wb-url-head { align-items: stretch; }
+}
 @media (max-width: 760px) {
-  .wb-find { padding: var(--s4) var(--s5); }
+  .tier-row { grid-template-columns: minmax(0, 1fr); gap: var(--s3); }
+  .tabs { flex-wrap: wrap; }
+  .foot-site { padding-left: var(--s4); padding-right: var(--s4); }
+  .panel-h { flex-wrap: wrap; gap: var(--s1) var(--s3); }
+  /* Addresses and ids keep a readable width; the table scrolls sideways. */
+  .tbl .mono, .tbl .hash { overflow-wrap: break-word; }
+  .tbl td.wrap, .tbl td.wrap.mono { min-width: 220px; overflow-wrap: anywhere; }
+  .files td.msg { display: none; }
+  .commit-strip { grid-template-columns: minmax(0, 1fr); }
+  .wb-watch-row > .label-t { flex: 0 0 auto; }
+}
+@media (max-width: 640px) {
+  .grid-2 { grid-template-columns: minmax(0, 1fr); }
 }

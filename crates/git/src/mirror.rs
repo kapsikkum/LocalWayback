@@ -185,6 +185,9 @@ impl Mirror {
                 .await
                 .map_err(|err| GitError::io(parent, err))?;
         }
+        // Git runs inside the mirror, so a relative data directory would be
+        // looked up from there.
+        let path = std::path::absolute(path).map_err(|err| GitError::io(path, err))?;
         let path_text = path.to_string_lossy().to_string();
         self.command(&["bundle", "create", &path_text, "--all"], Some(bare))
             .await?;

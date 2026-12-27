@@ -596,6 +596,12 @@ async fn stylesheets_are_served_and_the_design_system_is_untouched() {
         !shard.contains('#') && !shard.contains("rgb("),
         "shard.css may only use design tokens"
     );
+
+    let (_, page, _) = get(&app, "/admin").await;
+    assert!(
+        page.contains("/static/design-system.css") && page.contains("/static/shard.css"),
+        "every page loads both stylesheets"
+    );
 }
 
 fn hrefs(body: &str) -> Vec<String> {

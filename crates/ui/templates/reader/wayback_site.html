@@ -12,8 +12,7 @@
 
 <div class="page-head">
   <div class="grow">
-    <span class="wb-kicker">Site captures</span>
-    <h1 class="t-title"><span class="mono">{{ view.title }}</span></h1>
+    <h1 class="t-title">Saved from <span class="mono">{{ view.title }}</span></h1>
     <p class="lede">{{ view.total_label }} {% if view.total == 1 %}address{% else %}addresses{% endif %} saved here. Choose one to see its copies by date.</p>
   </div>
   <form class="row rw-w560" role="search" action="/web" method="get">
@@ -47,7 +46,7 @@
         <tbody>
         {% for url in view.urls %}
           <tr>
-            <td>
+            <td class="wrap">
               <a class="mono" href="{{ url.href }}">{{ url.original_url }}</a>
             </td>
             <td class="num">{{ url.captures }}</td>

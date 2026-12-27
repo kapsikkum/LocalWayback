@@ -1422,7 +1422,7 @@ async fn wayback_landing_lists_sites_and_recent_capture_cards() {
 
     let (status, site) = body(router, "/web?url=example.com/*").await;
     assert_eq!(status, StatusCode::OK);
-    assert!(site.contains("Site captures"), "{site}");
+    assert!(site.contains("Saved from"), "{site}");
     assert!(
         site.contains("/web?url=http%3A%2F%2Fexample.com%2Fone"),
         "{site}"

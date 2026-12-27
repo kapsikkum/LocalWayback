@@ -26,6 +26,10 @@ All notable changes to LocalWayback are recorded here. Phases follow `PLAN.md`
 - 429 and 503 answers are retried after the time the site asks for; a robots.txt that did not come is asked for again within minutes instead of a day later, and a crawl that saved nothing is marked failed.
 - A redirect from `http` to `https` or to `www` no longer ends the crawl.
 - `example.com:8080/page` works in the web lookup.
+- `shard.css` was served but never linked, so bars, meters and right-aligned buttons had no styling.
+- Git copies failed with "cannot create bundle" when the data folder was a relative path, which is the default.
+- Buttons, fields, tables and panel headings line up on every page: buttons sit level with the boxes beside them, and every table starts under its panel's heading.
+- On a phone, titles wrap instead of being cut off, addresses in tables keep a readable width, and tabs and the footer stay inside the page.
 
 ## Unreleased — PostgreSQL scaling and multi-node roles
 

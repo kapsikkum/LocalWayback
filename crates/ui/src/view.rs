@@ -518,6 +518,11 @@ pub fn format_date(ms: i64) -> String {
         .unwrap_or_else(|_| "unknown".to_string())
 }
 
+/// [`format_datetime`] for templates, which pass references.
+pub fn datetime(ms: &i64) -> String {
+    format_datetime(*ms)
+}
+
 pub fn format_datetime(ms: i64) -> String {
     let Some(stamp) = OffsetDateTime::from_unix_timestamp(ms / 1000).ok() else {
         return "unknown".to_string();
