@@ -1,0 +1,61 @@
+{% extends "base.html" %}
+{% import "partials/ui.html" as ui %}
+{% block title %}Crawl of {{ run.seed }} · LocalWayback{% endblock %}
+{% block content %}
+<div class="cols-side">
+{% include "admin/_subnav.html" %}
+<div class="stack-lg">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="/admin/crawl">Crawler</a><span class="sep-dot"></span><span>{{ run.seed }}</span></nav>
+<div class="stack-lg" id="crawl-run" data-live-region{% if run.active %} data-live-active{% endif %}>
+<div class="page-head">
+<div>
+<h1 class="t-title">Crawl of {{ run.seed }}</h1>
+<p class="row-wrap mt-2">{% call ui::status(run.status_class, run.headline) %}<span class="t-sm t-2">{{ run.progress }}</span></p>
+</div>
+<div class="row">
+{% if let Some(href) = browse_href %}<a class="btn" href="{{ href }}"><svg class="i"><use href="#i-globe"/></svg>Browse saved pages</a>{% endif %}
+{% if run.active %}
+{% if run.paused %}<form method="post" action="/admin/crawl/runs/{{ run.id }}/resume"><button class="btn" type="submit">Resume</button></form>{% else %}<form method="post" action="/admin/crawl/runs/{{ run.id }}/pause"><button class="btn" type="submit">Pause</button></form>{% endif %}
+<form method="post" action="/admin/crawl/runs/{{ run.id }}/cancel" data-confirm="Stop this crawl? Everything saved so far is kept."><button class="btn btn-danger" type="submit">Stop</button></form>
+{% else if let Some(seed_id) = seed_id %}
+<form method="post" action="/admin/crawl/seeds/{{ seed_id }}/run"><button class="btn btn-primary" type="submit">Crawl again</button></form>
+{% endif %}
+</div>
+</div>
+{% if run.active %}{% call ui::meter(run.percent, false) %}{% endif %}
+{% if !run.note.is_empty() %}<div class="alert {% if run.status_class == "bad" %}s-bad-box{% else %}s-warn-box{% endif %}"><svg class="i"><use href="#i-alert"/></svg><div>{{ run.note }}</div></div>{% endif %}
+<div class="grid-4">
+{% for s in stats %}
+<div class="stat"><div class="lbl">{{ s.label }}</div><div class="fig t-fig">{{ s.fig }}</div><div class="delta">{{ s.delta }}</div></div>
+{% endfor %}
+</div>
+<section class="panel" id="run-urls">
+<div class="panel-h"><h2><svg class="i"><use href="#i-list"/></svg>Addresses</h2><span class="t-xs t-3">{{ shown }}</span></div>
+<div class="panel-b flush">
+<div class="row-wrap chips-bar" aria-label="Filter addresses">
+{% for chip in chips %}<a class="chip{% if chip.active %} is-on{% endif %}" href="{{ chip.href }}"{% if chip.active %} aria-current="true"{% endif %}>{{ chip.label }}</a>{% endfor %}
+</div>
+<div class="tbl-wrap">
+<table class="tbl">
+<thead><tr><th>Address</th><th>Result</th><th>Found on</th></tr></thead>
+<tbody>
+{% for url in urls %}
+<tr>
+<td class="mono wrap">{% if url.saved %}<a href="{{ url.href }}">{{ url.url }}</a>{% else %}{{ url.url }}{% endif %}</td>
+<td>{% call ui::status(url.status_class, url.status_label) %}{% if !url.reason.is_empty() %}<span class="sub">{{ url.reason }}</span>{% endif %}</td>
+<td class="mono t-3 wrap">{{ url.parent }}</td>
+</tr>
+{% endfor %}
+{% if urls.is_empty() %}<tr><td colspan="3">Nothing here.</td></tr>{% endif %}
+</tbody>
+</table>
+</div>
+</div>
+{% if !files.is_empty() %}
+<div class="panel-f">Saved as {% for file in files %}<a href="/items/{{ file }}">archive file {{ loop.index }}</a>{% if !loop.last %}, {% endif %}{% endfor %}</div>
+{% endif %}
+</section>
+</div>
+</div>
+</div>
+{% endblock %}

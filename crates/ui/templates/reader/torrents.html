@@ -11,7 +11,7 @@
 <div class="page-head">
   <div>
     <h1 class="t-title">Torrents</h1>
-    <p class="lede">Distribution metadata we have indexed. A .torrent is archived as soon as it is seen; payload fetch is opt-in and this page never invents a peer or a piece map.</p>
+    <p class="lede">What each torrent holds: its name, files and size. The files themselves are not downloaded.</p>
   </div>
   <div class="row"><a class="btn" href="/ingest?source=torrent"><svg class="i"><use href="#i-plus"/></svg>Add torrent</a></div>
 </div>
@@ -31,8 +31,8 @@
   <aside class="stack">
     <section class="panel">
       <div class="panel-h"><h2><svg class="i"><use href="#i-filter"/></svg>Filters</h2></div>
-      <div class="panel-b facets">
-        <form method="get" action="/torrents" class="stack-sm">
+      <div class="panel-b">
+        <form method="get" action="/torrents" class="stack">
           <label class="field"><span class="label-t">Source</span>
             <select class="input" name="source">
               <option value="">All sources</option>
@@ -63,7 +63,7 @@
           <button class="btn btn-primary" type="submit">Apply filters</button>
         </form>
       </div>
-      <div class="panel-f">Facets count indexed metadata only. They work before any payload has been fetched.</div>
+      <div class="panel-f">Counts are torrents recorded here.</div>
     </section>
     <section class="panel">
       <div class="panel-h"><h2><svg class="i"><use href="#i-shield"/></svg>Policy</h2></div>
@@ -79,7 +79,7 @@
       <div class="panel-h"><h2><svg class="i"><use href="#i-network"/></svg>Torrent index</h2><span class="t-xs t-3">{{ total_label }} matching</span></div>
       <div class="panel-b stack">
         {% if !has_rows %}
-        <p class="t-sm t-2">No torrents match these filters. Import a .torrent or a magnet link to index metadata.</p>
+        <p class="t-sm t-2">No torrents here. <a href="/ingest?source=torrent">Add one</a> from a .torrent file or a magnet link.</p>
         {% else %}
         <div class="tbl-wrap">
           <table class="tbl">
@@ -101,7 +101,7 @@
         </div>
         {% endif %}
       </div>
-      <div class="panel-f">{{ total_label }} torrent(s). Availability is computed from verified file bytes in the blob store, not from peers.</div>
+      <div class="panel-f">{{ total_label }} {% if total_label == "1" %}torrent{% else %}torrents{% endif %}. Availability is how much of its files this archive already holds.</div>
     </section>
   </div>
 </div>

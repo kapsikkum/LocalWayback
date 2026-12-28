@@ -290,7 +290,7 @@ pub async fn apply(state: &AdminState, id: &str, notice: Option<&str>) -> Result
         .or(takedown.notice.clone())
         .unwrap_or_else(default_notice);
     let now = now_ms();
-    let mut tx = state.pool.begin().await?;
+    let mut tx = localwayback_core::db::begin_write(&state.pool).await?;
     let affected = affected_ids(&mut tx, &item).await?;
     for affected_id in &affected {
         localwayback_core::db::query(

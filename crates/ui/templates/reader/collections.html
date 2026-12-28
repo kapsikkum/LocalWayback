@@ -7,7 +7,7 @@
 <div class="page-head">
   <div>
     <h1 class="t-title">Collections</h1>
-    <p class="lede">Hierarchical finding aids. An item can sit in several collections; counts are live items, not files.</p>
+    <p class="lede">Group items the way you want to find them. An item can be in several collections.</p>
   </div>
   <div class="row"><a class="btn btn-primary" href="/upload"><svg class="i"><use href="#i-upload"/></svg>Add material</a></div>
 </div>
@@ -22,7 +22,7 @@
       <a class="check{% if collection.depth > 0 %} sub{% endif %}" href="/collections/{{ collection.slug }}"><span class="name">{{ collection.name }}</span><span class="count">{{ collection.count_label }}</span></a>
       {% endfor %}
     </div>
-    <div class="panel-f">Counts are items, not files. Nested collections inherit visibility unless overridden.</div>
+    <div class="panel-f">A collection inside a private one is private too, unless you change it.</div>
   </section>
 </aside>
 
@@ -34,7 +34,7 @@
       <form method="post" action="/collections" class="stack">
         <div class="grid-2">
           <label class="field"><span class="label-t">Name</span><input class="input" id="collection-name" name="name" required maxlength="256" placeholder="Photographs 1998"></label>
-          <label class="field"><span class="label-t">Slug</span><input class="input mono" id="collection-slug" name="slug" maxlength="64" placeholder="auto from name" data-slug-source="collection-name"></label>
+          <label class="field"><span class="label-t">Address name (slug)</span><input class="input mono" id="collection-slug" name="slug" maxlength="64" placeholder="auto from name" data-slug-source="collection-name"></label>
         </div>
         <label class="field"><span class="label-t">Description</span><textarea class="textarea" name="description" rows="2" placeholder="What this collection holds"></textarea></label>
         {% if can_curate %}
@@ -48,7 +48,7 @@
         {% endif %}
         <div class="row"><button class="btn btn-primary" type="submit"><svg class="i"><use href="#i-plus"/></svg>Create collection</button></div>
       </form>
-      <p class="hint">Leave the slug blank to derive it from the name. New collections are public; curators can choose public, unlisted or private visibility.</p>
+      <p class="hint">The slug is the name used in the address; leave it blank to make it from the name.</p>
     </div>
   </section>
   {% endif %}
@@ -74,7 +74,7 @@
     <div class="panel-h"><h2><svg class="i"><use href="#i-clock"/></svg>Recently added</h2></div>
     <div class="panel-b stack">
       {% if recent.len() == 0 %}
-      <p class="t-sm t-2">Nothing has been ingested yet.</p>
+      <p class="t-sm t-2">Nothing has been added yet.</p>
       {% else %}
       <div class="tbl-wrap"><table class="tbl">
         <thead><tr><th>Item</th><th>Origin</th><th>Kind</th><th>Added</th></tr></thead>

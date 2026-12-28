@@ -120,7 +120,7 @@ pub async fn insert_files(
     files: &[ParsedFile],
     now: i64,
 ) -> Result<()> {
-    let mut tx = pool.begin().await?;
+    let mut tx = localwayback_core::db::begin_write(pool).await?;
     for file in files {
         localwayback_core::db::query(
             "INSERT INTO torrent_files

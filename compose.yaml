@@ -32,6 +32,7 @@ services:
       LW_BIND: 0.0.0.0:8420
       LW_BASE_URL: ${LW_BASE_URL:-http://localhost:8420}
       LW_AUTH_ENABLED: "true"
+      LW_CRAWL_ENABLED: ${LW_CRAWL_ENABLED:-false}
       LW_DB_URL: postgres://localwayback:${POSTGRES_PASSWORD:-localwayback}@postgres:5432/localwayback
       LW_LOG: ${LW_LOG:-info}
       # Optional: raises GitHub API limits for issues, pull requests and

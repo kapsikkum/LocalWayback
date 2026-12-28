@@ -734,3 +734,10 @@ disabled kind makes no provider or git call. ee16287 (Archive git releases and w
   failures were transient it is `NoReplica` (503). `check_readable` does the head-only version for
   `HEAD`. Costs one metadata call per read (a `HEAD` on S3). Callers that treated `NoReplica` as a
   loss (parity, jobs, previews) now treat `ReplicaMissing` the same way.
+- **Crawl scope covers pages, not what pages need.** A seed's scope, depth and page limit apply to
+  pages. Anything a saved page loads (images, styles, scripts, fonts) is fetched from any host, one
+  step past the last depth, under the same robots.txt, politeness, byte limits and private-address
+  guard; `exclude` patterns still apply. Without this a page kept its text and lost its looks as
+  soon as its files sat outside the prefix.
+- **List seeds.** A sitemap, feed, CDX or WARC seed stored before this change has a scope of its own
+  address. `effective_scope` widens it when a run starts, so no stored seed is rewritten.

@@ -96,7 +96,7 @@ impl Scope {
         if !self.match_kind_allows(seed_host, url) {
             return false;
         }
-        if self.same_host && url.host != seed_host {
+        if self.same_host && bare_host(&url.host) != bare_host(seed_host) {
             return false;
         }
         if !self.include.is_empty()
@@ -107,14 +107,14 @@ impl Scope {
         {
             return false;
         }
-        if self
-            .exclude
+        !self.excludes(url)
+    }
+
+    /// True when an `exclude` pattern names `url`. Applies to page parts too.
+    pub fn excludes(&self, url: &Canonical) -> bool {
+        self.exclude
             .iter()
             .any(|pattern| glob_match(pattern, &url.url))
-        {
-            return false;
-        }
-        true
     }
 
     fn match_kind_allows(&self, _seed_host: &str, url: &Canonical) -> bool {
@@ -126,7 +126,9 @@ impl Scope {
                 }
                 let value = value.trim_end_matches('*');
                 if value.starts_with("http://") || value.starts_with("https://") {
-                    url.url.starts_with(value)
+                    // Sites redirect between http/https and with/without
+                    // `www.`; both spellings are the same site to a person.
+                    bare_url(&url.url).starts_with(&bare_url(value))
                 } else {
                     // Treat a bare value as a host/path prefix.
                     let suffix = value.trim_start_matches('/');
@@ -165,6 +167,20 @@ impl Scope {
     pub fn may_skip_archived(&self) -> bool {
         self.overwrite_policy == OverwritePolicy::SkipIfArchived
     }
+}
+
+fn bare_host(host: &str) -> &str {
+    host.strip_prefix("www.").unwrap_or(host)
+}
+
+/// `url` without its scheme and a leading `www.`, host lowercased.
+fn bare_url(url: &str) -> String {
+    let rest = url.split_once("://").map(|(_, rest)| rest).unwrap_or(url);
+    let (host, path) = match rest.find(['/', '?', '#']) {
+        Some(index) => rest.split_at(index),
+        None => (rest, "/"),
+    };
+    format!("{}{path}", bare_host(&host.to_ascii_lowercase()))
 }
 
 fn mime_matches(rule: &str, mime: &str) -> bool {
@@ -369,6 +385,18 @@ mod tests {
                 "{url} with {scope:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_prefix_survives_https_and_www_redirects() {
+        let scope = Scope {
+            value: "http://Example.org".to_string(),
+            same_host: true,
+            ..Scope::default()
+        };
+        assert!(scope.allows("example.org", &canon("https://www.example.org/a")));
+        assert!(!scope.allows("example.org", &canon("https://example.org.evil.net/")));
+        assert!(!scope.allows("example.org", &canon("https://blog.example.org/")));
     }
 
     #[test]

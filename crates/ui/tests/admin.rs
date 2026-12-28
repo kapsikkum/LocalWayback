@@ -596,6 +596,12 @@ async fn stylesheets_are_served_and_the_design_system_is_untouched() {
         !shard.contains('#') && !shard.contains("rgb("),
         "shard.css may only use design tokens"
     );
+
+    let (_, page, _) = get(&app, "/admin").await;
+    assert!(
+        page.contains("/static/design-system.css") && page.contains("/static/shard.css"),
+        "every page loads both stylesheets"
+    );
 }
 
 fn hrefs(body: &str) -> Vec<String> {
@@ -897,6 +903,76 @@ async fn crawl_seed_form_validates_and_rejects_cli_only_kinds() {
         );
         assert!(response.contains(needle), "{body}: {response}");
     }
+}
+
+#[tokio::test]
+async fn a_website_can_be_added_started_stopped_and_removed() {
+    let env = env().await;
+    let mut config = (*env.state.config).clone();
+    config.crawl.enabled = true;
+    let data_dir = config.storage.data_dir.clone();
+    let ingest = IngestService::new(
+        env.state.pool.clone(),
+        env.state.router.clone(),
+        &data_dir,
+        config.uploads.clone(),
+    )
+    .expect("ingest");
+    let state = AppState::new(
+        env.state.pool.clone(),
+        env.state.router.clone(),
+        ingest,
+        Arc::new(config),
+        data_dir,
+        false,
+        Some(env.queue.clone()),
+        None,
+    );
+    let app = router(state.clone()).merge(static_router());
+    let (status, body) = post_form_body(
+        &app,
+        "/admin/crawl/seeds",
+        "url=http%3A%2F%2F93.184.216.34%2Fdocs%2F&kind=url&max_pages=50&max_depth=3&repeat=%40daily&then=run",
+    )
+    .await;
+    assert!(status.is_redirection(), "{status}: {body}");
+    let pool = &env.state.pool;
+    let seeds = localwayback_crawl::repo::list_seeds(pool)
+        .await
+        .expect("seeds");
+    assert_eq!(seeds.len(), 1);
+    assert_eq!(seeds[0].schedule_cron.as_deref(), Some("@daily"));
+    let scope: serde_json::Value = serde_json::from_str(&seeds[0].scope_json).expect("scope");
+    assert_eq!(scope["max_pages"], 50);
+    assert_eq!(scope["max_depth"], 3);
+
+    let (_, page, _) = get(&app, "/admin/crawl").await;
+    assert!(page.contains("data-live-active"), "the crawl shows as live");
+    let run = page
+        .split("/admin/crawl/runs/")
+        .nth(1)
+        .and_then(|rest| rest.split('"').next())
+        .expect("run link")
+        .to_string();
+    let (status, detail, _) = get(&app, &format!("/admin/crawl/runs/{run}")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(detail.contains("93.184.216.34/docs"), "{detail}");
+
+    let remove = format!("/admin/crawl/seeds/{}/delete", seeds[0].id);
+    let (status, _) = post_form_body(&app, &remove, "").await;
+    assert!(status.is_client_error(), "not while it runs: {status}");
+    let (status, _) = post_form_body(&app, &format!("/admin/crawl/runs/{run}/cancel"), "").await;
+    assert!(status.is_redirection(), "{status}");
+    let (status, _) = post_form_body(&app, &remove, "").await;
+    assert!(status.is_redirection(), "{status}");
+    assert!(
+        localwayback_crawl::repo::list_seeds(pool)
+            .await
+            .expect("seeds")
+            .is_empty()
+    );
+    let (status, _, _) = get(&app, "/admin/crawl/runs/01HZZZZZZZZZZZZZZZZZZZZZZZ").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]

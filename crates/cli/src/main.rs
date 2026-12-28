@@ -271,7 +271,8 @@ enum CrawlCommand {
         /// 5-field cron (`*`, numbers, ranges, lists, `*/n`). `serve` starts due seeds.
         #[arg(long)]
         schedule: Option<String>,
-        /// Restrict the crawl to the seed host.
+        /// Only save pages on the seed host. The pictures and styles those pages
+        /// use are still fetched when they live on another host.
         #[arg(long)]
         same_host: bool,
     },

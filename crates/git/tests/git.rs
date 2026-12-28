@@ -180,6 +180,21 @@ async fn service_lists_folders_and_reads_files_from_the_mirrored_head() {
     assert!(env.service.list_dir(&repo_id, "../").await.is_err());
 }
 
+/// `storage.data_dir` defaults to `./data`, and git runs inside the mirror.
+#[tokio::test]
+async fn bundle_accepts_a_relative_path() {
+    let repo_dir = fixture_repo();
+    let here = tempfile::tempdir_in(".").expect("dir beside the crate");
+    let relative = Path::new(here.path().file_name().expect("name")).join("snapshot.bundle");
+    assert!(relative.is_relative());
+
+    Mirror::new(git_bin())
+        .bundle(&repo_dir.path().join(".git"), &relative)
+        .await
+        .expect("bundle");
+    assert!(here.path().join("snapshot.bundle").exists());
+}
+
 #[tokio::test]
 async fn mirror_bundle_restores_identical_refs_and_second_sync_is_noop() {
     let env = env(None).await;

@@ -28,7 +28,7 @@ pub struct IngestRows<'a> {
 /// fails, the caller can treat the placed objects as orphans for `doctor`.
 pub async fn persist(pool: &AnyPool, rows: &IngestRows<'_>) -> Result<String> {
     let now = now_ms();
-    let mut tx = pool.begin().await?;
+    let mut tx = crate::db::begin_write(pool).await?;
 
     blobs::upsert_tx(&mut tx, rows.blob, now).await?;
     for (tier, key, bytes) in rows.replicas {

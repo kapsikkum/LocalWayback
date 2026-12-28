@@ -27,19 +27,17 @@
   });
 
   // Whole-table-row links: the row carries data-href and the inner "open"
-  // link remains for keyboard users and middle clicks.
-  document.querySelectorAll('tr[data-href]').forEach(function (tr) {
-    var go = function () {
-      var href = tr.getAttribute('data-href');
-      if (href) window.location.assign(href);
-    };
-    tr.addEventListener('click', function (e) {
-      if (e.target.closest('a, button, input, select, textarea, label, form')) return;
-      go();
-    });
-    tr.addEventListener('keydown', function (e) {
-      if (e.key === 'Enter' && e.target === tr) { e.preventDefault(); go(); }
-    });
+  // link remains for keyboard users and middle clicks. Handled on the document
+  // because live regions replace their rows.
+  document.addEventListener('click', function (e) {
+    var row = e.target.closest && e.target.closest('tr[data-href]');
+    if (!row || e.target.closest('a, button, input, select, textarea, label, form')) return;
+    window.location.assign(row.getAttribute('data-href'));
+  });
+  document.addEventListener('keydown', function (e) {
+    if (e.key !== 'Enter' || !e.target.matches || !e.target.matches('tr[data-href]')) return;
+    e.preventDefault();
+    window.location.assign(e.target.getAttribute('data-href'));
   });
 
   // Destructive forms carry data-confirm; ask before submitting.
@@ -78,4 +76,46 @@
       if (s) { e.preventDefault(); s.focus(); }
     }
   });
+
+  // Crawl progress. While the page has a [data-live-active] element, fetch the
+  // same address every few seconds and swap each [data-live-region] in place.
+  // A region with data-live-reload reloads the page once when the work is done,
+  // for pages whose other parts change with it.
+  var LIVE_MS = 3000;
+  function liveBusy(region) {
+    return region.contains(document.activeElement) || region.querySelector('details[open]');
+  }
+  function liveUrl() {
+    // Without the "queued" note, which only describes the click that made it.
+    var url = new URL(window.location.href);
+    ['queued', 'state', 'schedule', 'git', 'repo', 'detail'].forEach(function (key) {
+      url.searchParams.delete(key);
+    });
+    return url;
+  }
+  function liveTick() {
+    if (document.hidden) { window.setTimeout(liveTick, LIVE_MS); return; }
+    var url = liveUrl();
+    fetch(url, { credentials: 'same-origin' }).then(function (response) {
+      if (!response.ok) throw new Error('status ' + response.status);
+      return response.text();
+    }).then(function (text) {
+      var next = new DOMParser().parseFromString(text, 'text/html');
+      var active = !!next.querySelector('[data-live-active]');
+      if (!active && document.querySelector('[data-live-reload]')) {
+        if (url.href === window.location.href) window.location.reload();
+        else window.location.replace(url.href);
+        return;
+      }
+      var skipped = false;
+      document.querySelectorAll('[data-live-region]').forEach(function (region) {
+        var fresh = next.getElementById(region.id);
+        if (!fresh) return;
+        if (liveBusy(region)) skipped = true;
+        else region.replaceWith(document.importNode(fresh, true));
+      });
+      if (active || skipped) window.setTimeout(liveTick, LIVE_MS);
+    }).catch(function () { window.setTimeout(liveTick, LIVE_MS * 3); });
+  }
+  if (document.querySelector('[data-live-active]')) window.setTimeout(liveTick, LIVE_MS);
 })();

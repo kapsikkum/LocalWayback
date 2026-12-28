@@ -5,7 +5,7 @@
 <div class="page-head">
   <div>
     <h1 class="t-title">Git repositories</h1>
-    <p class="lede">Mirrored repositories and their archived issues. A mirror is a bare clone plus content-addressed bundles; issues are stored as raw provider payloads with a rendered snapshot.</p>
+    <p class="lede">Full copies of git repositories, with their issues, pull requests, releases and wiki where the host offers them.</p>
   </div>
 </div>
 
@@ -29,7 +29,7 @@
         <div class="field mt-2"><label class="label-t" for="git-source">Source name</label><input class="input mono" id="git-source" name="source" type="text" value="default" placeholder="default" maxlength="64"><span class="hint">Leave as <span class="mono">default</span> unless you mirror from another configured source.</span></div>
       </details>
       <div class="spread">
-        <span class="hint">Registers the repository and queues one <span class="mono">git_repo_sync</span> job. Nothing is cloned while this page loads.</span>
+        <span class="hint">Copying runs in the background; its state shows in the list below.</span>
         <button class="btn btn-primary" type="submit"><svg class="i"><use href="#i-download"/></svg>Archive repository</button>
       </div>
     </form>
@@ -37,16 +37,14 @@
 </section>
 
 {% if repos.len() == 0 %}
-<section class="panel">
+<section class="panel mt-6">
   <div class="panel-h"><h2>No repositories yet</h2></div>
   <div class="panel-b">
-    <p class="t-2">Nothing is mirrored on this instance. Paste a repository URL above, register a remote with
-      <span class="mono">localwayback git add &lt;url&gt; --source &lt;name&gt;</span>, or schedule the
-      <span class="mono">git_repo_sync</span> job.</p>
+    <p class="t-2">Paste a repository address above to keep a copy.</p>
   </div>
 </section>
 {% else %}
-<section class="panel">
+<section class="panel mt-6">
   <div class="panel-h"><h2>Mirrored</h2><span class="t-xs t-3">{{ repos.len() }} {% if repos.len() == 1 %}repository{% else %}repositories{% endif %}</span></div>
   <div class="tbl-wrap">
     <table class="tbl">

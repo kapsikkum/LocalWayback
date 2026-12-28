@@ -263,6 +263,8 @@ impl HttpFetcher for FetchClient {
             )));
         }
         let mut hops = Vec::new();
+        let first_host = url.host_str().map(str::to_string);
+        let mut request = request;
         let max_redirects = self.config.max_redirects;
         for hop in 0..=max_redirects {
             let response = self.one_hop(&url, &request, hop == 0).await?;
@@ -288,6 +290,12 @@ impl HttpFetcher for FetchClient {
                 })?,
             };
             url = next;
+            // Cookies belong to the host that set them.
+            if url.host_str() != first_host.as_deref() {
+                request
+                    .headers
+                    .retain(|(name, _)| !name.eq_ignore_ascii_case("cookie"));
+            }
         }
         Ok(FetchOutcome {
             final_url: url.to_string(),

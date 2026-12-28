@@ -355,7 +355,8 @@ pub async fn set_run_status(
     .then_some(now);
     localwayback_core::db::query(
         "UPDATE crawl_runs SET status = ?, stopped_reason = COALESCE(?, stopped_reason),
-             finished_at = COALESCE(?, finished_at), updated_at = ? WHERE id = ?",
+             finished_at = COALESCE(?, finished_at), updated_at = ?
+         WHERE id = ? AND status IN ('queued', 'running', 'paused')",
     )
     .bind(status.as_str())
     .bind(stopped_reason)
@@ -382,6 +383,68 @@ pub async fn update_run_counters(
     .execute(pool)
     .await?;
     Ok(())
+}
+
+/// Fail every run whose background job ended without finishing it (a crash, a
+/// job that ran out of retries, a job cancelled on the Jobs page). Such a run
+/// would otherwise stay active for ever and block its site. Returns the ids.
+pub async fn fail_orphaned_runs(pool: &AnyPool) -> CoreResult<Vec<String>> {
+    let rows: Vec<(String, String, Option<String>)> = localwayback_core::db::query_as(
+        "SELECT r.id, j.status, j.last_error
+         FROM crawl_runs r JOIN jobs j ON j.id = r.job_id
+         WHERE r.status IN ('queued', 'running')
+           AND j.status IN ('failed', 'dead', 'cancelled')",
+    )
+    .fetch_all(pool)
+    .await?;
+    let mut failed = Vec::with_capacity(rows.len());
+    for (id, job_status, last_error) in rows {
+        if job_status == "cancelled" {
+            cancel_run(pool, &id).await?;
+        } else {
+            fail_run(
+                pool,
+                &id,
+                last_error
+                    .as_deref()
+                    .unwrap_or("The background job stopped."),
+            )
+            .await?;
+        }
+        failed.push(id);
+    }
+    Ok(failed)
+}
+
+/// Mark an active run failed and keep the reason with it.
+pub async fn fail_run(pool: &AnyPool, id: &str, error: &str) -> CoreResult<()> {
+    if let Ok(Some(run)) = get_run(pool, id).await {
+        let mut counters = run.counters();
+        counters.error = Some(error.chars().take(500).collect());
+        update_run_counters(pool, id, &counters).await?;
+    }
+    set_run_status(pool, id, RunStatus::Failed, Some("error")).await
+}
+
+pub async fn set_seed_scope(pool: &AnyPool, id: &str, scope_json: &str) -> CoreResult<()> {
+    localwayback_core::db::query(
+        "UPDATE web_seeds SET scope_json = ?, updated_at = ? WHERE id = ?",
+    )
+    .bind(scope_json)
+    .bind(now_ms())
+    .bind(id)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Remove a seed. Its runs and everything they captured are kept.
+pub async fn delete_seed(pool: &AnyPool, id: &str) -> CoreResult<bool> {
+    let result = localwayback_core::db::query("DELETE FROM web_seeds WHERE id = ?")
+        .bind(id)
+        .execute(pool)
+        .await?;
+    Ok(result.rows_affected() == 1)
 }
 
 pub async fn pause_run(pool: &AnyPool, id: &str) -> CoreResult<bool> {
@@ -495,7 +558,7 @@ pub async fn enqueue_many(pool: &AnyPool, run_id: &str, items: &[EnqueueUrl]) ->
         return Ok(0);
     }
     let now = now_ms();
-    let mut tx = pool.begin().await?;
+    let mut tx = localwayback_core::db::begin_write(pool).await?;
     let mut inserted = 0u64;
     for item in items {
         let result = localwayback_core::db::query(
@@ -529,7 +592,7 @@ pub async fn claim_batch(
         return Ok(Vec::new());
     }
     let now = now_ms();
-    let mut tx = pool.begin().await?;
+    let mut tx = localwayback_core::db::begin_write(pool).await?;
     let sql = format!(
         "SELECT {FRONTIER_COLUMNS} FROM crawl_frontier
          WHERE run_id = ? AND state = 'queued'
@@ -610,6 +673,21 @@ pub async fn requeue(
     Ok(())
 }
 
+/// Leave out every page still waiting in a run that reached its page limit.
+/// Parts of pages already captured stay queued.
+pub async fn skip_queued_pages(pool: &AnyPool, run_id: &str) -> CoreResult<u64> {
+    let result = localwayback_core::db::query(
+        "UPDATE crawl_frontier SET state = 'skipped', last_error = 'page_limit', completed_at = ?
+         WHERE run_id = ? AND state = 'queued' AND priority < ?",
+    )
+    .bind(now_ms())
+    .bind(run_id)
+    .bind(crate::model::ASSET_PRIORITY)
+    .execute(pool)
+    .await?;
+    Ok(result.rows_affected())
+}
+
 /// Crash recovery: reset inflight rows to queued. `older_than_ms` is a
 /// `scheduled_at` cutoff (epoch millis) or `None` for every inflight row.
 pub async fn reset_inflight(
@@ -683,6 +761,18 @@ pub async fn pending_count(pool: &AnyPool, run_id: &str) -> CoreResult<i64> {
     .fetch_one(pool)
     .await?;
     Ok(count)
+}
+
+/// The latest reason a URL of this run waited, was left out or failed.
+pub async fn last_problem(pool: &AnyPool, run_id: &str) -> CoreResult<Option<String>> {
+    Ok(localwayback_core::db::query_scalar(
+        "SELECT last_error FROM crawl_frontier
+         WHERE run_id = ? AND last_error IS NOT NULL
+         ORDER BY depth ASC, scheduled_at DESC LIMIT 1",
+    )
+    .bind(run_id)
+    .fetch_optional(pool)
+    .await?)
 }
 
 pub async fn list_frontier(
@@ -996,22 +1086,20 @@ pub async fn touch_url_state(pool: &AnyPool, url_key: &str, host: &str) -> CoreR
     Ok(())
 }
 
-/// Increment the query-variant counter for a host+path and return the new
-/// value. The caller compares it with the configured cap.
-pub async fn bump_query_variants(pool: &AnyPool, variant_key: &str, host: &str) -> CoreResult<i64> {
-    localwayback_core::db::query(
-        "INSERT INTO crawl_url_state (url_key, host, query_variants) VALUES (?, ?, 1)
-         ON CONFLICT(url_key) DO UPDATE SET
-             query_variants = crawl_url_state.query_variants + 1",
-    )
-    .bind(variant_key)
-    .bind(host)
-    .execute(pool)
-    .await?;
+/// How many different query strings of one path this run already holds.
+/// `variant_prefix` is the URL key up to and including the `?`.
+pub async fn count_query_variants(
+    pool: &AnyPool,
+    run_id: &str,
+    variant_prefix: &str,
+) -> CoreResult<i64> {
+    let length = i64::try_from(variant_prefix.chars().count()).unwrap_or(i64::MAX);
     let count: i64 = localwayback_core::db::query_scalar(
-        "SELECT query_variants FROM crawl_url_state WHERE url_key = ?",
+        "SELECT COUNT(*) FROM crawl_frontier WHERE run_id = ? AND substr(url_key, 1, ?) = ?",
     )
-    .bind(variant_key)
+    .bind(run_id)
+    .bind(length)
+    .bind(variant_prefix)
     .fetch_one(pool)
     .await?;
     Ok(count)

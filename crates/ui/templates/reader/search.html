@@ -126,7 +126,7 @@
     {% match search.active_kind %}{% when Some with (kind) %}<a class="chip is-on" href="{{ search.remove_kind_href }}">{{ kind }} <span class="mono">×</span></a>{% when None %}{% endmatch %}
     {% match search.active_tag %}{% when Some with (tag) %}<a class="chip is-on" href="{{ search.remove_tag_href }}">{{ tag }} <span class="mono">×</span></a>{% when None %}{% endmatch %}
     {% match search.active_collection %}{% when Some with (collection) %}<a class="chip is-on" href="{{ search.remove_collection_href }}">{{ collection }} <span class="mono">×</span></a>{% when None %}{% endmatch %}
-    <span class="t-xs t-3">Filters narrow the FTS query; clear one to widen it.</span>
+    <span class="t-xs t-3">Use the filters to narrow this down.</span>
   </div>
   {% endif %}
 

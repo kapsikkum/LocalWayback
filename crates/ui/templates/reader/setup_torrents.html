@@ -19,7 +19,7 @@
   <div>Torrent activity can be illegal depending on where you are and what you archive. The authors of LocalWayback do not condone piracy. Only archive material you have the right to keep. Enabling this makes your instance participate in BitTorrent indexing (and, if you also enable DHT, in swarm observation).</div>
 </div>
 
-<div class="cols-side">
+<div class="cols-aside">
   <div class="stack">
     <section class="panel">
       <div class="panel-h"><h2><svg class="i"><use href="#i-shield"/></svg>Torrent and DHT acknowledgement</h2></div>
@@ -29,14 +29,14 @@
         <form method="post" action="/torrents/setup" class="stack">
           {% match status.acknowledged_at %}
           {% when Some with (at) %}
-          <p><b>Torrent acknowledged.</b> Recorded at <span class="mono">{{ at }}</span>{% match status.acknowledged_by %}{% when Some with (actor) %} by <span class="mono">{{ actor }}</span>{% when None %}{% endmatch %}.</p>
+          <p><b>Torrent acknowledged.</b> Recorded at {{ crate::view::datetime(at) }}{% match status.acknowledged_by %}{% when Some with (actor) %} by <span class="mono">{{ actor }}</span>{% when None %}{% endmatch %}.</p>
           <p class="hint">Effective state: {% if status.effective %}enabled{% else %}off — set <span class="mono">[torrents] enabled = true</span> and restart{% endif %}.</p>
           {% when None %}
           <label class="check wrap"><input type="checkbox" name="accept_torrents" value="yes"><span class="name">I have read the warning and accept the legal risk.</span></label>
           {% endmatch %}
           {% match status.dht_acknowledged_at %}
           {% when Some with (at) %}
-          <p><b>DHT acknowledged.</b> Recorded at <span class="mono">{{ at }}</span>{% match status.dht_acknowledged_by %}{% when Some with (actor) %} by <span class="mono">{{ actor }}</span>{% when None %}{% endmatch %}. Effective state: {% if status.dht_effective %}enabled{% else %}off — set <span class="mono">[torrents] dht_enabled = true</span> and restart{% endif %}.</p>
+          <p><b>DHT acknowledged.</b> Recorded at {{ crate::view::datetime(at) }}{% match status.dht_acknowledged_by %}{% when Some with (actor) %} by <span class="mono">{{ actor }}</span>{% when None %}{% endmatch %}. Effective state: {% if status.dht_effective %}enabled{% else %}off — set <span class="mono">[torrents] dht_enabled = true</span> and restart{% endif %}.</p>
           {% when None %}
           <label class="check wrap"><input type="checkbox" name="accept_dht" value="yes"><span class="name">I accept participating in swarm observation. The DHT observes public swarms and never fetches payloads or seeds.</span></label>
           {% endmatch %}
@@ -46,8 +46,8 @@
           <div class="row"><button class="btn btn-primary" type="submit">Record acknowledgement</button></div>
         </form>
         {% else %}
-        <p><b>Torrent acknowledged.</b> Recorded at <span class="mono">{{ status.acknowledged_at.unwrap() }}</span>. Effective state: {% if status.effective %}enabled{% else %}off — set <span class="mono">[torrents] enabled = true</span> and restart{% endif %}.</p>
-        <p><b>DHT acknowledged.</b> Recorded at <span class="mono">{{ status.dht_acknowledged_at.unwrap() }}</span>. Effective state: {% if status.dht_effective %}enabled{% else %}off — set <span class="mono">[torrents] dht_enabled = true</span> and restart{% endif %}.</p>
+        <p><b>Torrent acknowledged.</b> Recorded at {{ crate::view::format_datetime(status.acknowledged_at.unwrap()) }}. Effective state: {% if status.effective %}enabled{% else %}off — set <span class="mono">[torrents] enabled = true</span> and restart{% endif %}.</p>
+        <p><b>DHT acknowledged.</b> Recorded at {{ crate::view::format_datetime(status.dht_acknowledged_at.unwrap()) }}. Effective state: {% if status.dht_effective %}enabled{% else %}off — set <span class="mono">[torrents] dht_enabled = true</span> and restart{% endif %}.</p>
         {% endif %}
       </div>
       <div class="panel-f">Enabling torrents does not enable DHT. The DHT still needs <span class="mono">[torrents] dht_enabled = true</span> in config.</div>
@@ -63,7 +63,7 @@
       </div>
       {% else %}
       <div class="panel-b stack">
-        <div class="grid-4">
+        <div class="grid-2">
           <div class="stat"><div class="lbl">Torrents</div><div class="fig t-fig">{{ torrent_total }}</div><div class="delta">metadata rows</div></div>
           <div class="stat"><div class="lbl">Indexed</div><div class="fig t-fig">{{ torrent_indexed }}</div><div class="delta">state = indexed</div></div>
           <div class="stat"><div class="lbl">Indexed bytes</div><div class="fig t-fig">{{ torrent_bytes }}</div><div class="delta">sum of file sizes</div></div>
@@ -76,7 +76,7 @@
         {% match dht %}
         {% when Some with (d) %}
         <p class="t-xs t-3">last run {{ d.last_run }}</p>
-        <div class="grid-4">
+        <div class="grid-2">
           <div class="stat"><div class="lbl">Nodes</div><div class="fig t-fig">{{ d.nodes }}</div><div class="delta">{{ d.stale_nodes }} stale</div></div>
           <div class="stat"><div class="lbl">Discoveries</div><div class="fig t-fig">{{ d.discoveries }}</div><div class="delta">{{ d.pending }} pending</div></div>
           <div class="stat"><div class="lbl">Fetched</div><div class="fig t-fig">{{ d.fetched }}</div><div class="delta">{{ d.failed }} failed · {{ d.skipped }} skipped</div></div>
@@ -137,10 +137,10 @@
       <div class="panel-b">
         <dl class="kv">
           <dt>[torrents] enabled</dt><dd>{% if status.configured %}true{% else %}false{% endif %}</dd>
-          <dt>torrent ack</dt><dd>{% match status.acknowledged_at %}{% when Some with (at) %}<span class="mono">{{ at }}</span>{% when None %}missing{% endmatch %}</dd>
+          <dt>torrent ack</dt><dd>{% match status.acknowledged_at %}{% when Some with (at) %}{{ crate::view::datetime(at) }}{% when None %}missing{% endmatch %}</dd>
           <dt>torrent effective</dt><dd>{% if status.effective %}on{% else %}off{% endif %}</dd>
           <dt>[torrents] dht_enabled</dt><dd>{% if status.dht_configured %}true{% else %}false{% endif %}</dd>
-          <dt>DHT ack</dt><dd>{% match status.dht_acknowledged_at %}{% when Some with (at) %}<span class="mono">{{ at }}</span>{% when None %}missing{% endmatch %}</dd>
+          <dt>DHT ack</dt><dd>{% match status.dht_acknowledged_at %}{% when Some with (at) %}{{ crate::view::datetime(at) }}{% when None %}missing{% endmatch %}</dd>
           <dt>DHT effective</dt><dd>{% if status.dht_effective %}on{% else %}off{% endif %}</dd>
         </dl>
       </div>

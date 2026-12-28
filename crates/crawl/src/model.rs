@@ -152,6 +152,16 @@ pub struct CrawlRun {
     pub updated_at: i64,
 }
 
+/// Frontier priority of a page's own parts. They are claimed before further
+/// pages, so a run that stops early still leaves complete pages behind.
+pub const ASSET_PRIORITY: i64 = 10;
+
+impl FrontierEntry {
+    pub fn is_asset(&self) -> bool {
+        self.priority >= ASSET_PRIORITY
+    }
+}
+
 impl CrawlRun {
     pub fn counters(&self) -> CrawlCounters {
         serde_json::from_str(&self.counters_json).unwrap_or_default()
@@ -189,8 +199,17 @@ pub struct CrawlCounters {
     pub skipped_robots: u64,
     pub skipped_archived: u64,
     pub skipped_revisit: u64,
+    /// Pages finished, whatever the outcome. Pictures, styles and other parts
+    /// of a page are counted in `assets_done`, not here.
     pub pages_done: u64,
     pub pages_failed: u64,
+    pub assets_done: u64,
+    /// Started by a person, so "captured recently" does not skip pages.
+    pub manual: bool,
+    /// The page limit was reached and the remaining pages were left out.
+    pub page_limit_hit: bool,
+    /// Why the run failed, for the run page.
+    pub error: Option<String>,
     /// Fetched pages per host, persisted so a per-run host cap survives batches.
     pub host_pages: HashMap<String, u64>,
     /// WARC items produced by this run (segments).

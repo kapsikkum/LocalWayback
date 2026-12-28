@@ -345,7 +345,7 @@ pub async fn reindex(pool: &AnyPool) -> Result<u64> {
             .await?;
         return Ok(result.rows_affected());
     }
-    let mut tx = pool.begin().await?;
+    let mut tx = crate::db::begin_write(pool).await?;
     crate::db::query("DELETE FROM items_fts")
         .execute(&mut *tx)
         .await?;

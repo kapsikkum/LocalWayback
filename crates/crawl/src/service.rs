@@ -8,13 +8,16 @@
 //! 1. no URL is fetched twice in a run (`crawl_frontier` primary key);
 //! 2. kill switch / pause / open circuit checked before every fetch;
 //! 3. robots.txt is consulted before every fetch and never bypassed;
-//! 4. out-of-scope links are counted, not fetched;
+//! 4. links to pages outside the scope are counted, not fetched. The parts a
+//!    page is made of (styles, pictures, fonts) are fetched wherever they live
+//!    when `extract_assets` is on, because the page is unreadable without them;
 //! 5. every completed WARC is fsynced, renamed and committed before its
 //!    captures are indexed.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use futures::stream::{self, StreamExt};
@@ -42,8 +45,8 @@ use crate::fetch::{FetchClient, FetchRequest, HttpFetcher};
 use crate::frontier::Frontier;
 use crate::manifest::{ManifestLine, ManifestWriter};
 use crate::model::{
-    BudgetStop, CrawlCounters, CrawlRun, FrontierEntry, FrontierState, RunStatus, Seed, SeedKind,
-    StopReason,
+    ASSET_PRIORITY, BudgetStop, CrawlCounters, CrawlRun, FrontierEntry, FrontierState, RunStatus,
+    Seed, SeedKind, StopReason,
 };
 use crate::politeness::{Politeness, PolitenessConfig};
 use crate::quality;
@@ -271,6 +274,11 @@ pub fn spawn_scheduler(
                 _ = shutdown.cancelled() => break,
                 _ = tick.tick() => {}
             }
+            match service.reap_orphaned_runs().await {
+                Ok(0) => {}
+                Ok(count) => warn!(count, "closed crawl runs whose background job had ended"),
+                Err(err) => warn!(error = %err, "could not check for abandoned crawl runs"),
+            }
             match service.run_due_schedules().await {
                 Ok(started) if !started.is_empty() => {
                     info!(runs = started.len(), "scheduled crawl runs started");
@@ -282,7 +290,40 @@ pub fn spawn_scheduler(
     }))
 }
 
-fn url_seed_scope(canonical_url: &str, watch: Option<WatchSchedule>) -> Result<Scope> {
+/// How far "capture now" goes from the URL it is given.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CaptureReach {
+    /// The page and everything needed to show it.
+    #[default]
+    Page,
+    /// Also the pages it links to under the same address, two links deep and
+    /// at most 50.
+    Linked,
+}
+
+impl CaptureReach {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim() {
+            "" | "page" => Some(Self::Page),
+            "linked" => Some(Self::Linked),
+            _ => None,
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Page => "page",
+            Self::Linked => "linked",
+        }
+    }
+}
+
+fn url_seed_scope(
+    canonical_url: &str,
+    watch: Option<WatchSchedule>,
+    reach: CaptureReach,
+) -> Result<Scope> {
     let mut scope = Scope {
         max_pages: 50,
         max_depth: 2,
@@ -293,6 +334,10 @@ fn url_seed_scope(canonical_url: &str, watch: Option<WatchSchedule>) -> Result<S
             scope.match_kind = MatchKind::Prefix;
             scope.value = canonical_url.to_string();
             scope.revisit_min_interval_h = 0;
+            if reach == CaptureReach::Page {
+                scope.max_pages = 1;
+                scope.max_depth = 0;
+            }
         }
         Some(watch) => {
             let parsed = Url::parse(canonical_url)?;
@@ -305,11 +350,52 @@ fn url_seed_scope(canonical_url: &str, watch: Option<WatchSchedule>) -> Result<S
     Ok(scope)
 }
 
+/// The scope a run really uses.
+///
+/// Sitemap, feed, CDX and WARC seeds were stored with their own address as the
+/// page prefix, which no page can match, so they never fetched anything. Read
+/// those as "the site the seed lives on". Fixing it here also repairs seeds
+/// that were saved by an earlier version.
+fn effective_scope(kind: SeedKind, entry: &SeedEntry, mut scope: Scope) -> Scope {
+    let own_address = scope.match_kind == MatchKind::Prefix
+        && entry
+            .primary_url()
+            .or(entry.warc_item_id.as_deref())
+            .is_some_and(|own| own.trim() == scope.value.trim());
+    if !own_address {
+        return scope;
+    }
+    match kind {
+        SeedKind::Sitemap | SeedKind::Feed | SeedKind::IaCdx => {
+            let pattern = scope.value.trim().trim_start_matches("*.");
+            let absolute = if pattern.contains("://") {
+                pattern.to_string()
+            } else {
+                format!("http://{pattern}")
+            };
+            if let Some(host) = Url::parse(&absolute)
+                .ok()
+                .and_then(|url| url.host_str().map(str::to_string))
+            {
+                scope.match_kind = MatchKind::Domain;
+                scope.value = host;
+            }
+        }
+        // Recapture exactly what the WARC holds, wherever it came from.
+        SeedKind::Warc => {
+            scope.value = String::new();
+            scope.max_depth = 0;
+        }
+        SeedKind::Url | SeedKind::Manifest | SeedKind::LocalList => {}
+    }
+    scope
+}
+
 /// One process-wide cookie store, keyed by run id then host. Cookies never
 /// outlive a run and never cross seeds.
 #[derive(Default)]
 struct CookieJar {
-    by_host: HashMap<String, String>,
+    by_host: HashMap<String, BTreeMap<String, String>>,
 }
 
 pub struct CrawlService {
@@ -460,12 +546,46 @@ impl CrawlService {
         Ok(())
     }
 
-    /// Create a run row and (when a queue exists) enqueue seed expansion.
-    pub async fn start_run(&self, seed_id: &str) -> Result<String> {
-        self.start_run_at(seed_id, now_ms()).await
+    /// Remove a seed. Refused while it has an active run; its captures stay.
+    pub async fn delete_seed(&self, seed_id: &str) -> Result<()> {
+        if let Some(run) = repo::active_run_for_seed(&self.pool, seed_id).await? {
+            return Err(CrawlError::Invalid(format!(
+                "this site has a crawl that is {}; stop it first",
+                run.status
+            )));
+        }
+        if !repo::delete_seed(&self.pool, seed_id).await? {
+            return Err(CrawlError::SeedNotFound(seed_id.to_string()));
+        }
+        Ok(())
     }
 
+    /// Record why a run failed and stop it. Never fails itself.
+    pub async fn fail_run(&self, run_id: &str, error: &str) {
+        if let Err(err) = repo::fail_run(&self.pool, run_id, error).await {
+            warn!(run = run_id, error = %err, "could not mark the crawl run failed");
+        }
+        self.cookies.lock().remove(run_id);
+    }
+
+    /// Close runs whose background job ended without finishing them.
+    pub async fn reap_orphaned_runs(&self) -> Result<usize> {
+        Ok(repo::fail_orphaned_runs(&self.pool).await?.len())
+    }
+
+    /// Start a run because a person asked for one: pages are fetched even when
+    /// a recent capture exists. Unchanged pages still cost only a 304.
+    pub async fn start_run(&self, seed_id: &str) -> Result<String> {
+        self.start_run_with(seed_id, now_ms(), true).await
+    }
+
+    /// Start a scheduled run, which leaves out recently captured pages.
     async fn start_run_at(&self, seed_id: &str, at: i64) -> Result<String> {
+        self.start_run_with(seed_id, at, false).await
+    }
+
+    /// Create a run row and (when a queue exists) enqueue seed expansion.
+    async fn start_run_with(&self, seed_id: &str, at: i64, manual: bool) -> Result<String> {
         self.ensure_enabled()?;
         let seed = self
             .seed(seed_id)
@@ -483,6 +603,13 @@ impl CrawlService {
             )));
         }
         let run_id = repo::insert_run(&self.pool, Some(seed_id), None, false).await?;
+        if manual {
+            let counters = CrawlCounters {
+                manual,
+                ..CrawlCounters::default()
+            };
+            repo::update_run_counters(&self.pool, &run_id, &counters).await?;
+        }
         repo::set_seed_last_run_at(&self.pool, seed_id, &run_id, at).await?;
         if let Some(queue) = &self.queue {
             let job = queue
@@ -501,8 +628,9 @@ impl CrawlService {
 
     /// Create (or reuse) a one-URL seed and start a run.
     ///
-    /// `watch = None` is "capture now": scope is a prefix on the URL, no
-    /// schedule, and the revisit interval is off so the page really is fetched.
+    /// `watch = None` is "capture now": `reach` says whether only this page or
+    /// also the pages under it are fetched, there is no schedule, and the
+    /// revisit interval is off so the page really is fetched.
     /// `watch = Some(_)` also follows same-host links (scope = the host's
     /// origin) and sets a schedule the periodic scheduler understands.
     /// An existing `url` seed with the same entry is reused; a one-shot seed
@@ -511,6 +639,7 @@ impl CrawlService {
         &self,
         url: &str,
         watch: Option<WatchSchedule>,
+        reach: CaptureReach,
     ) -> Result<UrlSeedOutcome> {
         self.ensure_enabled()?;
         let url = url.trim();
@@ -524,11 +653,19 @@ impl CrawlService {
             .canonicalizer
             .canonicalize(url)
             .ok_or_else(|| CrawlError::Invalid(format!("{url:?} cannot be crawled")))?;
-        let scope = url_seed_scope(&canonical.url, watch)?;
+        let scope = url_seed_scope(&canonical.url, watch, reach)?;
 
         let existing = self.find_url_seed(url).await?;
         let (seed, created) = match existing {
             Some(seed) => {
+                if watch.is_none() && seed.schedule_cron.is_none() {
+                    // Only seeds this action made are ours to widen or narrow.
+                    let (_, current) = Self::seed_parts(&seed)?;
+                    let ours = current.max_pages <= 50 && current.max_depth <= 2;
+                    if ours && current.max_depth != scope.max_depth {
+                        repo::set_seed_scope(&self.pool, &seed.id, &scope.to_json()?).await?;
+                    }
+                }
                 if let Some(watch) = watch
                     && seed.schedule_cron.as_deref() != Some(watch.cron())
                 {
@@ -582,6 +719,31 @@ impl CrawlService {
             run,
             schedule: seed.schedule_cron,
         })
+    }
+
+    /// The latest run of the seed that captures exactly `url`, for the page
+    /// that asked for it.
+    pub async fn latest_run_for_url(pool: &AnyPool, url: &str) -> Result<Option<CrawlRun>> {
+        let mut latest: Option<CrawlRun> = None;
+        for seed in repo::list_seeds(pool).await? {
+            if seed.kind != SeedKind::Url {
+                continue;
+            }
+            let Ok((entry, _)) = Self::seed_parts(&seed) else {
+                continue;
+            };
+            if !entry_urls(&entry).iter().any(|candidate| candidate == url) {
+                continue;
+            }
+            if let Some(run) = repo::latest_run_for_seed(pool, &seed.id).await?
+                && latest
+                    .as_ref()
+                    .is_none_or(|known| known.created_at < run.created_at)
+            {
+                latest = Some(run);
+            }
+        }
+        Ok(latest)
     }
 
     async fn find_url_seed(&self, url: &str) -> Result<Option<Seed>> {
@@ -665,6 +827,7 @@ impl CrawlService {
             .map_err(|err| CrawlError::Invalid(format!("seed entry is not valid JSON: {err}")))?;
         let scope: Scope = serde_json::from_str(&seed.scope_json)
             .map_err(|err| CrawlError::Invalid(format!("seed scope is not valid JSON: {err}")))?;
+        let scope = effective_scope(seed.kind, &entry, scope);
         Ok((entry, scope))
     }
 
@@ -774,6 +937,13 @@ impl CrawlService {
                 continue;
             }
             within.push(canonical);
+        }
+        if within.is_empty() {
+            return Err(CrawlError::Invalid(if out_of_scope == 0 {
+                "The starting address listed no pages, so there was nothing to fetch.".to_string()
+            } else {
+                format!("None of the {out_of_scope} pages listed belong to this site.")
+            }));
         }
         let enqueued = self.enqueue_roots(run_id, &within, &host).await?;
         info!(
@@ -1016,6 +1186,7 @@ impl CrawlService {
         if !self.config.crawl.enabled {
             repo::set_run_status(&self.pool, run_id, RunStatus::Aborted, Some("kill_switch"))
                 .await?;
+            self.cookies.lock().remove(run_id);
             let updated = repo::get_run(&self.pool, run_id).await?;
             return Ok(self.finished_report(updated.as_ref().unwrap_or(&run)));
         }
@@ -1040,7 +1211,9 @@ impl CrawlService {
         let now = now_ms();
         let started_ms = run.started_at.unwrap_or(now);
         let mut counters = run.counters();
-        let limits = BudgetLimits::new(scope.max_pages, scope.max_bytes, scope.max_duration_s);
+        // The page limit is applied page by page below, so that the parts of the
+        // last page are still fetched. Bytes and time remain hard stops.
+        let limits = BudgetLimits::new(u64::MAX, scope.max_bytes, scope.max_duration_s);
         let budget = Budget::resume(limits, counters.pages_done, counters.bytes, started_ms);
         if let Some(stop) = budget.check() {
             return self.stop_run(run_id, counters, stop).await;
@@ -1063,20 +1236,12 @@ impl CrawlService {
             });
         }
 
-        let remaining_pages = scope.max_pages.saturating_sub(counters.pages_done);
-        if remaining_pages == 0 {
-            return self
-                .stop_run(
-                    run_id,
-                    counters,
-                    BudgetStop::new(StopReason::BudgetPages, "page budget reached"),
-                )
-                .await;
+        if counters.pages_done >= scope.max_pages
+            && repo::skip_queued_pages(&self.pool, run_id).await? > 0
+        {
+            counters.page_limit_hit = true;
         }
-        let limit =
-            usize::try_from(remaining_pages.min(u64::from(self.config.crawl.batch_urls as u32)))
-                .unwrap_or(usize::MAX)
-                .max(1);
+        let limit = self.config.crawl.batch_urls.max(1);
         let entries = self.frontier.claim(run_id, limit).await?;
         if entries.is_empty() {
             let pending = self.frontier.pending(run_id).await?;
@@ -1094,17 +1259,7 @@ impl CrawlService {
                     counters,
                 });
             }
-            repo::set_run_status(&self.pool, run_id, RunStatus::Done, None).await?;
-            return Ok(BatchReport {
-                run_id: run_id.to_string(),
-                fetched: 0,
-                done: true,
-                needs_more: false,
-                retry_after_s: 0,
-                frontier_remaining: 0,
-                stopped: None,
-                counters,
-            });
+            return self.finish_run(run_id, counters).await;
         }
 
         let scope_hash = blake3::hash(seed.scope_json.as_bytes())
@@ -1133,6 +1288,8 @@ impl CrawlService {
             seed_host,
             sink: Mutex::new(sink),
             budget: Mutex::new(budget),
+            pages_started: AtomicU64::new(counters.pages_done),
+            flushed_at: Mutex::new(Instant::now()),
             counters: Mutex::new(counters.clone()),
             captures: Mutex::new(Vec::new()),
             host_pages: Mutex::new(counters.host_pages.clone()),
@@ -1191,17 +1348,7 @@ impl CrawlService {
         counters.frontier_remaining = pending.max(0) as u64;
         repo::update_run_counters(&self.pool, run_id, &counters).await?;
         if pending == 0 {
-            repo::set_run_status(&self.pool, run_id, RunStatus::Done, None).await?;
-            Ok(BatchReport {
-                run_id: run_id.to_string(),
-                fetched: counters.pages_done,
-                done: true,
-                needs_more: false,
-                retry_after_s: 0,
-                frontier_remaining: 0,
-                stopped: None,
-                counters,
-            })
+            self.finish_run(run_id, counters).await
         } else {
             Ok(BatchReport {
                 run_id: run_id.to_string(),
@@ -1235,6 +1382,21 @@ impl CrawlService {
                 .await;
             return;
         }
+        if !entry.is_asset()
+            && ctx.pages_started.fetch_add(1, Ordering::Relaxed) >= ctx.scope.max_pages
+        {
+            ctx.counters.lock().page_limit_hit = true;
+            let _ = self
+                .frontier
+                .complete(
+                    run_id,
+                    &entry.url_key,
+                    FrontierState::Skipped,
+                    Some("page_limit"),
+                )
+                .await;
+            return;
+        }
         let result = self.fetch_one(run_id, &entry, &ctx).await;
         if let Err(err) = result {
             let error = err.to_string();
@@ -1247,8 +1409,60 @@ impl CrawlService {
             counters.errors = counters.errors.saturating_add(1);
             counters.pages_failed = counters.pages_failed.saturating_add(1);
             counters.fetched = counters.fetched.saturating_add(1);
-            counters.pages_done = counters.pages_done.saturating_add(1);
         }
+        self.flush_counters(run_id, &ctx).await;
+    }
+
+    /// Save the counters every couple of seconds, so the progress a person sees
+    /// moves during a batch and not only at its end.
+    async fn flush_counters(&self, run_id: &str, ctx: &Arc<BatchContext>) {
+        {
+            let mut at = ctx.flushed_at.lock();
+            if at.elapsed() < Duration::from_secs(2) {
+                return;
+            }
+            *at = Instant::now();
+        }
+        let mut counters = ctx.counters.lock().clone();
+        counters.host_pages = ctx.host_pages.lock().clone();
+        if let Ok(pending) = self.frontier.pending(run_id).await {
+            counters.frontier_remaining = pending.max(0) as u64;
+        }
+        let _ = repo::update_run_counters(&self.pool, run_id, &counters).await;
+    }
+
+    /// The run has nothing left to fetch.
+    async fn finish_run(&self, run_id: &str, counters: CrawlCounters) -> Result<BatchReport> {
+        if counters.page_limit_hit {
+            return self
+                .stop_run(
+                    run_id,
+                    counters,
+                    BudgetStop::new(StopReason::BudgetPages, "page limit reached"),
+                )
+                .await;
+        }
+        repo::update_run_counters(&self.pool, run_id, &counters).await?;
+        // Every page failed: calling that "finished" would hide it.
+        let nothing_came =
+            counters.pages_failed > 0 && counters.new_captures + counters.revisits == 0;
+        let outcome = if nothing_came {
+            RunStatus::Failed
+        } else {
+            RunStatus::Done
+        };
+        repo::set_run_status(&self.pool, run_id, outcome, None).await?;
+        self.cookies.lock().remove(run_id);
+        Ok(BatchReport {
+            run_id: run_id.to_string(),
+            fetched: counters.pages_done,
+            done: true,
+            needs_more: false,
+            retry_after_s: 0,
+            frontier_remaining: 0,
+            stopped: None,
+            counters,
+        })
     }
 
     async fn fetch_one(
@@ -1275,7 +1489,7 @@ impl CrawlService {
                 {
                     let mut counters = ctx.counters.lock();
                     counters.skipped_robots = counters.skipped_robots.saturating_add(1);
-                    counters.pages_done = counters.pages_done.saturating_add(1);
+                    count_done(&mut counters, entry);
                 }
                 self.frontier
                     .complete(
@@ -1300,9 +1514,27 @@ impl CrawlService {
                 .await;
                 return Ok(());
             }
-            Gate::Disallowed { reason } | Gate::Deferred { reason } => {
-                let delay = i64::try_from(self.config.crawl.robots_defer_minutes * 60_000)
+            // A refusal stands; only silence is worth asking about again.
+            Gate::Disallowed { reason } => {
+                return Err(CrawlError::Http {
+                    url: entry.url.clone(),
+                    message: reason.clone(),
+                });
+            }
+            Gate::Deferred { reason } if entry.attempts >= MAX_ATTEMPTS => {
+                return Err(CrawlError::Http {
+                    url: entry.url.clone(),
+                    message: reason.clone(),
+                });
+            }
+            Gate::Deferred { reason } => {
+                // Soon first, since most silences are a blip or a typing error
+                // someone is waiting on; never longer than configured.
+                let longest = i64::try_from(self.config.crawl.robots_defer_minutes * 60_000)
                     .unwrap_or(1_800_000);
+                let delay = ROBOTS_RETRY_MS
+                    .saturating_mul(entry.attempts.max(1))
+                    .min(longest);
                 let _ = self
                     .frontier
                     .requeue(
@@ -1351,7 +1583,9 @@ impl CrawlService {
         let at_page_cap = {
             let mut pages = ctx.host_pages.lock();
             let count = pages.get(&host).copied().unwrap_or(0);
-            if count >= self.config.crawl.max_pages_per_host {
+            if entry.is_asset() {
+                false
+            } else if count >= self.config.crawl.max_pages_per_host {
                 true
             } else {
                 *pages.entry(host.clone()).or_insert(0) += 1;
@@ -1435,7 +1669,8 @@ impl CrawlService {
         let state = repo::get_url_state(&self.pool, &entry.url_key).await?;
         if let Some(state) = &state {
             let archived = ctx.scope.may_skip_archived() && state.last_capture_ts.is_some();
-            let within_interval = ctx.scope.overwrite_policy != OverwritePolicy::Always
+            let within_interval = !ctx.counters.lock().manual
+                && ctx.scope.overwrite_policy != OverwritePolicy::Always
                 && ctx.scope.revisit_min_interval_h > 0
                 && state
                     .last_capture_ts
@@ -1467,6 +1702,9 @@ impl CrawlService {
                         }),
                     )
                     .await?;
+                // The page is not fetched again, but its links still are: new
+                // pages would otherwise never be found.
+                self.follow_stored_copy(run_id, entry, ctx).await;
                 return Ok(());
             }
         }
@@ -1496,6 +1734,28 @@ impl CrawlService {
                 return Err(err);
             }
         };
+
+        let answer = outcome.final_response();
+        if matches!(answer.status, 429 | 503) && entry.attempts < MAX_ATTEMPTS {
+            // "Come back later" is not a capture. Wait as long as asked.
+            self.politeness.note_429(&host);
+            let _ = repo::record_host_429(&self.pool, &host, None).await;
+            let wait = answer
+                .header("retry-after")
+                .and_then(|value| value.trim().parse::<i64>().ok())
+                .unwrap_or(60)
+                .clamp(5, 3_600);
+            let reason = format!("the site answered {}; trying again later", answer.status);
+            self.frontier
+                .requeue(
+                    run_id,
+                    &entry.url_key,
+                    Some(&reason),
+                    now_ms().saturating_add(wait * 1_000),
+                )
+                .await?;
+            return Ok(());
+        }
 
         let mut total_bytes = 0u64;
         let mut ordinal = 0i64;
@@ -1610,7 +1870,7 @@ impl CrawlService {
         {
             let mut counters = ctx.counters.lock();
             counters.fetched = counters.fetched.saturating_add(1);
-            counters.pages_done = counters.pages_done.saturating_add(1);
+            count_done(&mut counters, entry);
             counters.bytes = counters.bytes.saturating_add(total_bytes);
             counters.redirect = counters.redirect.saturating_add(redirect_hops);
             if not_modified {
@@ -1639,7 +1899,11 @@ impl CrawlService {
         if (200..300).contains(&final_hop.status) {
             self.politeness.note_success(&host);
             let _ = repo::record_host_success(&self.pool, &host).await;
-            self.absorb_cookies(run_id, &host, &final_hop.headers);
+            let final_host = Url::parse(&final_hop.url)
+                .ok()
+                .and_then(|url| url.host_str().map(str::to_ascii_lowercase))
+                .unwrap_or_else(|| host.clone());
+            self.absorb_cookies(run_id, &final_host, &final_hop.headers);
         } else if final_hop.status == 429 || final_hop.status == 503 {
             let tripped = self.politeness.note_429(&host);
             let circuit_until = tripped.then(|| {
@@ -1701,58 +1965,155 @@ impl CrawlService {
 
         // Outlinks are only queued when the response is a successful,
         // in-scope document. A 404 page's "not found" links are not navigated.
-        if (200..300).contains(&final_hop.status)
+        if not_modified {
+            self.follow_stored_copy(run_id, entry, ctx).await;
+        } else if (200..300).contains(&final_hop.status)
             && let Some(mime) = final_hop.content_type()
             && ctx.scope.allows_mime(&mime)
         {
-            self.enqueue_outlinks(run_id, entry, ctx, final_hop, &mime)
-                .await?;
+            self.enqueue_outlinks(
+                run_id,
+                entry,
+                ctx,
+                &final_hop.url,
+                &final_hop.headers,
+                &final_hop.body,
+                &mime,
+            )
+            .await?;
         }
 
+        // An error page is stored like any other answer, but people looking at
+        // the crawl should see that it is one.
+        let problem =
+            (final_hop.status >= 400).then(|| format!("page answered {}", final_hop.status));
         self.frontier
-            .complete(run_id, &entry.url_key, FrontierState::Done, None)
+            .complete(
+                run_id,
+                &entry.url_key,
+                FrontierState::Done,
+                problem.as_deref(),
+            )
             .await?;
         Ok(())
     }
 
+    /// Queue the links of the copy already in the archive, for a page that was
+    /// not downloaded again.
+    async fn follow_stored_copy(
+        &self,
+        run_id: &str,
+        entry: &FrontierEntry,
+        ctx: &Arc<BatchContext>,
+    ) {
+        let Some(ingest) = &self.ingest else {
+            return;
+        };
+        let keys = [entry.url_key.clone()];
+        let stored = async {
+            let Some(capture) =
+                localwayback_ia::repo::latest_with_payload_for_keys(&self.pool, &keys).await?
+            else {
+                return Ok(());
+            };
+            let mime = capture
+                .mime
+                .as_deref()
+                .and_then(|mime| mime.split(';').next())
+                .unwrap_or_default()
+                .trim()
+                .to_ascii_lowercase();
+            if !matches!(
+                mime.as_str(),
+                "text/html" | "application/xhtml+xml" | "text/css"
+            ) {
+                return Ok(());
+            }
+            let payload = localwayback_ia::replay::load_payload(
+                ingest.router(),
+                &self.pool,
+                &capture,
+                STORED_COPY_MAX_BYTES,
+            )
+            .await?;
+            self.enqueue_outlinks(
+                run_id,
+                entry,
+                ctx,
+                &capture.original_url,
+                &payload.headers,
+                &payload.body,
+                &mime,
+            )
+            .await
+        }
+        .await;
+        if let Err(err) = stored {
+            warn!(run = run_id, url = %entry.url, error = %err, "could not read links from the stored copy");
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
     async fn enqueue_outlinks(
         &self,
         run_id: &str,
         entry: &FrontierEntry,
         ctx: &Arc<BatchContext>,
-        final_hop: &crate::fetch::HopResponse,
+        page_url: &str,
+        headers: &[(String, String)],
+        body: &[u8],
         mime: &str,
     ) -> Result<()> {
-        let Ok(base) = Url::parse(&final_hop.url) else {
+        let Ok(base) = Url::parse(page_url) else {
             return Ok(());
         };
-        let decoded = decode_body(&final_hop.headers, &final_hop.body);
+        let decoded = decode_body(headers, body);
         let (links, signals) = if mime == "text/css" {
             let urls = extract::extract_css_urls(decoded.as_bytes(), &base, 5_000);
             (urls, extract::PageSignals::default())
-        } else if mime == "text/html" || mime == "application/xhtml+xml" {
+        } else if !entry.is_asset() && matches!(mime, "text/html" | "application/xhtml+xml") {
             let signals = extract::page_signals(decoded.as_bytes());
             let links = extract::extract_links(decoded.as_bytes(), &base, 5_000);
             (links, signals)
         } else {
             return Ok(());
         };
-        if ctx.scope.respect_nofollow && signals.nofollow {
-            return Ok(());
-        }
+        let page_nofollow = ctx.scope.respect_nofollow && signals.nofollow;
         let seed_host = ctx.seed_host.clone();
         let next_depth = entry.depth + 1;
         let mut outlinks = Vec::new();
+        let mut assets = 0usize;
+        let mut variants: HashMap<String, i64> = HashMap::new();
         let mut skipped_scope = 0u64;
         let mut skipped_traps = 0u64;
         for link in links {
-            if ctx.scope.respect_nofollow && link.nofollow {
+            let asset = link.asset && ctx.scope.extract_assets;
+            if !asset && (page_nofollow || (ctx.scope.respect_nofollow && link.nofollow)) {
                 continue;
             }
             let Some(canonical) = self.canonicalizer.canonicalize(&link.url) else {
                 skipped_scope += 1;
                 continue;
             };
+            if asset {
+                if assets >= MAX_ASSETS_PER_PAGE || canonical.url.len() > traps::MAX_URL_LEN {
+                    skipped_traps += 1;
+                    continue;
+                }
+                if ctx.scope.excludes(&canonical) {
+                    skipped_scope += 1;
+                    continue;
+                }
+                assets += 1;
+                outlinks.push(EnqueueUrl {
+                    url: canonical.url,
+                    url_key: canonical.url_key,
+                    depth: next_depth,
+                    parent_url: Some(entry.url.clone()),
+                    priority: ASSET_PRIORITY,
+                });
+                continue;
+            }
             let host = seed_host.clone().unwrap_or_else(|| canonical.host.clone());
             if !ctx.scope.allows(&host, &canonical) {
                 skipped_scope += 1;
@@ -1762,20 +2123,24 @@ impl CrawlService {
                 skipped_traps += 1;
                 continue;
             }
-            let variant_key = canonical
-                .url_key
-                .split_once('?')
-                .map(|(base, _)| base.to_string())
-                .unwrap_or_else(|| canonical.url_key.clone());
-            let count =
-                repo::bump_query_variants(&self.pool, &variant_key, &canonical.host).await?;
-            if count > query_variant_cap() {
-                skipped_traps += 1;
-                continue;
+            // Endless query strings on one path are a trap. Only URLs that have
+            // a query count, and only within this run.
+            if let Some((path, _)) = canonical.url_key.split_once('?') {
+                let prefix = format!("{path}?");
+                let count = match variants.get(&prefix) {
+                    Some(count) => *count,
+                    None => repo::count_query_variants(&self.pool, run_id, &prefix).await?,
+                };
+                if count >= QUERY_VARIANT_CAP {
+                    skipped_traps += 1;
+                    variants.insert(prefix, count);
+                    continue;
+                }
+                variants.insert(prefix, count + 1);
             }
             outlinks.push(EnqueueUrl {
-                url: canonical.url.clone(),
-                url_key: canonical.url_key.clone(),
+                url: canonical.url,
+                url_key: canonical.url_key,
                 depth: next_depth,
                 parent_url: Some(entry.url.clone()),
                 priority: 0,
@@ -1809,6 +2174,7 @@ impl CrawlService {
         };
         repo::update_run_counters(&self.pool, run_id, &counters).await?;
         repo::set_run_status(&self.pool, run_id, status, Some(stop.reason.as_str())).await?;
+        self.cookies.lock().remove(run_id);
         let frontier_remaining = self.frontier.pending(run_id).await?.max(0) as u64;
         Ok(BatchReport {
             run_id: run_id.to_string(),
@@ -2009,7 +2375,13 @@ impl CrawlService {
         cookies
             .get(run_id)
             .and_then(|jar| jar.by_host.get(host))
-            .cloned()
+            .map(|cookies| {
+                cookies
+                    .iter()
+                    .map(|(name, value)| format!("{name}={value}"))
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            })
             .unwrap_or_default()
     }
 
@@ -2020,16 +2392,26 @@ impl CrawlService {
             if !name.eq_ignore_ascii_case("set-cookie") {
                 continue;
             }
-            let pair = value.split(';').next().unwrap_or(value).trim();
-            if pair.is_empty() || pair.starts_with('=') {
+            let mut parts = value.split(';').map(str::trim);
+            let Some((name, value)) = parts.next().and_then(|pair| pair.split_once('=')) else {
+                continue;
+            };
+            let name = name.trim();
+            if name.is_empty() {
                 continue;
             }
-            let current = entry.by_host.entry(host.to_string()).or_default();
-            if current.is_empty() {
-                current.push_str(pair);
+            let cookies = entry.by_host.entry(host.to_string()).or_default();
+            // `Max-Age=0` is how a site takes a cookie back.
+            let removed = parts.any(|part| {
+                part.split_once('=').is_some_and(|(key, value)| {
+                    key.trim().eq_ignore_ascii_case("max-age")
+                        && value.trim().parse::<i64>().is_ok_and(|age| age <= 0)
+                })
+            });
+            if removed {
+                cookies.remove(name);
             } else {
-                current.push_str("; ");
-                current.push_str(pair);
+                cookies.insert(name.to_string(), value.trim().to_string());
             }
         }
     }
@@ -2138,12 +2520,34 @@ impl CrawlService {
     }
 }
 
+/// Tries for a URL whose host keeps answering "not now".
+const MAX_ATTEMPTS: i64 = 3;
+
+/// Wait before asking again for a robots.txt that did not come, times the
+/// attempt. Longer than the minute the "no answer" itself is remembered.
+const ROBOTS_RETRY_MS: i64 = 90_000;
+/// Distinct query strings kept for one path in one run.
+const QUERY_VARIANT_CAP: i64 = 100;
+const MAX_ASSETS_PER_PAGE: usize = 500;
+const STORED_COPY_MAX_BYTES: u64 = 32 * 1024 * 1024;
+
+fn count_done(counters: &mut CrawlCounters, entry: &FrontierEntry) {
+    if entry.is_asset() {
+        counters.assets_done = counters.assets_done.saturating_add(1);
+    } else {
+        counters.pages_done = counters.pages_done.saturating_add(1);
+    }
+}
+
 struct BatchContext {
     seed: Seed,
     scope: Scope,
     seed_host: Option<String>,
     sink: Mutex<WarcSink>,
     budget: Mutex<Budget>,
+    pages_started: AtomicU64,
+    /// When the run's counters were last saved for people watching it.
+    flushed_at: Mutex<Instant>,
     counters: Mutex<CrawlCounters>,
     captures: Mutex<Vec<CaptureMeta>>,
     host_pages: Mutex<HashMap<String, u64>>,
@@ -2246,9 +2650,14 @@ fn parse_locs(body: &str) -> Vec<String> {
         let Some(end) = lower[start..].find("</loc>") else {
             break;
         };
-        let value = body[start..start + end].trim();
+        let value = body[start..start + end]
+            .trim()
+            .trim_start_matches("<![CDATA[")
+            .trim_end_matches("]]>")
+            .trim()
+            .replace("&amp;", "&");
         if value.starts_with("http://") || value.starts_with("https://") {
-            out.push(value.to_string());
+            out.push(value);
         }
         index = start + end + "</loc>".len();
     }
@@ -2334,10 +2743,6 @@ fn day_key(now_ms: i64) -> String {
         .chars()
         .take(8)
         .collect()
-}
-
-fn query_variant_cap() -> i64 {
-    100
 }
 
 #[cfg(test)]
@@ -2788,7 +3193,10 @@ mod tests {
     async fn capture_now_creates_one_seed_and_run_and_reuses_it() {
         let (_dir, service) = service_with(quiet_fetcher()).await;
         let url = "https://example.org/page";
-        let first = service.queue_url_capture(url, None).await.expect("capture");
+        let first = service
+            .queue_url_capture(url, None, CaptureReach::Linked)
+            .await
+            .expect("capture");
         assert!(first.created);
         assert_eq!(first.run, UrlSeedRunState::Started);
         assert!(first.run_id.is_some());
@@ -2807,7 +3215,10 @@ mod tests {
         assert!(seeds[0].enabled && !seeds[0].paused);
         assert!(seeds[0].schedule_cron.is_none());
 
-        let again = service.queue_url_capture(url, None).await.expect("again");
+        let again = service
+            .queue_url_capture(url, None, CaptureReach::Linked)
+            .await
+            .expect("again");
         assert!(!again.created);
         assert_eq!(again.seed_id, first.seed_id);
         assert_eq!(again.run, UrlSeedRunState::AlreadyActive);
@@ -2815,7 +3226,10 @@ mod tests {
         assert_eq!(run_count(&service, &first.seed_id).await, 1);
 
         finish_runs(&service).await;
-        let third = service.queue_url_capture(url, None).await.expect("third");
+        let third = service
+            .queue_url_capture(url, None, CaptureReach::Linked)
+            .await
+            .expect("third");
         assert!(!third.created);
         assert_eq!(third.run, UrlSeedRunState::Started);
         assert_eq!(
@@ -2829,7 +3243,11 @@ mod tests {
     async fn watch_sets_a_schedule_and_follows_same_host_links() {
         let (_dir, service) = service_with(quiet_fetcher()).await;
         let out = service
-            .queue_url_capture("https://example.org/news/", Some(WatchSchedule::Daily))
+            .queue_url_capture(
+                "https://example.org/news/",
+                Some(WatchSchedule::Daily),
+                CaptureReach::Linked,
+            )
             .await
             .expect("watch");
         assert!(out.created);
@@ -2850,7 +3268,7 @@ mod tests {
         // A later one-shot capture of the same URL reuses the watch seed.
         finish_runs(&service).await;
         let capture = service
-            .queue_url_capture("https://example.org/news/", None)
+            .queue_url_capture("https://example.org/news/", None, CaptureReach::Linked)
             .await
             .expect("capture");
         assert_eq!(capture.seed_id, out.seed_id);
@@ -2865,10 +3283,13 @@ mod tests {
     async fn watching_a_captured_url_promotes_the_existing_seed() {
         let (_dir, service) = service_with(quiet_fetcher()).await;
         let url = "https://example.org/page";
-        let first = service.queue_url_capture(url, None).await.expect("capture");
+        let first = service
+            .queue_url_capture(url, None, CaptureReach::Linked)
+            .await
+            .expect("capture");
         finish_runs(&service).await;
         let watch = service
-            .queue_url_capture(url, Some(WatchSchedule::Weekly))
+            .queue_url_capture(url, Some(WatchSchedule::Weekly), CaptureReach::Linked)
             .await
             .expect("watch");
         assert_eq!(watch.seed_id, first.seed_id);
@@ -2893,13 +3314,19 @@ mod tests {
     async fn paused_seed_is_reused_but_not_run() {
         let (_dir, service) = service_with(quiet_fetcher()).await;
         let url = "https://example.org/page";
-        let first = service.queue_url_capture(url, None).await.expect("capture");
+        let first = service
+            .queue_url_capture(url, None, CaptureReach::Linked)
+            .await
+            .expect("capture");
         finish_runs(&service).await;
         service
             .set_seed_paused(&first.seed_id, true)
             .await
             .expect("pause");
-        let again = service.queue_url_capture(url, None).await.expect("again");
+        let again = service
+            .queue_url_capture(url, None, CaptureReach::Linked)
+            .await
+            .expect("again");
         assert_eq!(again.run, UrlSeedRunState::Blocked);
         assert_eq!(again.run_id, None);
         assert_eq!(run_count(&service, &first.seed_id).await, 1);
@@ -2909,7 +3336,7 @@ mod tests {
     async fn disabled_crawler_and_bad_urls_create_no_seed() {
         let (_dir, disabled) = service_with_enabled(quiet_fetcher(), false).await;
         let err = disabled
-            .queue_url_capture("https://example.org/", None)
+            .queue_url_capture("https://example.org/", None, CaptureReach::Linked)
             .await
             .expect_err("disabled");
         assert!(matches!(err, CrawlError::Disabled));
@@ -2929,7 +3356,10 @@ mod tests {
         let (_dir, service) = service_with(quiet_fetcher()).await;
         for bad in ["ftp://example.org/", "javascript:alert(1)", "not a url", ""] {
             assert!(
-                service.queue_url_capture(bad, None).await.is_err(),
+                service
+                    .queue_url_capture(bad, None, CaptureReach::Linked)
+                    .await
+                    .is_err(),
                 "{bad:?} must be rejected"
             );
         }

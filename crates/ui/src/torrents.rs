@@ -111,7 +111,6 @@ struct TorrentsDisabledPage {
     nav: &'static str,
     active: &'static str,
     show_admin: bool,
-    path: String,
 }
 
 #[derive(Template)]
@@ -283,7 +282,7 @@ async fn index(
 ) -> Response {
     let show_admin = viewer_is_admin(principal, &state);
     if !gate::effective_torrents(&state.pool, &state.config).await {
-        return disabled(&headers, query.theme.as_deref(), "/torrents", show_admin);
+        return disabled(&headers, query.theme.as_deref(), show_admin);
     }
     let filter = TorrentFilter {
         source: clean(query.source),
@@ -352,12 +351,7 @@ async fn detail(
 ) -> Response {
     let show_admin = viewer_is_admin(principal, &state);
     if !gate::effective_torrents(&state.pool, &state.config).await {
-        return disabled(
-            &headers,
-            query.theme.as_deref(),
-            &format!("/torrents/{info_hash}"),
-            show_admin,
-        );
+        return disabled(&headers, query.theme.as_deref(), show_admin);
     }
     let result: localwayback_torrent::Result<_> = async {
         let Some(detail) = repo::detail(&state.pool, &info_hash).await? else {
@@ -630,18 +624,12 @@ fn phrase_accepted(form: &SetupForm) -> bool {
     form.phrase.trim().eq_ignore_ascii_case("i understand")
 }
 
-fn disabled(
-    headers: &HeaderMap,
-    requested: Option<&str>,
-    path: &str,
-    show_admin: bool,
-) -> Response {
+fn disabled(headers: &HeaderMap, requested: Option<&str>, show_admin: bool) -> Response {
     let page = TorrentsDisabledPage {
         theme: theme::resolve(headers, requested),
         nav: "torrents",
         active: "torrents",
         show_admin,
-        path: path.to_string(),
     };
     // Honest 200: the route exists, it just explains that the feature is off.
     // The nav links here, so a 404 would be a lie about the route itself.

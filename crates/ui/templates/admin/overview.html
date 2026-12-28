@@ -73,9 +73,9 @@
   <div class="panel-h"><h2 id="h-origin"><svg class="i"><use href="#i-layers"/></svg>Origin coverage</h2><span class="t-xs t-3">items / bytes</span></div>
   <div class="panel-b stack-sm">
     <div class="bar-stack" role="img" aria-label="Bytes by origin">{% for c in origins %}<i class="o-{{ c.css }} {{ c.bar }}"></i>{% endfor %}</div>
-    <table class="tbl mt-3"><tbody>
+    <table class="tbl bare"><tbody>
 {% for c in origins %}
-      <tr><td class="pl-0">{% call ui::origin(c.css, c.label) %}</td><td class="num">{{ c.items }}</td><td class="num">{{ c.bytes }}</td></tr>
+      <tr><td>{% call ui::origin(c.css, c.label) %}</td><td class="num">{{ c.items }}</td><td class="num">{{ c.bytes }}</td></tr>
 {% endfor %}
     </tbody></table>
 {% if origins.is_empty() %}<p class="t-2">No items yet.</p>{% endif %}

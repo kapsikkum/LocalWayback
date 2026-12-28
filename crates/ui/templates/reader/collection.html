@@ -75,11 +75,9 @@
       {% if detail.origins.len() == 0 %}
       <p class="t-sm t-2">Nothing in this collection yet.</p>
       {% else %}
-      <div class="legend">
         {% for origin in detail.origins %}
-        <span><span class="sw o-{{ origin.css }}"></span>{{ origin.label }} {{ origin.count_label }} · <progress class="meter-ctl" value="{{ origin.pct }}" max="100">{{ origin.pct }}%</progress></span>
+        <div class="stack-sm"><div class="spread t-sm"><span class="origin o-{{ origin.css }}">{{ origin.label }}</span><span class="t-2">{{ origin.count_label }} · {{ origin.pct }}%</span></div><progress class="meter-ctl" value="{{ origin.pct }}" max="100">{{ origin.pct }}%</progress></div>
         {% endfor %}
-      </div>
       {% endif %}
     </div>
     <div class="panel-f">Origin is set at ingest and never rewritten. The mix counts items, not files.</div>

@@ -6,10 +6,11 @@
 <div class="page-head">
   <div>
     <h1 class="t-title">Archive</h1>
-    <p class="lede">{{ stats.items }} items, {{ stats.bytes }} stored, {{ stats.captures }} web captures and {{ stats.repos }} mirrored {% if stats.repos == "1" %}repository{% else %}repositories{% endif %}, held on {{ stats.tiers }} storage tiers.</p>
+    <p class="lede">{{ stats.items }} items, {{ stats.bytes }} stored, {{ stats.captures }} web captures and {{ stats.repos }} mirrored {% if stats.repos == "1" %}repository{% else %}repositories{% endif %}{% if stats.tiers != "1" %}, kept on {{ stats.tiers }} storage tiers{% endif %}.</p>
   </div>
   <div class="row">
-    <a class="btn" href="/ingest?source=ia"><svg class="i"><use href="#i-download"/></svg>Ingest from Internet Archive</a>
+    <a class="btn" href="/web"><svg class="i"><use href="#i-globe"/></svg>Save a web page</a>
+    <a class="btn" href="/ingest?source=ia"><svg class="i"><use href="#i-download"/></svg>Import from archive.org</a>
     <a class="btn btn-primary" href="/upload"><svg class="i"><use href="#i-upload"/></svg>Upload</a>
   </div>
 </div>
@@ -44,14 +45,14 @@
 </section>
 
 <section aria-labelledby="h-captures">
-  <h2 class="section-title" id="h-captures">Recent captures <span class="t-xs"><a href="/web">All captures</a></span></h2>
+  <h2 class="section-title" id="h-captures">Recently saved pages <span class="t-xs"><a href="/web">Web archive</a></span></h2>
   {% if recent_captures.len() == 0 %}
-  <div class="panel"><div class="panel-b t-sm t-2">No web captures yet. Backfill from the Internet Archive or crawl a page from <a href="/web">Web</a>.</div></div>
+  <div class="panel"><div class="panel-b t-sm t-2">No pages saved yet. <a href="/web">Save a web page</a> or import one from the Internet Archive.</div></div>
   {% else %}
   <div class="grid-cards">
     {% for capture in recent_captures %}
     <a class="card-item o-{{ capture.origin_css }}" href="{{ capture.href }}">
-      <div class="thumb-box md">{% match capture.thumb %}{% when Some with (thumb) %}<img class="thumb" src="{{ thumb }}" alt="" loading="lazy">{% when None %}<svg class="thumb" aria-hidden="true"><use href="#i-globe"/></svg>{% endmatch %}</div>
+      <div class="thumb-box md">{% match capture.thumb %}{% when Some with (thumb) %}<img class="thumb" src="{{ thumb }}" alt="" loading="lazy">{% when None %}<svg class="i thumb-icon" aria-hidden="true"><use href="#i-globe"/></svg>{% endmatch %}</div>
       <div><h3>{{ capture.title }}</h3><div class="meta">{{ capture.display }} · {{ capture.url }}</div></div>
       <div class="foot"><span class="origin o-{{ capture.origin_css }}">{{ capture.origin_label }}</span><span class="status s-none">{{ capture.status }}</span></div>
     </a>
@@ -63,7 +64,7 @@
 <section aria-labelledby="h-recent">
   <h2 class="section-title" id="h-recent">Recently added <span class="t-xs"><a href="/search">Search all items</a></span></h2>
   {% if recent.len() == 0 %}
-  <div class="panel"><div class="panel-b t-sm t-2">No uploaded or imported items yet. Upload a file, import a folder, or crawl a site from <a href="/web">Web</a>.</div></div>
+  <div class="panel"><div class="panel-b t-sm t-2">No files yet. <a href="/upload">Upload a file</a> or <a href="/ingest">import something</a>.</div></div>
   {% else %}
   <div class="grid-cards">
     {% for item in recent %}
@@ -82,11 +83,11 @@
 <aside class="stack" aria-label="Side panels">
 
   <section class="panel">
-    <div class="panel-h"><h2><svg class="i"><use href="#i-layers"/></svg>Browse by origin</h2><span class="t-xs t-3">items, bytes</span></div>
+    <div class="panel-h"><h2><svg class="i"><use href="#i-layers"/></svg>Browse by origin</h2><span class="t-xs t-3">items, size</span></div>
     <div class="panel-b stack-sm">
-      <table class="tbl mt-3"><tbody>
+      <table class="tbl bare"><tbody>
         {% for origin in origins %}
-        <tr><td class="pl-0"><a href="/search?origin={{ origin.key }}" class="origin o-{{ origin.css }} no-u">{{ origin.label }}</a></td><td class="num">{{ origin.count_label }}</td><td class="num">{{ origin.bytes_label }}</td></tr>
+        <tr><td><a href="/search?origin={{ origin.key }}" class="origin o-{{ origin.css }} no-u">{{ origin.label }}</a></td><td class="num">{{ origin.count_label }}</td><td class="num">{{ origin.bytes_label }}</td></tr>
         {% endfor %}
       </tbody></table>
     </div>
@@ -101,10 +102,10 @@
   </section>
 
   <section class="panel">
-    <div class="panel-h"><h2><svg class="i"><use href="#i-hard-drive"/></svg>Held on</h2>{% if is_admin %}<a class="t-xs" href="/admin">Storage</a>{% endif %}</div>
+    <div class="panel-h"><h2><svg class="i"><use href="#i-hard-drive"/></svg>Stored on</h2>{% if is_admin %}<a class="t-xs" href="/admin">Storage</a>{% endif %}</div>
     <div class="panel-b stack-sm t-sm">
       {% for tier in tiers %}
-      <div class="spread"><span class="tier">{{ tier.role }} · {{ tier.name }}</span><span class="t-2">{{ tier.count_label }} present</span></div>
+      <div class="spread"><span class="tier">{{ tier.role }} · {{ tier.name }}</span><span class="t-2">{{ tier.count_label }} files</span></div>
       {% endfor %}
     </div>
   </section>

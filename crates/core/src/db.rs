@@ -235,6 +235,20 @@ pub async fn applied_migrations(pool: &AnyPool) -> Result<i64> {
     Ok(count)
 }
 
+/// Begin a transaction that will write.
+///
+/// SQLite's plain `BEGIN` takes a read snapshot first and upgrades on the first
+/// write. If another connection committed in between, that upgrade fails at
+/// once with "database is locked" and `busy_timeout` does not apply.
+/// `BEGIN IMMEDIATE` waits for the write lock up front instead.
+pub async fn begin_write(pool: &AnyPool) -> Result<sqlx::Transaction<'static, Any>> {
+    if is_postgres() {
+        Ok(pool.begin().await?)
+    } else {
+        Ok(pool.begin_with("BEGIN IMMEDIATE").await?)
+    }
+}
+
 /// Fail fast if the connection is unusable.
 pub async fn health(pool: &AnyPool) -> Result<()> {
     query("SELECT 1").execute(pool).await?;

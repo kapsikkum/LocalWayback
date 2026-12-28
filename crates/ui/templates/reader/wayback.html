@@ -7,23 +7,41 @@
 {% if view.target.is_empty() %}
 <nav class="crumbs" aria-label="Breadcrumb"><a href="/">Archive</a><span class="sep-dot"></span><span>Web captures</span></nav>
 
-<section class="wb-hero">
-  <div class="wb-hero-copy">
-    <span class="wb-kicker">Local Wayback Machine</span>
-    <h1 class="t-title">Browse the local web archive</h1>
-    <p class="lede">Search a full URL, a path prefix like <span class="mono">example.com/*</span>, or a whole domain with <span class="mono">*.example.com</span>. Every capture replays from stored bytes; nothing reaches the live web by default.</p>
-  </div>
-  <form class="wb-search" role="search" action="/web" method="get">
-    <div class="input-wrap lg grow"><svg class="i"><use href="#i-search"/></svg><input class="input input-lg" type="text" name="url" value="{{ view.target }}" aria-label="URL or site prefix to look up" placeholder="example.com/* or *.example.com or https://example.com/page"></div>
-    <button class="btn btn-primary btn-lg" type="submit">Look up</button>
+<div class="page-head"><div>
+  <h1 class="t-title">Web archive</h1>
+  <p class="lede">Save pages from the web and open your saved copies, even after the original is gone.</p>
+</div></div>
+
+{% if save.allowed %}
+<section class="wb-hero" id="web-save">
+  <h2 class="t-title-sm">Save a page</h2>
+  {% if save.enabled %}
+  <form class="stack" action="/web/capture" method="post">
+    <div class="wb-search">
+      <div class="input-wrap lg grow"><svg class="i"><use href="#i-globe"/></svg><input class="input input-lg" type="text" inputmode="url" name="url" aria-label="Address of the page to save" placeholder="example.com/page" required></div>
+      <button class="btn btn-primary btn-lg" type="submit">Save</button>
+    </div>
+    <div class="row-wrap wb-save-options">
+      <label class="t-sm" for="save-reach">What</label>
+      <select class="select" id="save-reach" name="reach"><option value="page">Just this page</option><option value="linked">This page and the ones under it (up to 50)</option></select>
+      <label class="t-sm" for="save-repeat">Repeat</label>
+      <select class="select" id="save-repeat" name="schedule"><option value="">Once</option><option value="hourly">Every hour</option><option value="daily">Every day</option><option value="weekly">Every week</option></select>
+    </div>
+    <p class="hint">Pictures and styles are saved with the page. A repeat also follows links on the same site.{% if save.admin %} To save a whole site, use the <a href="/admin/crawl">Crawler</a>.{% endif %}</p>
   </form>
-  <div class="row-wrap t-xs t-3 wb-hints">
-    <span>Try</span>
-    <a class="chip" href="/web?url=example.com/*">example.com/*</a>
-    <a class="chip" href="/web?url=example.com/path/*">example.com/path/*</a>
-    <a class="chip" href="/web?url=*.example.com">*.example.com</a>
-    <a class="chip" href="/web?url=https://example.com/">full URL</a>
-  </div>
+  {% else %}
+  <div class="alert s-warn-box" id="web-save-off"><svg class="i"><use href="#i-alert"/></svg><div>{{ save.why }}</div></div>
+  {% endif %}
+</section>
+{% endif %}
+
+<section class="wb-hero wb-find">
+  <h2 class="t-title-sm">Find a saved page</h2>
+  <form class="wb-search" role="search" action="/web" method="get">
+    <div class="input-wrap lg grow"><svg class="i"><use href="#i-search"/></svg><input class="input input-lg" type="text" name="url" value="{{ view.target }}" aria-label="URL or site prefix to look up" placeholder="example.com/page"></div>
+    <button class="btn btn-lg" type="submit">Look up</button>
+  </form>
+  <p class="hint">Enter a page's address, <span class="mono">example.com/*</span> for everything on a site, or <span class="mono">*.example.com</span> to include its subdomains.</p>
 </section>
 {% else %}
 <nav class="crumbs" aria-label="Breadcrumb"><a href="/">Archive</a><span class="sep-dot"></span><a href="/web">Web captures</a><span class="sep-dot"></span><span class="mono">{{ view.target }}</span></nav>
@@ -52,16 +70,31 @@
 <div class="alert {{ flash.class }}" id="web-flash"><svg class="i"><use href="#{% if flash.class == "s-ok-box" || flash.class == "s-info-box" %}i-check{% else %}i-alert{% endif %}"/></svg><div>{{ flash.message }}</div></div>
 {% endif %}
 
+{% if let Some(run) = progress %}
+<section class="panel wb-progress" id="web-progress" data-live-region{% if run.active %} data-live-active data-live-reload{% endif %}>
+  <div class="panel-h">
+    <h2><svg class="i"><use href="#i-activity"/></svg>{% if run.active %}Saving this page{% else %}Last save{% endif %}</h2>
+    {% call ui::status(run.status_class, run.headline) %}
+  </div>
+  <div class="panel-b stack-sm">
+    {% if run.active %}{% call ui::meter(run.percent, false) %}{% endif %}
+    <p class="t-sm t-2">{{ run.progress }}{% if run.active %}. This updates by itself.{% endif %}</p>
+    {% if !run.note.is_empty() %}<p>{{ run.note }}</p>{% endif %}
+    {% if save.admin %}<p class="t-sm"><a href="/admin/crawl/runs/{{ run.id }}">Details</a></p>{% endif %}
+  </div>
+</section>
+{% endif %}
+
 {% if view.target.is_empty() %}
 <div class="stack">
   <section class="panel" id="web-sites">
     <div class="panel-h">
       <h2><svg class="i"><use href="#i-network"/></svg>Sites</h2>
-      <span class="t-xs t-3">{{ view.site_total_label }} sites indexed</span>
+      <span class="t-xs t-3">{{ view.site_total_label }} {% if view.site_total == 1 %}site{% else %}sites{% endif %} saved</span>
     </div>
     <div class="panel-b flush">
       {% if view.sites.is_empty() %}
-        <p class="t-sm t-2 rw-pad-list">No sites are indexed yet. Import a WARC file from <a href="/ingest?source=warc">Ingest</a>.</p>
+        <p class="t-sm t-2 rw-pad-list">Nothing saved yet. Save a page above, or <a href="/ingest?source=warc">import a WARC file</a>.</p>
       {% else %}
       <div class="tbl-wrap">
         <table class="tbl">
@@ -96,12 +129,12 @@
 
   <section class="panel" id="web-recent">
     <div class="panel-h">
-      <h2><svg class="i"><use href="#i-clock"/></svg>Recent captures</h2>
-      <span class="t-xs t-3">{{ view.count }} captures · {{ view.payload_count }} with payload</span>
+      <h2><svg class="i"><use href="#i-clock"/></svg>Recently saved pages</h2>
+      <span class="t-xs t-3">{{ view.count }} files saved in all, pictures and styles included</span>
     </div>
     <div class="panel-b">
       {% if view.recent.is_empty() %}
-        <p class="t-sm t-2">No captures are indexed yet. Import a WARC file from <a href="/ingest?source=warc">Ingest</a>.</p>
+        <p class="t-sm t-2">No pages yet.</p>
       {% else %}
       <div class="wb-grid">
         {% for capture in view.recent %}

@@ -33,6 +33,7 @@ serde.workspace = true
 serde_json.workspace = true
 time.workspace = true
 tokio.workspace = true
+sqlx.workspace = true
 tokio-util.workspace = true
 tower.workspace = true
 tower-http.workspace = true
@@ -47,6 +48,5 @@ http-body-util = "0.1"
 image = { version = "0.25", default-features = false, features = ["png"] }
 localwayback-testing = { path = "../testing" }
 sha2.workspace = true
-sqlx.workspace = true
 tempfile.workspace = true
 tower = { workspace = true, features = ["util"] }

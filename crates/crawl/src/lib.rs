@@ -19,6 +19,7 @@
 pub mod budget;
 pub mod canonical;
 pub mod error;
+pub mod explain;
 pub mod extract;
 pub mod fetch;
 pub mod frontier;
@@ -50,8 +51,9 @@ pub use model::{
 pub use schedule::Schedule;
 pub use scope::{MatchKind, OverwritePolicy, Scope};
 pub use service::{
-    BatchReport, CrawlService, DryRunReport, DueRun, ExpandReport, NewSeed, RunSummary, SeedEntry,
-    StatusReport, UrlSeedOutcome, UrlSeedRunState, WatchSchedule, spawn_scheduler,
+    BatchReport, CaptureReach, CrawlService, DryRunReport, DueRun, ExpandReport, NewSeed,
+    RunSummary, SeedEntry, StatusReport, UrlSeedOutcome, UrlSeedRunState, WatchSchedule,
+    spawn_scheduler,
 };
 pub use warc::{RecordedRequest, RecordedResponse, WarcSink};
 

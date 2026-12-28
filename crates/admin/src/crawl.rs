@@ -7,7 +7,7 @@
 
 use std::sync::Arc;
 
-use localwayback_crawl::model::{CrawlRun, HostState, Seed};
+use localwayback_crawl::model::{CrawlRun, FrontierEntry, FrontierState, HostState, Seed};
 use localwayback_crawl::{CrawlService, DryRunReport, NewSeed, repo};
 use serde::Serialize;
 
@@ -77,12 +77,12 @@ pub async fn add_seed(state: &AdminState, new: NewSeed) -> Result<String> {
 
 pub async fn run_seed(state: &AdminState, seed_id: &str) -> Result<String> {
     let service = service(state)?;
-    Ok(service.start_run(seed_id).await?)
+    service.start_run(seed_id).await.map_err(map_error)
 }
 
 pub async fn dry_run(state: &AdminState, seed_id: &str) -> Result<DryRunReport> {
     let service = service(state)?;
-    Ok(service.dry_run(seed_id).await?)
+    service.dry_run(seed_id).await.map_err(map_error)
 }
 
 pub async fn pause_seed(state: &AdminState, seed_id: &str, paused: bool) -> Result<()> {
@@ -109,6 +109,47 @@ pub async fn pause_run(state: &AdminState, run_id: &str, paused: bool) -> Result
 pub async fn cancel_run(state: &AdminState, run_id: &str) -> Result<bool> {
     let service = service(state)?;
     Ok(service.cancel_run(run_id).await?)
+}
+
+pub async fn delete_seed(state: &AdminState, seed_id: &str) -> Result<()> {
+    let service = service(state)?;
+    service.delete_seed(seed_id).await.map_err(map_error)
+}
+
+/// One run, its seed when it still exists, and how many URLs are in each state.
+pub struct RunDetail {
+    pub run: CrawlRun,
+    pub seed: Option<Seed>,
+    pub urls: Vec<FrontierEntry>,
+    pub states: Vec<(FrontierState, i64)>,
+}
+
+pub async fn run_detail(
+    state: &AdminState,
+    run_id: &str,
+    filter: Option<FrontierState>,
+    limit: i64,
+) -> Result<RunDetail> {
+    let run = repo::get_run(&state.pool, run_id)
+        .await?
+        .ok_or_else(|| AdminError::NotFound(format!("crawl run {run_id}")))?;
+    let seed = match &run.seed_id {
+        Some(seed_id) => repo::get_seed(&state.pool, seed_id).await?,
+        None => None,
+    };
+    let mut states = Vec::new();
+    for value in FrontierState::ALL {
+        states.push((
+            *value,
+            repo::count_state(&state.pool, run_id, *value).await?,
+        ));
+    }
+    Ok(RunDetail {
+        urls: repo::list_frontier(&state.pool, run_id, filter, limit).await?,
+        run,
+        seed,
+        states,
+    })
 }
 
 pub async fn set_host_blocklisted(state: &AdminState, host: &str, blocked: bool) -> Result<()> {

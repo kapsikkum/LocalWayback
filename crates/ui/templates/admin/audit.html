@@ -8,30 +8,29 @@
 <div class="page-head">
 <div>
 <h1 class="t-title">Audit log</h1>
-<p class="lede">Append-only. Every admin mutation lands here with the actor, target and a before/after detail. Job control is recorded as actor <span class="mono">admin</span> until authentication exists.</p>
+<p class="lede">Who changed what, and when. Entries cannot be edited.</p>
 </div>
 </div>
 <section class="panel">
 <div class="panel-h"><h2><svg class="i"><use href="#i-filter"/></svg>Filter</h2></div>
 <div class="panel-b">
-<form class="grid-3" method="get" action="/admin/audit">
+<form class="grid-4" method="get" action="/admin/audit">
 <div class="field"><label class="label-t" for="f-actor">Actor</label><input class="input" id="f-actor" name="actor" value="{{ actor_filter }}" placeholder="admin, doctor, system"></div>
 <div class="field"><label class="label-t" for="f-action">Action</label><input class="input mono" id="f-action" name="action" value="{{ action_filter }}" placeholder="job.*, integrity.*"></div>
 <div class="field"><label class="label-t" for="f-since">Since</label><input class="input" id="f-since" name="since" value="{{ since_filter }}" placeholder="2026-11-27 or epoch ms"></div>
-<div class="field"><label class="label-t" for="f-submit">&nbsp;</label><button class="btn" id="f-submit" type="submit">Apply filters</button></div>
+<button class="btn grid-btn" id="f-submit" type="submit">Apply filters</button>
 </form>
 </div>
-<div class="panel-f">Retention is controlled by the database file; nothing in this UI deletes rows.</div>
 </section>
 <section class="panel">
 <div class="panel-h"><h2><svg class="i"><use href="#i-history"/></svg>Entries</h2></div>
 <div class="panel-b stack">
 <div class="tbl-wrap">
 <table class="tbl">
-<thead><tr><th class="num">Time</th><th>Actor</th><th>Action</th><th>Target</th><th>IP</th><th>Detail</th></tr></thead>
+<thead><tr><th>Time</th><th>Actor</th><th>Action</th><th>Target</th><th>IP</th><th>Detail</th></tr></thead>
 <tbody>
 {% for e in entries %}
-<tr><td class="num"><span class="nw">{{ e.time }}</span></td><td>{{ e.actor }}</td><td><span class="mono">{{ e.action }}</span></td><td>{{ e.target }}</td><td><span class="mono">{{ e.ip }}</span></td><td class="t-xs">{{ e.detail }}</td></tr>
+<tr><td><span class="nw">{{ e.time }}</span></td><td>{{ e.actor }}</td><td class="nw"><span class="mono">{{ e.action }}</span></td><td class="wrap">{{ e.target }}</td><td><span class="mono">{{ e.ip }}</span></td><td class="t-xs wrap">{{ e.detail }}</td></tr>
 {% endfor %}
 </tbody>
 </table>

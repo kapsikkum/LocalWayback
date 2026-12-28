@@ -433,14 +433,17 @@ async fn warc_import_enqueues_capture_thumb_for_html_responses() {
 }
 
 #[tokio::test]
-async fn list_newest_orders_by_capture_timestamp() {
+async fn recent_pages_are_newest_first_once_each_and_without_their_files() {
     let env = env().await;
-    for (timestamp, url) in [
-        ("20020101000000", "http://example.com/c"),
-        ("20000101000000", "http://example.com/a"),
-        ("20010101000000", "http://example.com/b"),
+    for (timestamp, url, mime) in [
+        ("20020101000000", "http://example.com/c", "text/html"),
+        ("20000101000000", "http://example.com/a", "text/html"),
+        ("20010101000000", "http://example.com/b", "text/html"),
+        ("20000601000000", "http://example.com/c", "text/html"),
+        ("20050101000000", "http://example.com/logo.png", "image/png"),
     ] {
         let mut capture = NewCapture::new(url, timestamp, "ia_cdx", "ia_wayback");
+        capture.mime = Some(mime.to_string());
         capture.payload_present = localwayback_core::db::DbBool(true);
         repo::insert_capture(&env.pool, &capture)
             .await
@@ -452,11 +455,14 @@ async fn list_newest_orders_by_capture_timestamp() {
         "ia_cdx",
         "ia_wayback",
     );
+    without_payload.mime = Some("text/html".to_string());
     without_payload.payload_present = localwayback_core::db::DbBool(false);
     repo::insert_capture(&env.pool, &without_payload)
         .await
         .expect("insert missing payload");
-    let rows = repo::list_newest(&env.pool, 10).await.expect("newest");
+    let rows = repo::list_recent_pages(&env.pool, 10)
+        .await
+        .expect("newest");
     let timestamps: Vec<&str> = rows.iter().map(|row| row.timestamp_14.as_str()).collect();
     assert_eq!(
         timestamps,

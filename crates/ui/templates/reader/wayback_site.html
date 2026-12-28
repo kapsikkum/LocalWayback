@@ -12,9 +12,8 @@
 
 <div class="page-head">
   <div class="grow">
-    <span class="wb-kicker">Site captures</span>
-    <h1 class="t-title"><span class="mono">{{ view.title }}</span></h1>
-    <p class="lede">{{ view.total_label }} URL(s) captured under this {{ view.title }} scope, grouped by canonical SURT key. Choose a URL for its timeline and calendar.</p>
+    <h1 class="t-title">Saved from <span class="mono">{{ view.title }}</span></h1>
+    <p class="lede">{{ view.total_label }} {% if view.total == 1 %}address{% else %}addresses{% endif %} saved here. Choose one to see its copies by date.</p>
   </div>
   <form class="row rw-w560" role="search" action="/web" method="get">
     <div class="input-wrap grow"><svg class="i"><use href="#i-globe"/></svg><input class="input" type="text" name="url" value="{{ view.query }}" aria-label="URL or site prefix to look up" placeholder="example.com/* or *.example.com or https://example.com/page"></div>
@@ -29,7 +28,7 @@
 
 <section class="panel" id="site-urls">
   <div class="panel-h">
-    <h2><svg class="i"><use href="#i-list"/></svg>URLs in scope</h2>
+    <h2><svg class="i"><use href="#i-list"/></svg>Saved addresses</h2>
     <span class="t-xs t-3">Page {{ view.page }} of {{ view.pages }}</span>
   </div>
   <div class="panel-b">
@@ -39,7 +38,7 @@
       {% endfor %}
     </div>
     {% if view.urls.is_empty() %}
-      <p class="t-sm t-2">No captured URLs match this site scope and filter.</p>
+      <p class="t-sm t-2">Nothing saved here matches.</p>
     {% else %}
     <div class="tbl-wrap">
       <table class="tbl">
@@ -47,9 +46,8 @@
         <tbody>
         {% for url in view.urls %}
           <tr>
-            <td>
+            <td class="wrap">
               <a class="mono" href="{{ url.href }}">{{ url.original_url }}</a>
-              <span class="sub mono">{{ url.url_key }}</span>
             </td>
             <td class="num">{{ url.captures }}</td>
             <td class="nw">{{ url.first }}</td>
@@ -65,7 +63,7 @@
   {% if view.pages > 1 %}
   <div class="panel-f">
     <div class="spread">
-      <span class="t-xs t-3">{{ view.total_label }} URL(s) · Page {{ view.page }} of {{ view.pages }}</span>
+      <span class="t-xs t-3">{{ view.total_label }} addresses · Page {{ view.page }} of {{ view.pages }}</span>
       <div class="row">
         {% if let Some(href) = view.prev_href %}<a class="btn btn-sm" href="{{ href }}"><svg class="i"><use href="#i-chev-l"/></svg>Previous</a>{% endif %}
         {% if let Some(href) = view.next_href %}<a class="btn btn-sm" href="{{ href }}">Next<svg class="i"><use href="#i-chev-r"/></svg></a>{% endif %}

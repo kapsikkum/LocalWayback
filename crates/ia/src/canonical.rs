@@ -179,7 +179,12 @@ fn parse(input: &str) -> Option<Url> {
         return None;
     }
     if let Ok(url) = Url::parse(trimmed) {
-        return matches!(url.scheme(), "http" | "https").then_some(url);
+        // `example.com:8080/page` parses as the scheme `example.com`; a digit
+        // straight after the colon means a host and port was typed.
+        let host_and_port = url.path().starts_with(|ch: char| ch.is_ascii_digit());
+        if !host_and_port {
+            return matches!(url.scheme(), "http" | "https").then_some(url);
+        }
     }
     // CDX rows occasionally omit the scheme.
     Url::parse(&format!("http://{trimmed}")).ok()
